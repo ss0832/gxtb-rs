@@ -1,0 +1,82 @@
+{
+ "id": "A016_H2S",
+ "set": "distorted",
+ "tier": "A",
+ "formula": "H2S",
+ "charge": 0,
+ "uhf": 0,
+ "note": "H2S; bonds compressed 15% from a nominal reference; C2v closed shell",
+ "source": "validation/oracle/structures/A016_H2S.xyz (tools/scripts/make_oracle_structures.py)",
+ "program": {
+  "name": "xtb 6.7.1 (26dd68d) with --gxtb: g-xTB v2.0.1 (preliminary)",
+  "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+  "date": "2026-09-27"
+ },
+ "input": {
+  "geometry": {
+   "symbols": [
+    "S",
+    "H",
+    "H"
+   ],
+   "angstrom": [
+    [
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     0.8175703712,
+     0.0,
+     0.7881408809
+    ],
+    [
+     -0.8175703712,
+     0.0,
+     0.7881408809
+    ]
+   ]
+  },
+  "command": "A016_H2S.xyz --gxtb --chrg 0 --norestart --grad --acc 0.001",
+  "seconds": 0.02,
+  "core_increment_eh": -394.0094920713,
+  "dispersion_eh": 8.3265623792433e-07,
+  "electronic_eh": -5.3004743317884,
+  "total_eh": -399.30996557043,
+  "homo_lumo_gap_eh": 0.3985093,
+  "normal_termination": true,
+  "wavefunction": "restricted",
+  "fragments_detected": 1,
+  "dipole_au": [
+   -0.0,
+   -0.0,
+   0.653212
+  ],
+  "dipole_norm_au": 0.653212,
+  "dipole_debye": 1.660299,
+  "engrad_total_eh": -399.309965570432,
+  "gradient_eh_per_bohr": [
+   [
+    -0.0,
+    0.0,
+    0.238918107972
+   ],
+   [
+    -0.133553206275,
+    -0.0,
+    -0.119459053986
+   ],
+   [
+    0.133553206275,
+    -0.0,
+    -0.119459053986
+   ]
+  ],
+  "charges": [
+   -0.3959975,
+   0.19799875,
+   0.19799875
+  ],
+  "official_accuracy": "0.001"
+ }
+}

@@ -1,0 +1,82 @@
+{
+ "id": "C010_NO2_radical",
+ "set": "distorted",
+ "tier": "C",
+ "formula": "NO2",
+ "charge": 0,
+ "uhf": 1,
+ "note": "nitrogen dioxide X2A1; O-N-O opened to 120 deg",
+ "source": "validation/oracle/structures/C010_NO2_radical.xyz (tools/scripts/make_oracle_structures.py)",
+ "program": {
+  "name": "xtb 6.7.1 (26dd68d) with --gxtb: g-xTB v2.0.1 (preliminary)",
+  "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+  "date": "2026-09-27"
+ },
+ "input": {
+  "geometry": {
+   "symbols": [
+    "N",
+    "O",
+    "O"
+   ],
+   "angstrom": [
+    [
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     1.0331683067,
+     0.0,
+     0.5965
+    ],
+    [
+     -1.0331683067,
+     0.0,
+     0.5965
+    ]
+   ]
+  },
+  "command": "C010_NO2_radical.xyz --gxtb --chrg 0 --uhf 1 --norestart --grad --acc 0.001",
+  "seconds": 0.04,
+  "core_increment_eh": -189.1440745679,
+  "dispersion_eh": -2.6695053301446e-07,
+  "electronic_eh": -15.946427292924,
+  "total_eh": -205.09050212777,
+  "homo_lumo_gap_eh": 0.2507617,
+  "normal_termination": true,
+  "wavefunction": "unrestricted",
+  "fragments_detected": 1,
+  "dipole_au": [
+   -0.0,
+   -0.0,
+   -0.416934
+  ],
+  "dipole_norm_au": 0.416934,
+  "dipole_debye": 1.05974,
+  "engrad_total_eh": -205.090502127775,
+  "gradient_eh_per_bohr": [
+   [
+    -0.0,
+    0.0,
+    -0.05680471944
+   ],
+   [
+    -0.036755330941,
+    -0.0,
+    0.02840235972
+   ],
+   [
+    0.036755330941,
+    0.0,
+    0.02840235972
+   ]
+  ],
+  "charges": [
+   0.4628208,
+   -0.2314104,
+   -0.2314104
+  ],
+  "official_accuracy": "0.001"
+ }
+}

@@ -1,0 +1,70 @@
+{
+ "id": "A047_AgCl",
+ "set": "distorted",
+ "tier": "A",
+ "formula": "AgCl",
+ "charge": 0,
+ "uhf": 0,
+ "note": "AgCl; bonds stretched 12% from a nominal reference; Ag(I) d10 singlet",
+ "source": "validation/oracle/structures/A047_AgCl.xyz (tools/scripts/make_oracle_structures.py)",
+ "program": {
+  "name": "xtb 6.7.1 (26dd68d) with --gxtb: g-xTB v2.0.1 (preliminary)",
+  "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+  "date": "2026-09-27"
+ },
+ "input": {
+  "geometry": {
+   "symbols": [
+    "Ag",
+    "Cl"
+   ],
+   "angstrom": [
+    [
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0,
+     2.55472
+    ]
+   ]
+  },
+  "command": "A047_AgCl.xyz --gxtb --chrg 0 --norestart --grad --acc 0.001",
+  "seconds": 0.03,
+  "core_increment_eh": -597.3929569584,
+  "dispersion_eh": null,
+  "electronic_eh": -9.7503597681829,
+  "total_eh": -607.14331672658,
+  "homo_lumo_gap_eh": 0.220756,
+  "normal_termination": true,
+  "wavefunction": "restricted",
+  "fragments_detected": 1,
+  "dipole_au": [
+   0.0,
+   -0.0,
+   -3.31963
+  ],
+  "dipole_norm_au": 3.31963,
+  "dipole_debye": 8.437658,
+  "engrad_total_eh": -607.143316726583,
+  "gradient_eh_per_bohr": [
+   [
+    -0.0,
+    -0.0,
+    -0.029903866758
+   ],
+   [
+    0.0,
+    0.0,
+    0.029903866758
+   ]
+  ],
+  "charges": [
+   0.6496656,
+   -0.6496656
+  ],
+  "official_accuracy": "0.001"
+ }
+}

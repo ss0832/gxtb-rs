@@ -1,0 +1,94 @@
+{
+ "id": "B022_C2H2_bent150",
+ "set": "distorted",
+ "tier": "B",
+ "formula": "C2H2",
+ "charge": 0,
+ "uhf": 0,
+ "note": "ethyne; trans-bent to 150 deg",
+ "source": "validation/oracle/structures/B022_C2H2_bent150.xyz (tools/scripts/make_oracle_structures.py)",
+ "program": {
+  "name": "xtb 6.7.1 (26dd68d) with --gxtb: g-xTB v2.0.1 (preliminary)",
+  "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+  "date": "2026-09-27"
+ },
+ "input": {
+  "geometry": {
+   "symbols": [
+    "C",
+    "C",
+    "H",
+    "H"
+   ],
+   "angstrom": [
+    [
+     0.0,
+     0.0,
+     -0.6015
+    ],
+    [
+     0.0,
+     0.0,
+     0.6015
+    ],
+    [
+     0.5305,
+     0.0,
+     -1.5203529534
+    ],
+    [
+     -0.5305,
+     0.0,
+     1.5203529534
+    ]
+   ]
+  },
+  "command": "B022_C2H2_bent150.xyz --gxtb --chrg 0 --norestart --grad --acc 0.001",
+  "seconds": 0.04,
+  "core_increment_eh": -69.7348600374,
+  "dispersion_eh": -9.7681727941977e-06,
+  "electronic_eh": -7.5800934815438,
+  "total_eh": -77.314963287117,
+  "homo_lumo_gap_eh": 0.4422548,
+  "normal_termination": true,
+  "wavefunction": "restricted",
+  "fragments_detected": 1,
+  "dipole_au": [
+   -0.0,
+   -0.0,
+   -0.0
+  ],
+  "dipole_norm_au": 0.0,
+  "dipole_debye": 0.0,
+  "engrad_total_eh": -77.314963287117,
+  "gradient_eh_per_bohr": [
+   [
+    -0.036526162624,
+    -0.0,
+    -0.00172901121
+   ],
+   [
+    0.036526162624,
+    -0.0,
+    0.00172901121
+   ],
+   [
+    0.011135440082,
+    0.0,
+    0.00950176638
+   ],
+   [
+    -0.011135440082,
+    -0.0,
+    -0.00950176638
+   ]
+  ],
+  "charges": [
+   -0.15717168,
+   -0.15717168,
+   0.15717168,
+   0.15717168
+  ],
+  "official_accuracy": "0.001"
+ }
+}

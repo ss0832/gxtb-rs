@@ -1,0 +1,57 @@
+<S**2> = 0.7752478398
+hyperfine couplings [experimental]: isotropic Fermi-contact A_iso per nucleus (MHz) = (8pi/3) g_e mu_B g_N mu_N rho_spin(R_N) / (2<Sz>), from the UHF spin density rho_spin = rho_alpha - rho_beta evaluated AT the nucleus; 2<Sz> = N_alpha - N_beta = 1
+  isotope and nuclear g-factor g_N = mu/(I mu_N) per element from the magnetic::hyperfine::default_isotope table (the most abundant magnetic isotope; 13C/17O/29Si/33S where the abundant isotope has I = 0); an element without an entry is a typed skip, never a zero
+  known bias (not corrected): the valence-only q-vSZP basis has no cusp and its tight s primitives OVERSHOOT the contact density (H atom: 2162 MHz here vs 1420.4 MHz exact, ~1.5x); no core polarization, no relativistic terms
+     0 C  (  13C, g_N = +1.404824): rho_spin(R_N) = -6.724639e-4 a.u., A_iso =       -0.756 MHz
+     1 H  (   1H, g_N = +5.585695): rho_spin(R_N) = -7.910325e-2 a.u., A_iso =     -353.582 MHz
+     2 H  (   1H, g_N = +5.585695): rho_spin(R_N) = -7.910321e-2 a.u., A_iso =     -353.582 MHz
+     3 H  (   1H, g_N = +5.585695): rho_spin(R_N) = -7.910321e-2 a.u., A_iso =     -353.582 MHz
+  dipolar part A_dip: COMPUTED (NMR integral families) - the traceless spin-dipole tensor per nucleus, MHz, same isotope and g_N as A_iso above, from the McMurchie-Davidson field-gradient integrals: xx yy zz xy xz yz
+     0 C  (  13C, g_N = +1.404824):    -90.996    -90.996   +181.991     +0.000     -0.000     -0.000
+     1 H  (   1H, g_N = +5.585695):    +72.288    -51.490    -20.798     -0.000     -0.000     -0.000
+     2 H  (   1H, g_N = +5.585695):    -20.546    +41.344    -20.798    -53.598     -0.000     +0.000
+     3 H  (   1H, g_N = +5.585695):    -20.546    +41.344    -20.798    +53.598     +0.000     +0.000
+gxtb-rs explicit energy report
+unit.energy = Eh
+unit.gradient = Eh/bohr
+atoms = 4
+charge = 0
+multiplicity = 2
+increment = -34.867430018700
+repulsion = 0.466368130092
+eht_h0 = -2.728505890151
+acp = -1.957885677921
+first_order_charge = -0.003968497154
+second_order_charge = 0.006262713925
+aes_multipole = 0.006623134534
+spin = -0.029495479253
+third_order_charge = 0.000069426773
+fourth_order_charge = 0.000005069901
+fock_mfx = -0.712811052048
+onsite_ofx = 0.000000000000
+onsite_vsh = 0.000000000000
+d4srev = -0.000397926141
+dispersion = 0.000007011629
+external_field = 0.000000000000
+total = -39.821159054513
+
+molecular multipoles (primitive Cartesian, origin = centre of mass at -0.000001 0.000000 0.000000 bohr):
+dipole_au =      -0.000001       0.000000       0.000000  |mu| = 0.000001 au (0.000004 D)
+dipole_com_au = X=     -0.000001 Y=      0.000000 Z=      0.000000  |mu| = 0.000001 au
+quadrupole_au = XX=     -5.864386 YY=     -5.864392 ZZ=     -6.442166 XY=     -0.000000 XZ=      0.000000 YZ=      0.000000  |Q| = 10.501601 au
+octupole_au = XXX=      0.736084 YYY=      0.000000 ZZZ=      0.000000 XXY=      0.000000 XXZ=      0.000000 XYY=     -0.736118 XZZ=     -0.000012 YYZ=      0.000000 YZZ=      0.000000 XYZ=      0.000000  |O| = 1.472219 au
+hexadecapole_au = XXXX=    -45.545483 YYYY=    -45.545298 ZZZZ=    -26.573155 XXXY=     -0.000000 XXXZ=      0.000000 XXYY=    -15.181802 XXZZ=    -12.644024 XYYY=     -0.000000 XZZZ=      0.000000 YYYZ=      0.000000 YYZZ=    -12.643981 YZZZ=      0.000000 XXYZ=      0.000000 XYYZ=      0.000000 XYZZ=     -0.000000  |H| = 90.312070 au
+
+gradient
+   1   -2.8549233982e-6   2.5996863449e-12   5.3431785360e-23
+   2   -3.2791535664e-4  -4.2346364813e-13   6.7221339204e-17
+   3    1.6538514040e-4   -2.8680868909e-4  -7.2989152562e-17
+   4    1.6538513964e-4    2.8680868691e-4   5.7677599264e-18
+
+homo_alpha = -0.34344081 Eh (-9.3455 eV)
+lumo_alpha = 0.33536290 Eh (9.1257 eV)
+homo_lumo_gap_alpha = 0.67880371 Eh (18.4712 eV)
+homo_beta = -0.41952915 Eh (-11.4160 eV)
+lumo_beta = -0.01541514 Eh (-0.4195 eV)
+homo_lumo_gap_beta = 0.40411401 Eh (10.9965 eV)
+homo_lumo_gap = 0.32802568 Eh (8.9260 eV)  (min lumo - max homo over spins)

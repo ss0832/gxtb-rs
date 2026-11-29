@@ -1,0 +1,82 @@
+{
+ "id": "B033_HCN_r115",
+ "set": "distorted",
+ "tier": "B",
+ "formula": "CHN",
+ "charge": 0,
+ "uhf": 0,
+ "note": "hydrogen cyanide; both bonds stretched 15%",
+ "source": "validation/oracle/structures/B033_HCN_r115.xyz (tools/scripts/make_oracle_structures.py)",
+ "program": {
+  "name": "xtb 6.7.1 (26dd68d) with --gxtb: g-xTB v2.0.1 (preliminary)",
+  "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+  "date": "2026-09-27"
+ },
+ "input": {
+  "geometry": {
+   "symbols": [
+    "C",
+    "N",
+    "H"
+   ],
+   "angstrom": [
+    [
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0,
+     1.32595
+    ],
+    [
+     0.0,
+     0.0,
+     -1.22475
+    ]
+   ]
+  },
+  "command": "B033_HCN_r115.xyz --gxtb --chrg 0 --norestart --grad --acc 0.001",
+  "seconds": 0.04,
+  "core_increment_eh": -85.1566701452,
+  "dispersion_eh": -3.8942469281509e-06,
+  "electronic_eh": -8.2081467632281,
+  "total_eh": -93.364820802675,
+  "homo_lumo_gap_eh": 0.4525299,
+  "normal_termination": true,
+  "wavefunction": "restricted",
+  "fragments_detected": 1,
+  "dipole_au": [
+   0.0,
+   0.0,
+   -1.269783
+  ],
+  "dipole_norm_au": 1.269783,
+  "dipole_debye": 3.227467,
+  "engrad_total_eh": -93.364820802675,
+  "gradient_eh_per_bohr": [
+   [
+    -0.0,
+    -0.0,
+    -0.178716456623
+   ],
+   [
+    0.0,
+    0.0,
+    0.257708856939
+   ],
+   [
+    0.0,
+    -0.0,
+    -0.078992400315
+   ]
+  ],
+  "charges": [
+   0.02025907,
+   -0.20663053,
+   0.18637146
+  ],
+  "official_accuracy": "0.001"
+ }
+}

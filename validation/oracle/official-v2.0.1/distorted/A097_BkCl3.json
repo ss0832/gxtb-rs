@@ -1,0 +1,94 @@
+{
+ "id": "A097_BkCl3",
+ "set": "distorted",
+ "tier": "A",
+ "formula": "BkCl3",
+ "charge": 0,
+ "uhf": 6,
+ "note": "BkCl3; bonds stretched 18% from a nominal reference; Bk(III) f8 high spin",
+ "source": "validation/oracle/structures/A097_BkCl3.xyz (tools/scripts/make_oracle_structures.py)",
+ "program": {
+  "name": "xtb 6.7.1 (26dd68d) with --gxtb: g-xTB v2.0.1 (preliminary)",
+  "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+  "date": "2026-09-27"
+ },
+ "input": {
+  "geometry": {
+   "symbols": [
+    "Bk",
+    "Cl",
+    "Cl",
+    "Cl"
+   ],
+   "angstrom": [
+    [
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     2.9854,
+     0.0,
+     0.0
+    ],
+    [
+     -1.4927,
+     2.5854322405,
+     0.0
+    ],
+    [
+     -1.4927,
+     -2.5854322405,
+     0.0
+    ]
+   ]
+  },
+  "command": "A097_BkCl3.xyz --gxtb --chrg 0 --uhf 6 --norestart --grad --acc 0.001",
+  "seconds": 0.05,
+  "core_increment_eh": -2044.3799018662,
+  "dispersion_eh": 2.4101930726523e-06,
+  "electronic_eh": -20.892448633617,
+  "total_eh": -2065.2723480896,
+  "homo_lumo_gap_eh": 0.230523,
+  "normal_termination": true,
+  "wavefunction": "unrestricted",
+  "fragments_detected": 1,
+  "dipole_au": [
+   0.0,
+   0.0,
+   -0.0
+  ],
+  "dipole_norm_au": 0.0,
+  "dipole_debye": 0.0,
+  "engrad_total_eh": -2065.272348089624,
+  "gradient_eh_per_bohr": [
+   [
+    -1e-12,
+    -0.0,
+    -0.0
+   ],
+   [
+    0.052234768737,
+    0.0,
+    -0.0
+   ],
+   [
+    -0.026117384368,
+    0.045236636687,
+    0.0
+   ],
+   [
+    -0.026117384368,
+    -0.045236636687,
+    0.0
+   ]
+  ],
+  "charges": [
+   1.84545495,
+   -0.61515165,
+   -0.61515165,
+   -0.61515165
+  ],
+  "official_accuracy": "0.001"
+ }
+}

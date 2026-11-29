@@ -1,0 +1,47 @@
+
+foec: [experimental] C4_abcd = (1/V0) d4E/de_a de_b de_c de_d, ENGINEERING strain, clamped-ion; route = central differences of the symmetric probe T = (1/V0) dE/de built from the analytic periodic stress, step 4.0e-3 — 244 stress SCFs, and the third difference amplifies the stress noise floor by 1/h^3: treat the values as structure-level, not spectroscopy
+foec: permutation asymmetry = 1.388e-4 Eh/bohr^3, rotational (torque) residual = 9.015e-5 Eh, over 244 stress evaluations
+foec: provenance = FiniteDifference { step: 0.004 }
+foec: WARNING rotational-invariance residual exceeds 1e-6 Eh — the analytic stress carries a torque
+foec: C1111 =  -3501.374 GPa
+foec: C1112 =    +13.084 GPa
+foec: C1122 =    -11.314 GPa
+foec: C1123 =     +1.339 GPa
+foec: C4444 =    -82.741 GPa
+foec: full tensor written to foec.dat
+gxtb-rs explicit energy report
+unit.energy = Eh
+unit.gradient = Eh/bohr
+atoms = 1
+charge = 0
+multiplicity = 1
+periodic = true (Γ-point BvK unless --kpoints)
+cell.a1 =     5.6691783739     0.0000000000     0.0000000000 bohr
+cell.a2 =     0.0000000000     5.8581509863     0.0000000000 bohr
+cell.a3 =     0.0000000000     0.0000000000     6.0471235988 bohr
+cell.volume = 200.8304345593 bohr^3
+periodicity = T T T (bulk: 3 periodic axes)
+increment = -0.152081337600
+repulsion = 0.000004060276
+eht_h0 = -0.750221138461
+acp = -0.903782643175
+first_order_charge = 0.000000000000
+second_order_charge = 0.000000000000
+aes_multipole = -0.000000102192
+spin = 0.000000000000
+third_order_charge = 0.000000000000
+fourth_order_charge = 0.000000000000
+fock_mfx = -1.105717663281
+onsite_ofx = 0.000000000000
+onsite_vsh = 0.000000000000
+d4srev = 0.000000000000
+dispersion = 0.000002878845
+external_field = 0.000000000000
+total = -2.911795945588
+
+dipole_au = (not a property of a cell: Sum q_A r_A is the position operator, which under PBC is i d/dk. The macroscopic polarization is --berry-polarization, modulo its quantum; the per-atom response is --born-charges. A slab's vacuum-axis dipole and the tin-foil term it feeds are in the stack report under --scf-verbose)
+
+gradient
+   1   1.3736024735e-23   1.0927881861e-23   4.6811637205e-24
+
+homo = -0.82536935 Eh (-22.4594 eV)

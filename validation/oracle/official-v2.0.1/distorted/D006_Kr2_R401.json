@@ -1,0 +1,70 @@
+{
+ "id": "D006_Kr2_R401",
+ "set": "distorted",
+ "tier": "D",
+ "formula": "Kr2",
+ "charge": 0,
+ "uhf": 0,
+ "note": "krypton pair; 4.01 A near the vdW minimum",
+ "source": "validation/oracle/structures/D006_Kr2_R401.xyz (tools/scripts/make_oracle_structures.py)",
+ "program": {
+  "name": "xtb 6.7.1 (26dd68d) with --gxtb: g-xTB v2.0.1 (preliminary)",
+  "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+  "date": "2026-09-27"
+ },
+ "input": {
+  "geometry": {
+   "symbols": [
+    "Kr",
+    "Kr"
+   ],
+   "angstrom": [
+    [
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0,
+     4.01
+    ]
+   ]
+  },
+  "command": "D006_Kr2_R401.xyz --gxtb --chrg 0 --norestart --grad --acc 0.001",
+  "seconds": 0.04,
+  "core_increment_eh": -5494.58798666,
+  "dispersion_eh": null,
+  "electronic_eh": -12.633038481538,
+  "total_eh": -5507.2210251415,
+  "homo_lumo_gap_eh": 0.6172413,
+  "normal_termination": true,
+  "wavefunction": "restricted",
+  "fragments_detected": 2,
+  "dipole_au": [
+   -0.0,
+   0.0,
+   -0.0
+  ],
+  "dipole_norm_au": 0.0,
+  "dipole_debye": 0.0,
+  "engrad_total_eh": -5507.221025141538,
+  "gradient_eh_per_bohr": [
+   [
+    0.0,
+    0.0,
+    -0.000201160523
+   ],
+   [
+    -0.0,
+    -0.0,
+    0.000201160523
+   ]
+  ],
+  "charges": [
+   0.0,
+   -0.0
+  ],
+  "official_accuracy": "0.001"
+ }
+}

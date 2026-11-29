@@ -1,0 +1,54 @@
+
+gruneisen: [1 x 1 x 1] BvK supercell — three analytic supercell Hessians at uniform dilation -e/0/+e (e = 2.0e-3, positions scaled with the cell); gamma = -(V/omega) domega/dV, dimensionless
+gruneisen: q = ( 0.000,  0.000,  0.000)
+gruneisen:   omega =   -744.70 cm^-1  skipped: imaginary mode: γ undefined off the harmonic minimum
+gruneisen:   omega =     -0.00 cm^-1  skipped: |ω| < 5 cm⁻¹ (acoustic/near-zero): γ = −(V/ω)dω/dV undefined
+gruneisen:   omega =      0.00 cm^-1  skipped: |ω| < 5 cm⁻¹ (acoustic/near-zero): γ = −(V/ω)dω/dV undefined
+gruneisen:   omega =      0.00 cm^-1  skipped: |ω| < 5 cm⁻¹ (acoustic/near-zero): γ = −(V/ω)dω/dV undefined
+gruneisen:   omega =    874.60 cm^-1  gamma =  -0.1442  (tracking overlap 1.000/1.000)
+gruneisen:   omega =    874.60 cm^-1  gamma =  -0.1442  (tracking overlap 1.000/1.000)
+gruneisen: QHA LINEAR thermal expansion (1/K; volumetric = 3x), B = 25 GPa, Einstein c_v per mode; skipped modes contribute zero
+gruneisen:   T =  100.00 K  alpha = -8.796465e-10 1/K
+gruneisen:   T =  200.00 K  alpha = -1.192143e-7 1/K
+gruneisen:   T =  298.15 K  alpha = -4.368025e-7 1/K
+gruneisen:   T =  400.00 K  alpha = -7.535252e-7 1/K
+gruneisen:   T =  500.00 K  alpha = -9.804648e-7 1/K
+gxtb-rs explicit energy report
+unit.energy = Eh
+unit.gradient = Eh/bohr
+atoms = 2
+charge = 0
+multiplicity = 1
+periodic = true (Γ-point BvK unless --kpoints)
+cell.a1 =     6.0471235988     0.0000000000     0.0000000000 bohr
+cell.a2 =     0.0000000000     6.0471235988     0.0000000000 bohr
+cell.a3 =     0.0000000000     0.0000000000     6.0471235988 bohr
+cell.volume = 221.1294247191 bohr^3
+periodicity = T T T (bulk: 3 periodic axes)
+increment = 0.000000000000
+repulsion = 0.050561095755
+eht_h0 = -0.828371507433
+acp = -0.339589315242
+first_order_charge = -0.000000000000
+second_order_charge = -0.000000000000
+aes_multipole = 0.001324698086
+spin = 0.000000000000
+third_order_charge = 0.000000000000
+fourth_order_charge = 0.000000000000
+fock_mfx = -0.186844090967
+onsite_ofx = 0.000000000000
+onsite_vsh = 0.000000000000
+d4srev = -0.002652020352
+dispersion = 0.000163893685
+external_field = 0.000000000000
+total = -1.305407246467
+
+dipole_au = (not a property of a cell: Sum q_A r_A is the position operator, which under PBC is i d/dk. The macroscopic polarization is --berry-polarization, modulo its quantum; the per-atom response is --born-charges. A slab's vacuum-axis dipole and the tin-foil term it feeds are in the stack report under --scf-verbose)
+
+gradient
+   1   2.1587214836e-18   2.0000664241e-18   -1.4572829594e-2
+   2  -2.2577006864e-18  -1.9717106253e-18    1.4572829594e-2
+
+homo = -0.52397649 Eh (-14.2581 eV)
+lumo = 0.16746781 Eh (4.5570 eV)
+homo_lumo_gap = 0.69144431 Eh (18.8152 eV)

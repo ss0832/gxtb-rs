@@ -1,0 +1,70 @@
+{
+ "id": "C009_O2_triplet",
+ "set": "distorted",
+ "tier": "C",
+ "formula": "O2",
+ "charge": 0,
+ "uhf": 2,
+ "note": "dioxygen X3Sigma_g-; stretched 20%",
+ "source": "validation/oracle/structures/C009_O2_triplet.xyz (tools/scripts/make_oracle_structures.py)",
+ "program": {
+  "name": "xtb 6.7.1 (26dd68d) with --gxtb: g-xTB v2.0.1 (preliminary)",
+  "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+  "date": "2026-09-27"
+ },
+ "input": {
+  "geometry": {
+   "symbols": [
+    "O",
+    "O"
+   ],
+   "angstrom": [
+    [
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0,
+     1.4496
+    ]
+   ]
+  },
+  "command": "C009_O2_triplet.xyz --gxtb --chrg 0 --uhf 2 --norestart --grad --acc 0.001",
+  "seconds": 0.04,
+  "core_increment_eh": -138.8548344414,
+  "dispersion_eh": null,
+  "electronic_eh": -11.42805062957,
+  "total_eh": -150.28288507097,
+  "homo_lumo_gap_eh": 0.3253742,
+  "normal_termination": true,
+  "wavefunction": "unrestricted",
+  "fragments_detected": 1,
+  "dipole_au": [
+   0.0,
+   0.0,
+   -0.0
+  ],
+  "dipole_norm_au": 0.0,
+  "dipole_debye": 0.0,
+  "engrad_total_eh": -150.28288507097,
+  "gradient_eh_per_bohr": [
+   [
+    -0.0,
+    -0.0,
+    -0.187910548849
+   ],
+   [
+    0.0,
+    0.0,
+    0.187910548849
+   ]
+  ],
+  "charges": [
+   0.0,
+   -0.0
+  ],
+  "official_accuracy": "0.001"
+ }
+}

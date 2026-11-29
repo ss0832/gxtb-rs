@@ -1,0 +1,24 @@
+{
+  "archive_declared_commit": "1107ea7c7c2131719e306fd57a5f4a1579e2577e",
+  "archive_name": "dftd4-4.3.1.zip",
+  "archive_sha256": "af4d793843086864a8482f2af2bff9c75e815b27d8c87744a5693d8f2a2a9bd6",
+  "commit_verification": "ZIP archive comment; same revision named in axtb d4 gen_tables.py (1107ea7c); official v4.3.1 release also identifies 1107ea7",
+  "files": {
+    "CMakeLists.txt": "51d0b825ab04fa63371de57ad21cec772acf07df4455027f412cfa8ed48da566",
+    "COPYING": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986",
+    "COPYING.LESSER": "e3a994d82e644b03a792a930f574002658412f62407f5fee083f2555c5f23118",
+    "README.md": "017434d086f4a273b46bcb80cf127f63cbbcc779bd303274eb5668083e2dcdad",
+    "fpm.toml": "9494867d4b23f1926ca3c8a3355ef18d6c65d2e424e3d5f41fa51623fa757b18",
+    "meson.build": "cced8afca8238e2728ad0850967242b5debace826a285af293f5335f47223011",
+    "src/dftd4/reference.f90": "39acb4c62753d6e30070367413286b9427d69ec556a5564464986091ac024fe0",
+    "src/dftd4/reference.inc": "2838071315c5bd666d266a5e297f9b45d472105413bd69e6601b3a7ee78b4955",
+    "src/dftd4/version.f90": "54fa9db1d0b06b2538eb57a192cb9b2fe346aa1d6c0858adc004a2795c48efa3"
+  },
+  "license": "LGPL-3.0-or-later",
+  "name": "dftd4",
+  "repository": "https://github.com/dftd4/dftd4",
+  "review_date": "2026-11-27",
+  "schema_version": 1,
+  "scope": "Nine D4 reference arrays deliberately omitted by the axtb table generator; g-xTB-specific coordination-number tables are not replaced",
+  "version": "4.3.1"
+}

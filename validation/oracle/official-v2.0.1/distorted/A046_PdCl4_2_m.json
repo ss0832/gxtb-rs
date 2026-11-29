@@ -1,0 +1,106 @@
+{
+ "id": "A046_PdCl4_2_m",
+ "set": "distorted",
+ "tier": "A",
+ "formula": "Cl4Pd",
+ "charge": -2,
+ "uhf": 0,
+ "note": "PdCl4^2-; bonds compressed 15% from a nominal reference; Pd(II) d8 square planar",
+ "source": "validation/oracle/structures/A046_PdCl4_2_m.xyz (tools/scripts/make_oracle_structures.py)",
+ "program": {
+  "name": "xtb 6.7.1 (26dd68d) with --gxtb: g-xTB v2.0.1 (preliminary)",
+  "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+  "date": "2026-09-27"
+ },
+ "input": {
+  "geometry": {
+   "symbols": [
+    "Pd",
+    "Cl",
+    "Cl",
+    "Cl",
+    "Cl"
+   ],
+   "angstrom": [
+    [
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     1.9635,
+     0.0,
+     0.0
+    ],
+    [
+     -1.9635,
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     1.9635,
+     0.0
+    ],
+    [
+     0.0,
+     -1.9635,
+     0.0
+    ]
+   ]
+  },
+  "command": "A046_PdCl4_2_m.xyz --gxtb --chrg -2 --norestart --grad --acc 0.001",
+  "seconds": 0.05,
+  "core_increment_eh": -1943.4711931161,
+  "dispersion_eh": 0.0001358579564624,
+  "electronic_eh": -25.099518333331,
+  "total_eh": -1968.5705755915,
+  "homo_lumo_gap_eh": 0.3303553,
+  "normal_termination": true,
+  "wavefunction": "restricted",
+  "fragments_detected": 1,
+  "dipole_au": [
+   -0.0,
+   -0.0,
+   -0.0
+  ],
+  "dipole_norm_au": 0.0,
+  "dipole_debye": 0.0,
+  "engrad_total_eh": -1968.570575591474,
+  "gradient_eh_per_bohr": [
+   [
+    0.0,
+    0.0,
+    -0.0
+   ],
+   [
+    -0.225866810933,
+    0.0,
+    0.0
+   ],
+   [
+    0.225866810933,
+    0.0,
+    0.0
+   ],
+   [
+    0.0,
+    -0.225866810933,
+    -0.0
+   ],
+   [
+    0.0,
+    0.225866810933,
+    -0.0
+   ]
+  ],
+  "charges": [
+   0.90304619,
+   -0.72576155,
+   -0.72576155,
+   -0.72576155,
+   -0.72576155
+  ],
+  "official_accuracy": "0.001"
+ }
+}

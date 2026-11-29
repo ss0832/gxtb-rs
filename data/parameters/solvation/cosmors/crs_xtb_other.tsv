@@ -1,0 +1,17 @@
+# COSMO-RS (CPCM-X) fitted constants
+# Provenance: reference/cpcmx (grimme-lab/CPCM-X v1.1.0, LGPL-3.0-or-later),
+# DB/xtb/crs.param_* == src/cpcmx/internaldb.f90 xtb_water / xtb_other.
+# Fitted to GFN2-xTB.  src/cpcmx/initialize.f90:322 (load_param) carries
+# this set for the method "xtb" alone; every other method is a
+# fatal_error.
+# key	value
+rav	0.53725564
+aprime	1977.88495090
+fcorr	1.61721497
+chb	2664.61735599
+shb	0.00806820
+aeff	57.11402448
+lambda	-0.12356319
+omega	-0.08426734
+eta	-8.41974122
+shift	0.00000000

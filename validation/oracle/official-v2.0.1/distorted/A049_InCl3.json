@@ -1,0 +1,94 @@
+{
+ "id": "A049_InCl3",
+ "set": "distorted",
+ "tier": "A",
+ "formula": "Cl3In",
+ "charge": 0,
+ "uhf": 0,
+ "note": "InCl3; bonds stretched 18% from a nominal reference; In(III) closed shell",
+ "source": "validation/oracle/structures/A049_InCl3.xyz (tools/scripts/make_oracle_structures.py)",
+ "program": {
+  "name": "xtb 6.7.1 (26dd68d) with --gxtb: g-xTB v2.0.1 (preliminary)",
+  "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+  "date": "2026-09-27"
+ },
+ "input": {
+  "geometry": {
+   "symbols": [
+    "In",
+    "Cl",
+    "Cl",
+    "Cl"
+   ],
+   "angstrom": [
+    [
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     2.537,
+     0.0,
+     0.0
+    ],
+    [
+     -1.2685,
+     2.1971064494,
+     0.0
+    ],
+    [
+     -1.2685,
+     -2.1971064494,
+     0.0
+    ]
+   ]
+  },
+  "command": "A049_InCl3.xyz --gxtb --chrg 0 --norestart --grad --acc 0.001",
+  "seconds": 0.05,
+  "core_increment_eh": -1553.3748079759,
+  "dispersion_eh": 1.2150114560703e-05,
+  "electronic_eh": -17.397113079427,
+  "total_eh": -1570.7719089052,
+  "homo_lumo_gap_eh": 0.2794602,
+  "normal_termination": true,
+  "wavefunction": "restricted",
+  "fragments_detected": 1,
+  "dipole_au": [
+   -0.0,
+   -0.0,
+   -0.0
+  ],
+  "dipole_norm_au": 0.0,
+  "dipole_debye": 0.0,
+  "engrad_total_eh": -1570.771908905212,
+  "gradient_eh_per_bohr": [
+   [
+    -2e-12,
+    -0.0,
+    0.0
+   ],
+   [
+    0.044374247989,
+    0.0,
+    -0.0
+   ],
+   [
+    -0.022187123994,
+    0.038429226032,
+    0.0
+   ],
+   [
+    -0.022187123994,
+    -0.038429226032,
+    -0.0
+   ]
+  ],
+  "charges": [
+   1.37920354,
+   -0.45973451,
+   -0.45973451,
+   -0.45973451
+  ],
+  "official_accuracy": "0.001"
+ }
+}

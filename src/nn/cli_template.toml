@@ -1,0 +1,247 @@
+# This file is part of gxtb-rs.
+# gxtb-rs-train configuration.
+#
+# Written by `gxtb-rs-train init`. Every key the training loop reads appears
+# below with its unit and its default; unknown keys are an ERROR, so a typo
+# fails here instead of silently running with a default.
+#
+# Full reference: docs/nn-xtb.md
+
+# Optional external TSV directory or fitted TSV file. The default uses the embedded data.
+# parameters = "data/parameters"
+
+[data]
+# Either a dataset manifest (`.toml`, frame or reaction) or a bare extended-XYZ
+# frame file -- or a LIST of them trained as one set, e.g. reactions and force
+# frames together:
+#   dataset = ["corpus/reactions/train/manifest.toml",
+#              "corpus/noncovalent/train/manifest.toml",
+#              "corpus/forces/train/manifest.toml"]
+# (`validation_dataset` takes the same forms, instead of validation_fraction.)
+# Start from the shipped example:
+#   dataset = "data/nn-example/manifest.toml"
+dataset = "data/nn-example/manifest.toml"
+
+# Fraction held out for the per-epoch HOLDOUT evaluation.
+#
+# A FRAME dataset holds out STRUCTURES (each carries its own references). A
+# REACTION dataset holds out REACTIONS and shares every structure between the
+# halves: a held-out species with a trained partner is a missing species, not a
+# held-out reaction, while a held-out reaction is exactly a reference the
+# optimizer never saw.
+#
+# 0.0 means NO HOLDOUT, and the run says so: the reports print `holdout -`, not
+# a validation loss of zero.
+validation_fraction = 0.34
+
+[model]
+# MACE encoder + independent three-layer SiLU heads on the FINAL scalar features.
+# Presets: lite / medium / mace (smaller encoders), unified (4 layers,
+# 256 channels, lmax=3), benchmark (4, 150, 2). "faithful" is a historical
+# alias for benchmark, not a claim of complete paper reproduction.
+preset = "lite"
+# Any of these override the preset. The capacity knobs are independent: the
+# initialization scales every weight by its own fan-in.
+# layers = 4            # any positive number of interaction layers
+# lmax = 3              # degree of harmonics/A-features (0..3, compiled range)
+# hidden_lmax = 1       # degree of the features between layers (<= lmax)
+# correlation = 3       # body order - 1 of the symmetric contraction (1..3)
+# channels = 256        # any positive channel count
+# radial_basis = 8
+# cutoff_angstrom = 5.0
+# radial_hidden = 32    # width of the radial MLP
+# radial_depth = 3      # hidden layers of the radial MLP
+# readout_hidden = 128  # each head: channels -> width -> width -> 1
+# unified/benchmark default to width 128; lite/medium/mace to 16.
+# For unified/benchmark, hidden_lmax follows lmax unless explicitly set.
+# avg_neighbors = 10.0  # neighbour-sum normalization; default: the training set's mean
+# Global heads (paper Eq. 21): one head per slot of the GLOBAL classes
+# (h0_kshell, tb3_kshell), fed by the total charge, the spin multiplicity and
+# the SUM of the final scalar features over the structure. On in every preset.
+# The pooled input makes those two classes not size-consistent (two distant
+# fragments do not predict what each predicts alone); the per-atom classes
+# stay separable. Inactive under a periodic cell and on a structure holding an
+# element outside covered_elements.
+global_heads = true
+
+# Systematic improvement: start from a TRAINED smaller model grown into the
+# architecture above. Growth keeps depth, radial depth, cutoff and readout mode
+# and may only widen channels, lmax, hidden_lmax, correlation, radial_basis,
+# radial_hidden and readout_hidden (lite < medium < mace and benchmark <
+# unified are nested). The grown model predicts exactly what the source did.
+# grow_from = "small.gxnn"
+
+# Every stochastic choice (initialization, shuffling) flows from this, so a run
+# reproduces from its config exactly.
+seed = 2026
+
+# Elements the checkpoint may speak for. Default: exactly the elements the
+# training set contains — an atom of any other element gets a ZERO shift and
+# baseline g-xTB, rather than an extrapolated descriptor the network has no
+# basis for.
+# covered_elements = [1, 6, 7, 8]
+
+[train]
+steps = 20
+# Learning rate is a starting value, not a paper-derived constant. Check
+# training and validation losses separately; select using validation only.
+learning_rate = 1e-2
+weight_decay = 1e-4
+# "epsilon" retains the historical denominator sqrt(v_hat)+1e-8.
+# "log_rms" stores m/sqrt(v) and log(sqrt(v/beta2^step)); no epsilon or tiny
+# squares. The undecayed accumulator remains unchanged on zero gradients.
+# All-zero gradient history has zero adaptive motion; decay remains active.
+# Changing representation requires an explicit --reset-optimizer transition.
+adam_denominator = "epsilon"
+# Gradient-norm clip; 0 disables. 0.5 is the clip of the paper's reference
+# implementation (CodeOcean capsule 1479726, train_unified.yaml); the paper's
+# text states no clip.
+clip_norm = 0.5
+# Learning-rate schedule (NN-xTB Methods). "plateau" multiplies the rate by
+# lr_factor after more than lr_patience evaluations of the monitored loss --
+# the HOLDOUT loss when there is a holdout (at the steps eval_every evaluates
+# it), the training loss otherwise -- without a relative improvement of
+# lr_threshold, never below lr_min, and ends the run when the rate is at lr_min
+# and the loss still does not improve (stop_at_min_lr). "constant" keeps
+# learning_rate throughout. The values below are the paper's.
+lr_schedule = "plateau"
+lr_patience = 10
+lr_factor = 0.5
+lr_min = 1e-9
+lr_threshold = 1e-4
+stop_at_min_lr = true
+# "auto" retains holdout-based scheduling. "train_ema" observes complete
+# training batches each step and compares their EMA with one span earlier.
+# With train_ema, lr_patience counts steps and lr_threshold is relative decay
+# across that lag. No additional SCF evaluations are performed.
+lr_monitor = "auto"
+# Opt-in example (replace lr_monitor above; adjust patience/threshold above):
+# lr_monitor = "train_ema"
+# lr_ema_span = 30
+# lr_ema_warmup = 30
+# lr_ema_cooldown = 30
+# lr_patience = 30
+# lr_threshold = 0.005
+# Print a step report every N steps; 0 is silent. The last step always prints.
+report_every = 5
+
+# Evaluate the HOLDOUT every N steps; 0 never does. Each pass costs one SCF per
+# held-out structure (plus three field CPHF solves per structure when the
+# polarizability term is on), so on a large dataset this is the knob that
+# decides how much of the run is spent measuring rather than training. The last
+# step is always evaluated when a holdout exists.
+eval_every = 1
+
+# How many structures are converged at once; 0 = one per worker thread
+# (RAYON_NUM_THREADS). The values do not depend on it -- the gradient is
+# accumulated in sample order either way -- but peak memory does: each
+# structure in flight holds its own SCF state (with the 3N derivative
+# families when the force term is on). 1 is the serial loop.
+parallel_structures = 0
+
+# Minibatches: labeled structures (frames) and reactions per step; 0 walks the
+# whole set every step. Each step draws from per-epoch seeded permutations, and
+# the loss is scaled so it is an unbiased estimate of the full-batch objective
+# (frame terms x N_frames/B_frames, reaction terms x N_reactions/B_reactions).
+# With forces on, every frame in a batch costs a tight SCF plus one CPHF solve.
+batch_frames = 0
+batch_reactions = 0
+
+# Which parameter classes to train. Default: every class the model predicts
+# (the global ones only with global_heads). Names are validated against the
+# registry, so a typo is an error.
+# classes = ["increment", "hubbard", "h0_selfenergy"]
+
+# Shorthand for turning terms on at weight 1.0. The explicit *_weight keys
+# below override it.
+# losses = ["reaction"]
+
+# ---- the objective -------------------------------------------------------
+# Each term is OFF at weight 0 and requires its own reference to be present on
+# every structure; a weight without a reference is an error naming the frame.
+#
+#   energy          (Eh/atom)^2   `energy=` tag              ANALYTIC (design §11 (analytic NN parameter adjoints))
+#   force           (Eh/bohr)^2   columns 5-7                ANALYTIC (force_target)
+#                   force_target = "deployed" (default): the deployed force
+#                   g = E_R + E_p p_R, its weight gradient by one CPHF solve and
+#                   one network dual sweep per structure (wide models, molecular,
+#                   closed shell; not combinable with a DIFFERENCE term).
+#                   force_target = "fixed_shift": g = E_R only (narrow models,
+#                   cells), through the 3N-CPHF E_Rp tables.
+#   dipole          a.u.^2        `dipole="x y z"`           DIFFERENCE over dp
+#   polarizability  a.u.^2        `polarizability="xx yy zz xy xz yz"`  DIFFERENCE
+#   magnetizability a.u.^2        `magnetizability="xx yy zz xy xz yz"` DIFFERENCE
+#   reaction        (Eh)^2        reactions.csv              ANALYTIC (analytic NN parameter adjoints)
+#
+# A term marked DIFFERENCE has no analytic factor in this crate, so switching
+# it on puts EVERY class on the exact central difference over dp: 2 SCF solves
+# per parameter slot per structure per step. The run prints which route each
+# class took.
+energy_weight = 0.0
+force_weight = 0.0
+force_target = "deployed"
+dipole_weight = 0.0
+polarizability_weight = 0.0
+magnetizability_weight = 0.0
+reaction_weight = 1.0
+
+# Historical outer structure mean, or separate force/energy task means.
+# force_energy_mean requires positive force_weight and reaction_weight and
+# no other property terms. Equal weights give coefficients 0.5/0.5.
+loss_averaging = "structure_mean"
+# For force_energy_mean, set fixed RMS scales from training-only calibration
+# or stated accuracy targets. Units: force Eh/bohr, energy Eh (including the
+# subset weight). Never adapt these scales to the current residual or holdout.
+# force_loss_scale = 0.01
+# reaction_loss_scale = 0.005
+
+# How reaction residuals are weighted across subsets.
+#   "none"   (default) every reaction counts the same
+#   "wtmad2" GMTKN55's w_i = |dE|_avg,total / |dE|_avg,i, computed from THIS
+#            dataset's references (never the 56.84 kcal/mol literature value).
+#            The weights are dataset constants, so no adjoint changes.
+normalization = "wtmad2"
+
+# ---- saturation ----------------------------------------------------------
+# The bounded shift is B(x) = s*tanh(c*x/s), which is C-infinity by design: a
+# clamp would put a kink in the potential energy surface and the FORCE at that
+# geometry would be wrong on one side of it. Nothing here clamps anything.
+#
+# `saturation_warn` is where the DIAGNOSTIC starts, in units of u = c*x/s.
+# 0.9 means a slot has spent tanh(0.9) = 72% of its bound and has sech^2(0.9)
+# = 49% of its gradient left. The step report prints the fraction past it and
+# the worst value; a run that ends saturated says so.
+saturation_warn = 0.9
+
+# An optional SMOOTH barrier that pulls saturated slots back:
+#   penalty = saturation_penalty * sum over slots of
+#             [ softplus(u - warn)^2 + softplus(-u - warn)^2 ]
+# Two one-sided arms rather than softplus(|u| - warn) because |u| has a kink at
+# the origin. 0 (the default) is off.
+saturation_penalty = 0.0
+
+# ---- per-class bound overrides -------------------------------------------
+# Widen or narrow a class's bound `s`. Validated against the class table and
+# echoed at start-up with the shipped value and its rationale.
+#
+# The trade-off: the map stays C-infinity at any width, but the shipped bound
+# encodes a PHYSICAL guard. `hubbard = 0.15` is "+-16% in log space, positivity
+# is structural"; at 1.5 the hardness may move by a factor of four and the SCC
+# energy's convexity is no longer something the bound protects.
+# [train.bounds]
+# hubbard = 0.2
+# h0_selfenergy = 0.03
+
+[scf]
+# The analytic adjoints are evaluated AT the converged density, so the density
+# residual propagates into the gradient. 1e-10 / 1e-8 is what the gates use;
+# looser is allowed and the run says so, and `--verify-gradient` measures the
+# analytic column against the exact difference before you spend the run.
+energy_tolerance = 1e-10
+density_tolerance = 1e-8
+max_cycles = 200
+
+[output]
+checkpoint = "model.gxnn"
+# Optional human-readable JSON export written alongside the checkpoint.
+# weights = "weights.json"

@@ -1,0 +1,4 @@
+# External Born effective charges and electronic dielectric tensor (atomic units).
+epsilon 1
+born 2 0 0 0 1 0 0 0 1
+born -2 0 0 0 -1 0 0 0 -1

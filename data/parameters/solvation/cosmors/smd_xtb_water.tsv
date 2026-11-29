@@ -1,0 +1,59 @@
+# SMD CDS surface tensions (water set)
+# Provenance: reference/cpcmx (grimme-lab/CPCM-X v1.1.0, LGPL-3.0-or-later),
+# DB/xtb/smd_h2o == src/cpcmx/internaldb.f90 xtb_water_smd.
+# Fitted to GFN2-xTB.  src/cpcmx/initialize.f90:322 (load_param) carries
+# this set for the method "xtb" alone; every other method is a
+# fatal_error.
+# SMD water set: no solvent-descriptor blocks, so self-contained.
+# record	key...	value
+sigma_z	br	-20.79864972
+sigma_z	c	-44.32921125
+sigma_z	cl	-36.05536752
+sigma_z	f	-6.43754644
+sigma_z	h	-77.70436564
+sigma_z	n	-25.97069034
+sigma_z	o	-50.70232515
+sigma_z	s	-18.13699434
+sigma_zz	c	c	-1.94928804
+sigma_zz	h	c	76.79778940
+sigma_zz	n	c	-24.36906946
+sigma_zz	o	c	12.35744639
+sigma_zz	o	n	165.85557924
+sigma_zz	o	p	12.23268205
+r_zz	c	br	2.30000000
+r_zz	c	c	1.84000000
+r_zz	c	cl	2.10000000
+r_zz	c	f	1.84000000
+r_zz	c	h	1.55000000
+r_zz	c	i	2.60000000
+r_zz	c	n	1.84000000
+r_zz	c	o	1.84000000
+r_zz	c	p	2.20000000
+r_zz	c	s	2.20000000
+r_zz	h	c	1.84000000
+r_zz	h	o	1.55000000
+r_zz	n	c	1.84000000
+r_zz	o	c	1.33000000
+r_zz	o	n	1.50000000
+r_zz	o	o	1.80000000
+r_zz	o	p	2.10000000
+dr_zz	c	br	0.30000000
+dr_zz	c	c	0.30000000
+dr_zz	c	cl	0.30000000
+dr_zz	c	f	0.30000000
+dr_zz	c	h	0.30000000
+dr_zz	c	i	0.30000000
+dr_zz	c	n	0.30000000
+dr_zz	c	o	0.30000000
+dr_zz	c	p	0.30000000
+dr_zz	c	s	0.30000000
+dr_zz	h	c	0.30000000
+dr_zz	h	o	0.30000000
+dr_zz	n	c	0.30000000
+dr_zz	o	c	0.10000000
+dr_zz	o	f	0.30000000
+dr_zz	o	n	0.30000000
+dr_zz	o	o	0.30000000
+sigma_nc3	33.62391370
+r_nc3	1.22500000
+dr_nc3	0.06500000

@@ -1,0 +1,82 @@
+{
+ "id": "A008_H2O",
+ "set": "distorted",
+ "tier": "A",
+ "formula": "H2O",
+ "charge": 0,
+ "uhf": 0,
+ "note": "H2O; bonds compressed 12% from a nominal reference; C2v closed shell",
+ "source": "validation/oracle/structures/A008_H2O.xyz (tools/scripts/make_oracle_structures.py)",
+ "program": {
+  "name": "xtb 6.7.1 (26dd68d) with --gxtb: g-xTB v2.0.1 (preliminary)",
+  "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+  "date": "2026-09-27"
+ },
+ "input": {
+  "geometry": {
+   "symbols": [
+    "O",
+    "H",
+    "H"
+   ],
+   "angstrom": [
+    [
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     0.6665829382,
+     0.0,
+     0.5161236558
+    ],
+    [
+     -0.6665829382,
+     0.0,
+     0.5161236558
+    ]
+   ]
+  },
+  "command": "A008_H2O.xyz --gxtb --chrg 0 --norestart --grad --acc 0.001",
+  "seconds": 0.03,
+  "core_increment_eh": -69.4274172207,
+  "dispersion_eh": 1.8458693334826e-07,
+  "electronic_eh": -6.9787251656122,
+  "total_eh": -76.406142201725,
+  "homo_lumo_gap_eh": 0.9522677,
+  "normal_termination": true,
+  "wavefunction": "restricted",
+  "fragments_detected": 1,
+  "dipole_au": [
+   0.0,
+   -0.0,
+   0.843243
+  ],
+  "dipole_norm_au": 0.843243,
+  "dipole_debye": 2.14331,
+  "engrad_total_eh": -76.406142201725,
+  "gradient_eh_per_bohr": [
+   [
+    0.0,
+    -0.0,
+    0.174111790515
+   ],
+   [
+    -0.134363703111,
+    0.0,
+    -0.087055895258
+   ],
+   [
+    0.134363703111,
+    -0.0,
+    -0.087055895258
+   ]
+  ],
+  "charges": [
+   -0.67107726,
+   0.33553863,
+   0.33553863
+  ],
+  "official_accuracy": "0.001"
+ }
+}

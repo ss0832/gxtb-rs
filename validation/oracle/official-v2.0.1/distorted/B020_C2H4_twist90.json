@@ -1,0 +1,118 @@
+{
+ "id": "B020_C2H4_twist90",
+ "set": "distorted",
+ "tier": "B",
+ "formula": "C2H4",
+ "charge": 0,
+ "uhf": 0,
+ "note": "ethene; 90 deg twist about C=C (restricted; biradicaloid)",
+ "source": "validation/oracle/structures/B020_C2H4_twist90.xyz (tools/scripts/make_oracle_structures.py)",
+ "program": {
+  "name": "xtb 6.7.1 (26dd68d) with --gxtb: g-xTB v2.0.1 (preliminary)",
+  "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+  "date": "2026-09-27"
+ },
+ "input": {
+  "geometry": {
+   "symbols": [
+    "C",
+    "H",
+    "H",
+    "C",
+    "H",
+    "H"
+   ],
+   "angstrom": [
+    [
+     -0.6695,
+     0.0,
+     0.0
+    ],
+    [
+     -1.2336977555,
+     0.9279422895,
+     0.0
+    ],
+    [
+     -1.2336977555,
+     -0.9279422895,
+     0.0
+    ],
+    [
+     0.6695,
+     0.0,
+     0.0
+    ],
+    [
+     1.2336977555,
+     0.0,
+     0.9279422895
+    ],
+    [
+     1.2336977555,
+     -0.0,
+     -0.9279422895
+    ]
+   ]
+  },
+  "command": "B020_C2H4_twist90.xyz --gxtb --chrg 0 --norestart --grad --acc 0.001",
+  "seconds": 0.03,
+  "core_increment_eh": -69.7348600374,
+  "dispersion_eh": 3.9732717265351e-05,
+  "electronic_eh": -8.6412168319353,
+  "total_eh": -78.376037136618,
+  "homo_lumo_gap_eh": 0.1195846,
+  "normal_termination": true,
+  "wavefunction": "restricted",
+  "fragments_detected": 1,
+  "dipole_au": [
+   -0.902496,
+   -0.0,
+   0.0
+  ],
+  "dipole_norm_au": 0.902496,
+  "dipole_debye": 2.293917,
+  "engrad_total_eh": -78.376037136618,
+  "gradient_eh_per_bohr": [
+   [
+    -0.00704594152,
+    0.0,
+    -0.0
+   ],
+   [
+    0.023719286748,
+    -0.004653760917,
+    1.6096e-08
+   ],
+   [
+    0.023719286748,
+    0.004653760917,
+    -1.6096e-08
+   ],
+   [
+    -0.043265975273,
+    -0.0,
+    0.0
+   ],
+   [
+    0.001436671648,
+    2.2176e-08,
+    0.006674389037
+   ],
+   [
+    0.001436671648,
+    -2.2176e-08,
+    -0.006674389037
+   ]
+  ],
+  "charges": [
+   0.17047245,
+   0.08364635,
+   0.08364635,
+   -0.70857241,
+   0.18540363,
+   0.18540363
+  ],
+  "official_accuracy": "0.001"
+ }
+}

@@ -1,0 +1,193 @@
+{
+ "id": "nc24_n2_2",
+ "set": "noncovalent",
+ "name": "dinitrogen dimer",
+ "charge": 0,
+ "uhf": 0,
+ "source": "PubChem 3D monomers placed by oracle160.py",
+ "program": {
+  "name": "xtb 6.7.1 (26dd68d) with --gxtb: g-xTB v2.0.1 (preliminary), grimme-lab/g-xtb release",
+  "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+  "date": "2026-09-27T02:35:34+00:00"
+ },
+ "input": {
+  "geometry": {
+   "symbols": [
+    "N",
+    "N",
+    "N",
+    "N"
+   ],
+   "angstrom": [
+    [
+     -0.556,
+     0.0,
+     0.0
+    ],
+    [
+     0.556,
+     0.0,
+     0.0
+    ],
+    [
+     -0.0,
+     3.144,
+     0.0
+    ],
+    [
+     0.0,
+     4.256,
+     0.0
+    ]
+   ]
+  },
+  "command": "nc24_n2_2.input.xyz --gxtb --chrg 0 --norestart --grad --acc 0.001",
+  "seconds": 0.02,
+  "core_increment_eh": -201.156960506,
+  "dispersion_eh": -2.1256553284388e-06,
+  "electronic_eh": -17.910999497756,
+  "total_eh": -219.06796212941,
+  "homo_lumo_gap_eh": 0.5499949000000001,
+  "normal_termination": true,
+  "homo_eh_per_spin": [
+   -0.5382993
+  ],
+  "lumo_eh_per_spin": [
+   0.0116956
+  ],
+  "homo_lumo_gap_per_spin_eh": [
+   0.549995
+  ],
+  "wavefunction": "restricted",
+  "fragments_detected": 2,
+  "dipole_au": [
+   0.0,
+   0.010464,
+   -0.0
+  ],
+  "dipole_norm_au": 0.010464,
+  "dipole_debye": 0.026597,
+  "engrad_total_eh": -219.067962129412,
+  "gradient_eh_per_bohr": [
+   [
+    -0.063646898872,
+    0.000968588559,
+    0.0
+   ],
+   [
+    0.063646898872,
+    0.000968588559,
+    -0.0
+   ],
+   [
+    -0.0,
+    -0.064625985505,
+    0.0
+   ],
+   [
+    0.0,
+    0.062688808386,
+    -0.0
+   ]
+  ],
+  "charges": [
+   -2.789e-05,
+   -2.789e-05,
+   -0.00176406,
+   0.00181984
+  ]
+ },
+ "optimization": {
+  "command": "nc24_n2_2.input.xyz --gxtb --chrg 0 --norestart --opt tight",
+  "converged": true,
+  "seconds": 0.1,
+  "cycles": 21
+ },
+ "optimized": {
+  "geometry": {
+   "symbols": [
+    "N",
+    "N",
+    "N",
+    "N"
+   ],
+   "angstrom": [
+    [
+     -0.5444276201,
+     -0.26868508,
+     -0.0001621845
+    ],
+    [
+     0.5445664,
+     -0.2783111586,
+     -0.0001621845
+    ],
+    [
+     0.0042818815,
+     3.428971561,
+     0.0012414697
+    ],
+    [
+     -0.0044206615,
+     4.5180246776,
+     -0.0009171007
+    ]
+   ]
+  },
+  "command": "nc24_n2_2.optimized.xyz --gxtb --chrg 0 --norestart --grad --acc 0.001",
+  "seconds": 0.02,
+  "core_increment_eh": -201.156960506,
+  "dispersion_eh": -1.2391616157596e-06,
+  "electronic_eh": -17.914586448334,
+  "total_eh": -219.0715481935,
+  "homo_lumo_gap_eh": 0.5691462,
+  "normal_termination": true,
+  "homo_eh_per_spin": [
+   -0.5446358
+  ],
+  "lumo_eh_per_spin": [
+   0.0245104
+  ],
+  "homo_lumo_gap_per_spin_eh": [
+   0.5691462
+  ],
+  "wavefunction": "restricted",
+  "fragments_detected": 2,
+  "dipole_au": [
+   -3.4e-05,
+   0.005174,
+   3e-06
+  ],
+  "dipole_norm_au": 0.005174,
+  "dipole_debye": 0.01315,
+  "engrad_total_eh": -219.071548193496,
+  "gradient_eh_per_bohr": [
+   [
+    -4.83653e-07,
+    3.6867068e-05,
+    5.1269e-08
+   ],
+   [
+    2.215353e-06,
+    3.0402548e-05,
+    4.1648e-08
+   ],
+   [
+    -4.444365e-06,
+    -2.8968506e-05,
+    -3.9816e-07
+   ],
+   [
+    2.712665e-06,
+    -3.8301111e-05,
+    3.05243e-07
+   ]
+  ],
+  "charges": [
+   -3.349e-05,
+   -5.531e-05,
+   -0.00051536,
+   0.00060417
+  ]
+ }
+}

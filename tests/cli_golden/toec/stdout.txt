@@ -1,0 +1,49 @@
+
+toec: [experimental] C3_abc = (1/V0) d3E/de_a de_b de_c, ENGINEERING strain (not Brugger constants; conversion mixes in C2 terms), clamped-ion; route = central differences of the symmetric probe T = (1/V0) dE/de built from the analytic periodic stress, step 4.0e-3
+toec: 73 stress SCFs through the symmetric probe T = (1/V0) dE/de built from the analytic stress
+toec: permutation (Maxwell) asymmetry = 3.025e-7 Eh/bohr^3, rotational (torque) residual = 4.923e-5 Eh, over 73 stress evaluation(s) / 0 2n+1 assembly(ies)
+toec: provenance = FiniteDifference { step: 0.004 }
+toec: WARNING rotational-invariance residual exceeds 1e-6 Eh — the analytic stress carries a torque
+toec: C111 =   +506.942 GPa
+toec: C112 =     +2.257 GPa
+toec: C123 =     +0.032 GPa
+toec: C144 =     +0.130 GPa
+toec: C155 =     -8.499 GPa
+toec: C456 =     -0.660 GPa
+toec: full tensor written to toec.dat
+gxtb-rs explicit energy report
+unit.energy = Eh
+unit.gradient = Eh/bohr
+atoms = 1
+charge = 0
+multiplicity = 1
+periodic = true (Γ-point BvK unless --kpoints)
+cell.a1 =     5.6691783739     0.0000000000     0.0000000000 bohr
+cell.a2 =     0.0000000000     5.8581509863     0.0000000000 bohr
+cell.a3 =     0.0000000000     0.0000000000     6.0471235988 bohr
+cell.volume = 200.8304345593 bohr^3
+periodicity = T T T (bulk: 3 periodic axes)
+increment = -0.152081337600
+repulsion = 0.000004060276
+eht_h0 = -0.750221138461
+acp = -0.903782643175
+first_order_charge = 0.000000000000
+second_order_charge = 0.000000000000
+aes_multipole = -0.000000102192
+spin = 0.000000000000
+third_order_charge = 0.000000000000
+fourth_order_charge = 0.000000000000
+fock_mfx = -1.105717663281
+onsite_ofx = 0.000000000000
+onsite_vsh = 0.000000000000
+d4srev = 0.000000000000
+dispersion = 0.000002878845
+external_field = 0.000000000000
+total = -2.911795945588
+
+dipole_au = (not a property of a cell: Sum q_A r_A is the position operator, which under PBC is i d/dk. The macroscopic polarization is --berry-polarization, modulo its quantum; the per-atom response is --born-charges. A slab's vacuum-axis dipole and the tin-foil term it feeds are in the stack report under --scf-verbose)
+
+gradient
+   1   1.3736024735e-23   1.0927881861e-23   4.6811637205e-24
+
+homo = -0.82536935 Eh (-22.4594 eV)

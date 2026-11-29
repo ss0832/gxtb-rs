@@ -1,0 +1,217 @@
+{
+ "id": "om01_LiMe",
+ "set": "organometallic",
+ "name": "methyllithium (monomer)",
+ "charge": 0,
+ "uhf": 0,
+ "source": "idealized coordination template (oracle160.py)",
+ "program": {
+  "name": "xtb 6.7.1 (26dd68d) with --gxtb: g-xTB v2.0.1 (preliminary), grimme-lab/g-xtb release",
+  "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+  "date": "2026-09-27T02:35:08+00:00"
+ },
+ "input": {
+  "geometry": {
+   "symbols": [
+    "Li",
+    "C",
+    "H",
+    "H",
+    "H"
+   ],
+   "angstrom": [
+    [
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0,
+     2.0
+    ],
+    [
+     1.0276695956,
+     0.0,
+     2.3633114398
+    ],
+    [
+     -0.5138347978,
+     0.8899879765,
+     2.3633114398
+    ],
+    [
+     -0.5138347978,
+     -0.8899879765,
+     2.3633114398
+    ]
+   ]
+  },
+  "command": "om01_LiMe.input.xyz --gxtb --chrg 0 --norestart --grad --acc 0.001",
+  "seconds": 0.01,
+  "core_increment_eh": -42.0528974319,
+  "dispersion_eh": 5.8874223595726e-05,
+  "electronic_eh": -5.3222816561866,
+  "total_eh": -47.375120213863,
+  "homo_lumo_gap_eh": 0.19201690000000002,
+  "normal_termination": true,
+  "homo_eh_per_spin": [
+   -0.25507
+  ],
+  "lumo_eh_per_spin": [
+   -0.0630531
+  ],
+  "homo_lumo_gap_per_spin_eh": [
+   0.1920169
+  ],
+  "wavefunction": "restricted",
+  "fragments_detected": 1,
+  "dipole_au": [
+   0.0,
+   0.0,
+   -2.410831
+  ],
+  "dipole_norm_au": 2.410831,
+  "dipole_debye": 6.127722,
+  "engrad_total_eh": -47.375120213863,
+  "gradient_eh_per_bohr": [
+   [
+    0.0,
+    0.0,
+    -0.006287739342
+   ],
+   [
+    5e-12,
+    -0.0,
+    0.044405477838
+   ],
+   [
+    0.002199938832,
+    0.0,
+    -0.012705912833
+   ],
+   [
+    -0.001099969419,
+    0.001905202922,
+    -0.012705912831
+   ],
+   [
+    -0.001099969419,
+    -0.001905202922,
+    -0.012705912831
+   ]
+  ],
+  "charges": [
+   0.60884024,
+   -0.75071938,
+   0.04729305,
+   0.04729305,
+   0.04729305
+  ]
+ },
+ "optimization": {
+  "command": "om01_LiMe.input.xyz --gxtb --chrg 0 --norestart --opt tight",
+  "converged": true,
+  "seconds": 0.04,
+  "cycles": 5
+ },
+ "optimized": {
+  "geometry": {
+   "symbols": [
+    "Li",
+    "C",
+    "H",
+    "H",
+    "H"
+   ],
+   "angstrom": [
+    [
+     -1.04e-08,
+     -1.75e-08,
+     -0.0262663785
+    ],
+    [
+     7.8e-09,
+     1.17e-08,
+     1.9207476841
+    ],
+    [
+     0.9887986504,
+     1.3e-09,
+     2.3984843521
+    ],
+    [
+     -0.4943993244,
+     0.8563247518,
+     2.3984843518
+    ],
+    [
+     -0.4943993233,
+     -0.8563247473,
+     2.3984843099
+    ]
+   ]
+  },
+  "command": "om01_LiMe.optimized.xyz --gxtb --chrg 0 --norestart --grad --acc 0.001",
+  "seconds": 0.02,
+  "core_increment_eh": -42.0528974319,
+  "dispersion_eh": 5.4491053652058e-05,
+  "electronic_eh": -5.3271976275422,
+  "total_eh": -47.380040568389,
+  "homo_lumo_gap_eh": 0.20896349999999997,
+  "normal_termination": true,
+  "homo_eh_per_spin": [
+   -0.2705737
+  ],
+  "lumo_eh_per_spin": [
+   -0.0616102
+  ],
+  "homo_lumo_gap_per_spin_eh": [
+   0.2089636
+  ],
+  "wavefunction": "restricted",
+  "fragments_detected": 1,
+  "dipole_au": [
+   -0.0,
+   -0.0,
+   -2.328566
+  ],
+  "dipole_norm_au": 2.328566,
+  "dipole_debye": 5.918624,
+  "engrad_total_eh": -47.380040568389,
+  "gradient_eh_per_bohr": [
+   [
+    -1.9e-10,
+    -3.85e-10,
+    5.0843669e-05
+   ],
+   [
+    4.6e-11,
+    -1.814e-09,
+    -7.3505988e-05
+   ],
+   [
+    5.628759e-06,
+    9.1e-11,
+    7.554447e-06
+   ],
+   [
+    -2.814864e-06,
+    4.875572e-06,
+    7.554984e-06
+   ],
+   [
+    -2.813751e-06,
+    -4.873463e-06,
+    7.552888e-06
+   ]
+  ],
+  "charges": [
+   0.61784163,
+   -0.75067033,
+   0.04427624,
+   0.04427623,
+   0.04427623
+  ]
+ }
+}

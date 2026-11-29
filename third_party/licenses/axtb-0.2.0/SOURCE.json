@@ -1,0 +1,47 @@
+{
+  "source_project": "axtb",
+  "source_repository": "https://github.com/atomsforhumanity/axtb",
+  "source_version": "0.2.0",
+  "version_evidence": "[workspace.package].version in the supplied Cargo.toml",
+  "input_archive": "axtb-0.2.0.zip",
+  "input_archive_sha256": "4901400a804eda3b579011942f3f680b452bc6becf62e91432ac323402f770ad",
+  "archive_declared_commit": "65d0f64a9a8211f73b0738ff908b7a414975f50b",
+  "commit_evidence": "ZIP archive comment; not independently verified against a remote Git ref",
+  "remote_tag_verified": false,
+  "license_evidence": [
+    "LICENSE",
+    "NOTICE",
+    "Cargo.toml",
+    "crates/gxtb/Cargo.toml"
+  ],
+  "audited_date": "2026-11-27",
+  "verbatim_license_files": {
+    "LICENSE": {
+      "source_path": "LICENSE",
+      "sha256": "e6f2ecf284786806029850bc343bd1c5f84970db48c09c9a57f037411c676e7c",
+      "copy": "verbatim"
+    },
+    "NOTICE": {
+      "source_path": "NOTICE",
+      "sha256": "fd0477b2157bf565ac5b4b63cabebe65a0767de1f50e5ed738eef545c2e70f38",
+      "copy": "verbatim"
+    },
+    "COPYING": {
+      "source_path": "COPYING",
+      "sha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986",
+      "copy": "verbatim"
+    },
+    "COPYING.LESSER": {
+      "source_path": "COPYING.LESSER",
+      "sha256": "e3a994d82e644b03a792a930f574002658412f62407f5fee083f2555c5f23118",
+      "copy": "verbatim"
+    }
+  },
+  "supplemental_license": {
+    "path": "APACHE-2.0.txt",
+    "license": "Apache-2.0",
+    "origin": "Canonical Apache License 2.0 text, supplied from /usr/share/common-licenses/Apache-2.0; not an axtb archive file",
+    "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+    "reason": "The retained axtb NOTICE identifies mctc-lib and multicharge data under Apache-2.0."
+  }
+}

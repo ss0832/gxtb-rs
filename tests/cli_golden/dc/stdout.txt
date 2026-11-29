@@ -1,0 +1,12 @@
+
+DC-g-xTB (EXPERIMENTAL)
+  partition          = 1 subsystem(s), central 7.00 A, buffer 5.00 A, hard weights
+  subsystem orbitals = 6 max, 6 summed (whole system 6) — the cubic diagonalization cost is paid on the max, once per subsystem
+  electronic temp    = 300.0 K
+  cycles             = 1 SCC (basis-charge) x up to 2 SCF
+  chemical potential = -0.0580977095 Eh
+  total energy       = -76.4375136886 Eh   (E, internal, ALL terms)
+  -T*S_el            = -0.0000000000 Eh   (central-region weighted)
+  free energy        = -76.4375136886 Eh   (A = E - T*S_el; THIS is the DC energy)
+  max |gradient|     = 5.070544e-3 Eh/bohr
+  note: the gradient is the ordinary g-xTB assembly evaluated at the DC density and energy-weighted density. The Yang-Lee DC energy is NOT variational, so the gradient carries a residual that no implementation care removes; treat it as approximate and validate before using it for dynamics.

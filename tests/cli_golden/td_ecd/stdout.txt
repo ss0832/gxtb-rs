@@ -1,0 +1,59 @@
+etemp: 0.0 K (kt = 0.000000e0 Eh) — reported total is the internal energy E; the variational quantity at finite temperature is the Mermin free energy A = E - T*S_el, printed below it
+TD-g-xTB TDA singlet excitations (4 states, 50 kernel applications, residual 3.6e-12):
+ state         E/Eh      E/eV        nm     f(len)     f(vel)  dominant
+     1     0.337526     9.185     135.0    0.00479    0.06710  6->7 (-1.00)
+     2     0.338803     9.219     134.5    0.00036    0.05326  5->7 (-1.00)
+     3     0.475421    12.937      95.8    0.07712    0.09833  4->7 (+0.84), 2->7 (-0.54)
+     4     0.478183    13.012      95.3    0.00070    0.00502  3->7 (-1.00)
+ecd: gauge origin O = (0.000000, 0.000000, 0.000000) bohr; R in a.u. (m = -L/2c) and in 10^-40 esu^2 cm^2 (factor 64604.7513)
+ecd: [experimental] g-xTB is ground-state parameterized and carries no gauge-including AOs; the SIGNS and the shape are its honest linear response, the absolute magnitudes are not calibrated
+ecd: 4 of 21 states — the Condon sum rule sum_n R_n = 0 needs the COMPLETE manifold, so the reported sum (-7.722433e-5 a.u.) is a partial sum, not a residual
+ECD rotatory strengths (gauge origin (0.0000, 0.0000, 0.0000) bohr; TD residual 3.6e-12, converged true):
+ state      E/eV        nm   R(len)/1e-40   R(vel)/1e-40     f(len)    vel/len
+     1     9.185     135.0        4.95382      -29.29123    0.00479     -5.913
+     2     9.219     134.5       -2.76713       33.81323    0.00036    -12.220
+     3    12.937      95.8        0.75768       11.43836    0.07712    +15.097
+     4    13.012      95.3       -7.93343      -21.27489    0.00070     +2.682
+  sum_n R_n(length) = -7.722433e-5 a.u. (-4.98906 in 1e-40 cgs), max|R_n| = 1.227994e-4 a.u.; units: 1 a.u. of R (m = -L/2c) = 64604.7513 x 1e-40 esu^2 cm^2
+  [experimental] the length/velocity ratio is a BASIS diagnostic (the two gauges agree only in a complete basis), never a gate
+broadened spectrum written to ecd.dat
+gxtb-rs explicit energy report
+unit.energy = Eh
+unit.gradient = Eh/bohr
+atoms = 4
+charge = 0
+multiplicity = 1
+increment = -138.854834441400
+repulsion = 0.428103470211
+eht_h0 = -6.754374197900
+acp = -4.179082421112
+first_order_charge = 0.075915672999
+second_order_charge = 0.056411090745
+aes_multipole = 0.000132329471
+spin = 0.000000000000
+third_order_charge = -0.000391107984
+fourth_order_charge = 0.000051599646
+fock_mfx = -2.345194514182
+onsite_ofx = 0.000000000000
+onsite_vsh = 0.000000000000
+d4srev = -0.000411070107
+dispersion = 0.000006555941
+external_field = 0.000000000000
+total = -151.573667033672
+
+molecular multipoles (primitive Cartesian, origin = centre of mass at 0.052393 0.052393 0.000000 bohr):
+dipole_au =       0.769833       0.769833       0.000000  |mu| = 1.088708 au (2.767221 D)
+dipole_com_au = X=      0.769833 Y=      0.769833 Z=      0.000000  |mu| = 1.088708 au
+quadrupole_au = XX=     -8.141853 YY=     -8.141853 ZZ=     -8.736331 XY=     -0.079831 XZ=      1.292522 YZ=     -1.292522  |Q| = 14.683263 au
+octupole_au = XXX=      1.450321 YYY=      1.450321 ZZZ=      0.000000 XXY=     -0.172678 XXZ=      2.214716 XYY=     -0.172678 XZZ=      2.030913 YYZ=     -2.214716 YZZ=      2.030913 XYZ=      0.000000  |O| = 7.652662 au
+hexadecapole_au = XXXX=    -29.412935 YYYY=    -29.412935 ZZZZ=   -125.487849 XXXY=      0.015520 XXXZ=     -0.061079 XXYY=    -11.030662 XXZZ=    -25.593470 XYYY=      0.015520 XZZZ=      0.657763 YYYZ=      0.061079 YYZZ=    -25.593470 YZZZ=     -0.657763 XXYZ=      0.901218 XYYZ=     -0.901218 XYZZ=     -0.190474  |H| = 161.527781 au
+
+gradient
+   1    5.4411946949e-3    1.2477364018e-3    1.9904689951e-2
+   2    1.2477364018e-3    5.4411946949e-3   -1.9904689951e-2
+   3   -9.1750465030e-3    2.4861154063e-3   -7.9428573078e-3
+   4    2.4861154063e-3   -9.1750465030e-3    7.9428573078e-3
+
+homo = -0.42079382 Eh (-11.4504 eV)
+lumo = 0.01481914 Eh (0.4032 eV)
+homo_lumo_gap = 0.43561296 Eh (11.8536 eV)

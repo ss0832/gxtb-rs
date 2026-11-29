@@ -1,0 +1,54 @@
+
+elastic constants (clamped-ion) / Eh*bohr^-3 — ANALYTIC 2n+1 route: Voigt order xx yy zz yz xz xy (engineering shear), C_IJ = (1/V) d^2E/deps_I deps_J from the six strain CPHF solves, no finite difference in the value (--elastic-fd runs the stress-difference cross gate)
+    -2.39614e-3   -2.94551e-5   -2.70324e-5  -5.00883e-23  -7.98262e-22  -7.44480e-21
+    -2.94551e-5   -2.01400e-3   -2.54776e-5   2.35962e-21   4.91510e-23  -9.80423e-21
+    -2.70324e-5   -2.54776e-5   -1.68587e-3   2.40587e-21   4.72968e-21   2.15221e-22
+   -5.02222e-23   2.35951e-21   2.40578e-21    5.29895e-5  -8.21158e-23   5.95282e-23
+   -7.83102e-22   6.16398e-23   4.73989e-21  -8.21158e-23    5.87792e-5  -5.05736e-22
+   -7.45853e-21  -9.81554e-21   2.05970e-22   5.95282e-23  -5.05736e-22    5.88587e-5
+elastic constants (clamped-ion) / GPa:
+     -70.497     -0.867     -0.795     -0.000     -0.000     -0.000
+      -0.867    -59.254     -0.750      0.000      0.000     -0.000
+      -0.795     -0.750    -49.600      0.000      0.000      0.000
+      -0.000      0.000      0.000      1.559     -0.000      0.000
+      -0.000      0.000      0.000     -0.000      1.729     -0.000
+      -0.000     -0.000      0.000      0.000     -0.000      1.732
+bulk modulus (Voigt) = -6.955486e-4 Eh*bohr^-3 (-20.464 GPa)
+interchange asymmetry max |C_IJ - C_JI| = 8.809e-20 Eh*bohr^-3 (measured on the unsymmetrised 2n+1 assembly)
+diagnostic: Cauchy C12 - C44 = -2.426 GPa (central two-body only); Zener 2*C44/(C11-C12) = -0.045
+gxtb-rs explicit energy report
+unit.energy = Eh
+unit.gradient = Eh/bohr
+atoms = 1
+charge = 0
+multiplicity = 1
+periodic = true (Γ-point BvK unless --kpoints)
+cell.a1 =     5.6691783739     0.0000000000     0.0000000000 bohr
+cell.a2 =     0.0000000000     5.8581509863     0.0000000000 bohr
+cell.a3 =     0.0000000000     0.0000000000     6.0471235988 bohr
+cell.volume = 200.8304345593 bohr^3
+periodicity = T T T (bulk: 3 periodic axes)
+increment = -0.152081337600
+repulsion = 0.000004060276
+eht_h0 = -0.750221138461
+acp = -0.903782643175
+first_order_charge = 0.000000000000
+second_order_charge = 0.000000000000
+aes_multipole = -0.000000102154
+spin = 0.000000000000
+third_order_charge = 0.000000000000
+fourth_order_charge = 0.000000000000
+fock_mfx = -1.105717663281
+onsite_ofx = 0.000000000000
+onsite_vsh = 0.000000000000
+d4srev = 0.000000000000
+dispersion = 0.000002878845
+external_field = 0.000000000000
+total = -2.911795945550
+
+dipole_au = (not a property of a cell: Sum q_A r_A is the position operator, which under PBC is i d/dk. The macroscopic polarization is --berry-polarization, modulo its quantum; the per-atom response is --born-charges. A slab's vacuum-axis dipole and the tin-foil term it feeds are in the stack report under --scf-verbose)
+
+gradient
+   1   1.3736024735e-23   1.0927881861e-23   4.6811637205e-24
+
+homo = -0.82536935 Eh (-22.4594 eV)

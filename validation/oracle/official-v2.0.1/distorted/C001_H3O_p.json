@@ -1,0 +1,94 @@
+{
+ "id": "C001_H3O_p",
+ "set": "distorted",
+ "tier": "C",
+ "formula": "H3O",
+ "charge": 1,
+ "uhf": 0,
+ "note": "hydronium cation; O-H stretched 15%",
+ "source": "validation/oracle/structures/C001_H3O_p.xyz (tools/scripts/make_oracle_structures.py)",
+ "program": {
+  "name": "xtb 6.7.1 (26dd68d) with --gxtb: g-xTB v2.0.1 (preliminary)",
+  "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+  "date": "2026-09-27"
+ },
+ "input": {
+  "geometry": {
+   "symbols": [
+    "O",
+    "H",
+    "H",
+    "H"
+   ],
+   "angstrom": [
+    [
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     1.0700152754,
+     0.0,
+     0.3388938925
+    ],
+    [
+     -0.5350076377,
+     0.926660411,
+     0.3388938925
+    ],
+    [
+     -0.5350076377,
+     -0.926660411,
+     0.3388938925
+    ]
+   ]
+  },
+  "command": "C001_H3O_p.xyz --gxtb --chrg 1 --norestart --grad --acc 0.001",
+  "seconds": 0.02,
+  "core_increment_eh": -69.4274172207,
+  "dispersion_eh": 8.4673596591356e-06,
+  "electronic_eh": -7.2370230972283,
+  "total_eh": -76.664431850569,
+  "homo_lumo_gap_eh": 0.5366249,
+  "normal_termination": true,
+  "wavefunction": "restricted",
+  "fragments_detected": 1,
+  "dipole_au": [
+   -0.0,
+   0.0,
+   1.006155
+  ],
+  "dipole_norm_au": 1.006155,
+  "dipole_debye": 2.557392,
+  "engrad_total_eh": -76.664431850569,
+  "gradient_eh_per_bohr": [
+   [
+    3e-12,
+    -0.0,
+    -0.073340051994
+   ],
+   [
+    0.085293946759,
+    -0.0,
+    0.024446683997
+   ],
+   [
+    -0.042646973381,
+    0.073866724696,
+    0.024446683998
+   ],
+   [
+    -0.042646973381,
+    -0.073866724696,
+    0.024446683998
+   ]
+  ],
+  "charges": [
+   -0.31509721,
+   0.43836574,
+   0.43836574,
+   0.43836574
+  ],
+  "official_accuracy": "0.001"
+ }
+}

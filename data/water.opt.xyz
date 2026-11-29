@@ -1,0 +1,5 @@
+3
+optimized by gxtb-rs (L-BFGS) converged=true iterations=6 energy=-76.437641519982 max_grad_component=1.840706311553e-6 max_grad_norm=1.840706311553e-6 unit=angstrom
+O      0.0000000000     0.0000000000    -0.0470541039
+H      0.7701942163    -0.0000000000     0.5278110519
+H     -0.7701942163    -0.0000000000     0.5278110519

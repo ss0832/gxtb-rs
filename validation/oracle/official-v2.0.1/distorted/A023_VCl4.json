@@ -1,0 +1,106 @@
+{
+ "id": "A023_VCl4",
+ "set": "distorted",
+ "tier": "A",
+ "formula": "Cl4V",
+ "charge": 0,
+ "uhf": 1,
+ "note": "VCl4; bonds stretched 12% from a nominal reference; V(IV) d1 doublet",
+ "source": "validation/oracle/structures/A023_VCl4.xyz (tools/scripts/make_oracle_structures.py)",
+ "program": {
+  "name": "xtb 6.7.1 (26dd68d) with --gxtb: g-xTB v2.0.1 (preliminary)",
+  "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+  "date": "2026-09-27"
+ },
+ "input": {
+  "geometry": {
+   "symbols": [
+    "V",
+    "Cl",
+    "Cl",
+    "Cl",
+    "Cl"
+   ],
+   "angstrom": [
+    [
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     1.3824998606,
+     1.3824998606,
+     1.3824998606
+    ],
+    [
+     1.3824998606,
+     -1.3824998606,
+     -1.3824998606
+    ],
+    [
+     -1.3824998606,
+     1.3824998606,
+     -1.3824998606
+    ],
+    [
+     -1.3824998606,
+     -1.3824998606,
+     1.3824998606
+    ]
+   ]
+  },
+  "command": "A023_VCl4.xyz --gxtb --chrg 0 --uhf 1 --norestart --grad --acc 0.001",
+  "seconds": 0.06,
+  "core_increment_eh": -2761.4264915561,
+  "dispersion_eh": 0.00014520763963258,
+  "electronic_eh": -23.386824961132,
+  "total_eh": -2784.8131713096,
+  "homo_lumo_gap_eh": 0.3012894,
+  "normal_termination": true,
+  "wavefunction": "unrestricted",
+  "fragments_detected": 1,
+  "dipole_au": [
+   -0.0,
+   -0.0,
+   -0.0
+  ],
+  "dipole_norm_au": 0.0,
+  "dipole_debye": 0.0,
+  "engrad_total_eh": -2784.813171309593,
+  "gradient_eh_per_bohr": [
+   [
+    0.0,
+    0.0,
+    0.0
+   ],
+   [
+    0.035505478774,
+    0.035505478774,
+    0.036319528469
+   ],
+   [
+    0.035505478774,
+    -0.035505478774,
+    -0.036319528469
+   ],
+   [
+    -0.035505478774,
+    0.035505478774,
+    -0.036319528469
+   ],
+   [
+    -0.035505478774,
+    -0.035505478774,
+    0.036319528469
+   ]
+  ],
+  "charges": [
+   1.24682306,
+   -0.31170576,
+   -0.31170576,
+   -0.31170576,
+   -0.31170576
+  ],
+  "official_accuracy": "0.001"
+ }
+}

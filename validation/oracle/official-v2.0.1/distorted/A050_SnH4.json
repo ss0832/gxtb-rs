@@ -1,0 +1,106 @@
+{
+ "id": "A050_SnH4",
+ "set": "distorted",
+ "tier": "A",
+ "formula": "H4Sn",
+ "charge": 0,
+ "uhf": 0,
+ "note": "SnH4; bonds compressed 12% from a nominal reference; Td closed shell",
+ "source": "validation/oracle/structures/A050_SnH4.xyz (tools/scripts/make_oracle_structures.py)",
+ "program": {
+  "name": "xtb 6.7.1 (26dd68d) with --gxtb: g-xTB v2.0.1 (preliminary)",
+  "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+  "date": "2026-09-27"
+ },
+ "input": {
+  "geometry": {
+   "symbols": [
+    "Sn",
+    "H",
+    "H",
+    "H",
+    "H"
+   ],
+   "angstrom": [
+    [
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     0.8693047533,
+     0.8693047533,
+     0.8693047533
+    ],
+    [
+     0.8693047533,
+     -0.8693047533,
+     -0.8693047533
+    ],
+    [
+     -0.8693047533,
+     0.8693047533,
+     -0.8693047533
+    ],
+    [
+     -0.8693047533,
+     -0.8693047533,
+     0.8693047533
+    ]
+   ]
+  },
+  "command": "A050_SnH4.xyz --gxtb --chrg 0 --norestart --grad --acc 0.001",
+  "seconds": 0.03,
+  "core_increment_eh": -212.2294398561,
+  "dispersion_eh": 3.3241769715649e-05,
+  "electronic_eh": -4.3116412989297,
+  "total_eh": -216.54104791326,
+  "homo_lumo_gap_eh": 0.4688711,
+  "normal_termination": true,
+  "wavefunction": "restricted",
+  "fragments_detected": 1,
+  "dipole_au": [
+   0.0,
+   -0.0,
+   -0.0
+  ],
+  "dipole_norm_au": 0.0,
+  "dipole_debye": 0.0,
+  "engrad_total_eh": -216.54104791326,
+  "gradient_eh_per_bohr": [
+   [
+    0.0,
+    -0.0,
+    -0.0
+   ],
+   [
+    -0.052879774651,
+    -0.05287977465,
+    -0.052879774651
+   ],
+   [
+    -0.052879774651,
+    0.05287977465,
+    0.052879774651
+   ],
+   [
+    0.052879774651,
+    -0.05287977465,
+    0.052879774651
+   ],
+   [
+    0.052879774651,
+    0.052879774651,
+    -0.052879774651
+   ]
+  ],
+  "charges": [
+   0.284453,
+   -0.07111325,
+   -0.07111325,
+   -0.07111325,
+   -0.07111325
+  ],
+  "official_accuracy": "0.001"
+ }
+}

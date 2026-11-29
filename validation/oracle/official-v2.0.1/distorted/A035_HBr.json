@@ -1,0 +1,70 @@
+{
+ "id": "A035_HBr",
+ "set": "distorted",
+ "tier": "A",
+ "formula": "BrH",
+ "charge": 0,
+ "uhf": 0,
+ "note": "HBr; bonds stretched 12% from a nominal reference; X1Sigma+",
+ "source": "validation/oracle/structures/A035_HBr.xyz (tools/scripts/make_oracle_structures.py)",
+ "program": {
+  "name": "xtb 6.7.1 (26dd68d) with --gxtb: g-xTB v2.0.1 (preliminary)",
+  "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+  "date": "2026-09-27"
+ },
+ "input": {
+  "geometry": {
+   "symbols": [
+    "Br",
+    "H"
+   ],
+   "angstrom": [
+    [
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0,
+     1.58368
+    ]
+   ]
+  },
+  "command": "A035_HBr.xyz --gxtb --chrg 0 --norestart --grad --acc 0.001",
+  "seconds": 0.03,
+  "core_increment_eh": -2569.5142830268,
+  "dispersion_eh": null,
+  "electronic_eh": -5.0806392826738,
+  "total_eh": -2574.5949223095,
+  "homo_lumo_gap_eh": 0.3707134,
+  "normal_termination": true,
+  "wavefunction": "restricted",
+  "fragments_detected": 1,
+  "dipole_au": [
+   0.0,
+   -0.0,
+   0.521449
+  ],
+  "dipole_norm_au": 0.521449,
+  "dipole_debye": 1.325392,
+  "engrad_total_eh": -2574.594922309474,
+  "gradient_eh_per_bohr": [
+   [
+    -0.0,
+    0.0,
+    -0.056362197925
+   ],
+   [
+    0.0,
+    -0.0,
+    0.056362197925
+   ]
+  ],
+  "charges": [
+   -0.21166487,
+   0.21166487
+  ],
+  "official_accuracy": "0.001"
+ }
+}

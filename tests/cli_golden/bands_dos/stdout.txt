@@ -1,0 +1,66 @@
+kpoints: Γ-centered 2x2x2 (BvK supercell engine; energies are per supercell = 8 primitive cells)
+
+k sampling: 2x2x2 (8 points), E_F = -0.190943 Eh (-5.1958 eV)
+excitation band gap on the sampled grid = 0.362328 Eh (9.8594 eV)
+indirect band gap on the sampled grid = 0.362328 Eh (9.8594 eV) [signed CBM - VBM]
+direct band gap = 0.426433 Eh (11.6038 eV) at k = (0.0000, 0.0000, 0.5000)
+band edges: VBM at k index 7, CBM at k index 1 (indirect-gap material on this sampling)
+band-path interpolation: matched orthogonal Hamiltonian with unfolded Gaussian metric; SCF-grid equivalence checked
+bands: 3 points along 'G:0.5,0,0' — FOURIER INTERPOLATION on the 2x2x2 torus, so its resolution is the k GRID's, not the path's; a denser path smooths the curve without adding information (use a larger --kpoints for that)
+  tick G at path coordinate 0.000000
+band structure written to bands.dat
+dos: 2001 energy points, Gaussian sigma 0.1 eV, states/Eh per primitive cell — broadened from the 8 SCF k points only, so a sigma below the level spacing resolves the SAMPLED LEVELS, not the true band structure
+density of states written to dos.dat
+gxtb-rs explicit energy report
+unit.energy = Eh
+unit.gradient = Eh/bohr
+atoms = 16
+charge = 0
+multiplicity = 1
+periodic = true (Γ-point BvK unless --kpoints)
+cell.a1 =    12.0942471976     0.0000000000     0.0000000000 bohr
+cell.a2 =     0.0000000000    12.0942471976     0.0000000000 bohr
+cell.a3 =     0.0000000000     0.0000000000    12.0942471976 bohr
+cell.volume = 1769.0353977525 bohr^3
+periodicity = T T T (bulk: 3 periodic axes)
+increment = 0.000000000000
+repulsion = 0.404488766044
+eht_h0 = -4.936167808741
+acp = -3.155498018797
+first_order_charge = 0.000000000000
+second_order_charge = 0.000000000000
+aes_multipole = 0.065008084320
+spin = 0.000000000000
+third_order_charge = -0.000000000000
+fourth_order_charge = 0.000000000000
+fock_mfx = -1.520683274197
+onsite_ofx = 0.000000000000
+onsite_vsh = 0.000000000000
+d4srev = -0.021216162819
+dispersion = 0.001311149482
+external_field = 0.000000000000
+total = -9.162757264708
+
+dipole_au = (not a property of a cell: Sum q_A r_A is the position operator, which under PBC is i d/dk. The macroscopic polarization is --berry-polarization, modulo its quantum; the per-atom response is --born-charges. A slab's vacuum-axis dipole and the tin-foil term it feeds are in the stack report under --scf-verbose)
+
+gradient
+   1  -1.2328886659e-18  -7.0778042621e-20   -5.5994383593e-2
+   2  -1.2559305658e-18  -3.6096586439e-20    5.5994383593e-2
+   3  -1.2180180171e-18  -5.1114033170e-20   -5.5994383593e-2
+   4  -1.2185999590e-18  -5.3438546509e-20    5.5994383593e-2
+   5  -1.2138258018e-18   1.1064667331e-16   -5.5994383593e-2
+   6  -1.3068418243e-18  -1.0662331647e-16    5.5994383593e-2
+   7  -1.1904514907e-18   1.1206124787e-16   -5.5994383593e-2
+   8  -1.2120369220e-18  -1.0531937494e-16    5.5994383593e-2
+   9   1.1190796133e-16  -1.0335211359e-19   -5.5994383593e-2
+  10  -1.0553966635e-16  -1.8633711900e-20    5.5994383593e-2
+  11   1.1323646908e-16   4.0851063520e-20   -5.5994383593e-2
+  12  -1.0412513472e-16  -2.0044408250e-21    5.5994383593e-2
+  13   1.1238926262e-16   1.1116166607e-16   -5.5994383593e-2
+  14  -1.0506088315e-16  -1.0628093652e-16    5.5994383593e-2
+  15   1.1370211183e-16   1.1242845928e-16   -5.5994383593e-2
+  16  -1.0361342616e-16  -1.0474550586e-16    5.5994383593e-2
+
+homo = -0.37210704 Eh (-10.1255 eV)
+lumo = -0.00977952 Eh (-0.2661 eV)
+homo_lumo_gap = 0.36232753 Eh (9.8594 eV)

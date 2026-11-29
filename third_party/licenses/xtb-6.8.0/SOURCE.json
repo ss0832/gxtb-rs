@@ -1,0 +1,43 @@
+{
+  "archive_declared_commit": "4b8c987066c7e9bd0c2b727ce026fb9a581c273a",
+  "audited_date": "2026-11-27",
+  "commit_evidence": "ZIP archive comment; not independently verified against a remote Git ref",
+  "input_archive": "xtb-6.8.0.zip",
+  "input_archive_sha256": "bd47b069b346ab32559f3f36fdace58257c66b768d8ce822a7abbfc91abdaf2a",
+  "license": "LGPL-3.0-or-later",
+  "license_evidence": [
+    "COPYING",
+    "COPYING.LESSER",
+    "meson.build",
+    "README.md#license",
+    "src/disp/dftd4_parameters.f90"
+  ],
+  "remote_tag_verified": false,
+  "source_header_copyright": "Copyright (C) 2017-2019 Stefan Grimme",
+  "source_include": "include/param_ref.fh",
+  "source_include_note": "Generated include consumed by xtb_disp_dftd4param. No separate conflicting license declaration occurs in the include. Original bytes are preserved in the vendored source subset.",
+  "source_include_sha256": "c3ff85a51151aeb9488aa0d3e833d483a1d50aa0885433befe6f8a8067bbb238",
+  "source_project": "xtb",
+  "source_repository": "https://github.com/grimme-lab/xtb",
+  "source_version": "6.8.0",
+  "verbatim_license_files": {
+    "COPYING": {
+      "copy": "verbatim",
+      "sha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986",
+      "source_path": "COPYING"
+    },
+    "COPYING.LESSER": {
+      "copy": "verbatim",
+      "sha256": "e3a994d82e644b03a792a930f574002658412f62407f5fee083f2555c5f23118",
+      "source_path": "COPYING.LESSER"
+    },
+    "PARAMETER_SOURCE_HEADER.txt": {
+      "copy": "verbatim header excerpt",
+      "sha256": "768dbe9483e0cdb399cd9c924e07843f83394ac5a718a3954aa104181e7e40e4",
+      "source_file_sha256": "a27990c4c540e1badf437428cf074367dcddf73da4bd4b0ad9d4bf0186c75fba",
+      "source_fragment": "all bytes before module xtb_disp_dftd4param",
+      "source_path": "src/disp/dftd4_parameters.f90"
+    }
+  },
+  "version_evidence": "CMakeLists.txt project VERSION and meson.build project version from the supplied archive"
+}

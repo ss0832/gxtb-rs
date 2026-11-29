@@ -1,0 +1,241 @@
+{
+ "id": "om02_MeMgCl",
+ "set": "organometallic",
+ "name": "methylmagnesium chloride",
+ "charge": 0,
+ "uhf": 0,
+ "source": "idealized coordination template (oracle160.py)",
+ "program": {
+  "name": "xtb 6.7.1 (26dd68d) with --gxtb: g-xTB v2.0.1 (preliminary), grimme-lab/g-xtb release",
+  "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+  "date": "2026-09-27T02:35:08+00:00"
+ },
+ "input": {
+  "geometry": {
+   "symbols": [
+    "Mg",
+    "C",
+    "H",
+    "H",
+    "H",
+    "Cl"
+   ],
+   "angstrom": [
+    [
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0,
+     2.1
+    ],
+    [
+     1.0276695956,
+     0.0,
+     2.4633114398
+    ],
+    [
+     -0.5138347978,
+     0.8899879765,
+     2.4633114398
+    ],
+    [
+     -0.5138347978,
+     -0.8899879765,
+     2.4633114398
+    ],
+    [
+     0.0,
+     0.0,
+     -2.2
+    ]
+   ]
+  },
+  "command": "om02_MeMgCl.input.xyz --gxtb --chrg 0 --norestart --grad --acc 0.001",
+  "seconds": 0.02,
+  "core_increment_eh": -688.9985457813,
+  "dispersion_eh": 4.5199628463683e-05,
+  "electronic_eh": -11.225412125591,
+  "total_eh": -700.22391270726,
+  "homo_lumo_gap_eh": 0.244027,
+  "normal_termination": true,
+  "homo_eh_per_spin": [
+   -0.3237625
+  ],
+  "lumo_eh_per_spin": [
+   -0.0797355
+  ],
+  "homo_lumo_gap_per_spin_eh": [
+   0.244027
+  ],
+  "wavefunction": "restricted",
+  "fragments_detected": 1,
+  "dipole_au": [
+   0.0,
+   -0.0,
+   0.540404
+  ],
+  "dipole_norm_au": 0.540404,
+  "dipole_debye": 1.373569,
+  "engrad_total_eh": -700.223912707262,
+  "gradient_eh_per_bohr": [
+   [
+    0.0,
+    -0.0,
+    4.8130951e-05
+   ],
+   [
+    5e-12,
+    0.0,
+    0.026567370079
+   ],
+   [
+    0.007135839671,
+    -0.0,
+    -0.006981086111
+   ],
+   [
+    -0.003567919838,
+    0.006179818439,
+    -0.006981086109
+   ],
+   [
+    -0.003567919838,
+    -0.006179818439,
+    -0.006981086109
+   ],
+   [
+    -0.0,
+    0.0,
+    -0.005672242701
+   ]
+  ],
+  "charges": [
+   0.86504092,
+   -0.60478824,
+   0.07494732,
+   0.07494732,
+   0.07494732,
+   -0.48509465
+  ]
+ },
+ "optimization": {
+  "command": "om02_MeMgCl.input.xyz --gxtb --chrg 0 --norestart --opt tight",
+  "converged": true,
+  "seconds": 0.07,
+  "cycles": 6
+ },
+ "optimized": {
+  "geometry": {
+   "symbols": [
+    "Mg",
+    "C",
+    "H",
+    "H",
+    "H",
+    "Cl"
+   ],
+   "angstrom": [
+    [
+     -2.5e-09,
+     -2.9e-08,
+     -0.0140537492
+    ],
+    [
+     -1.2e-09,
+     5.8e-09,
+     2.0418871313
+    ],
+    [
+     0.991835958,
+     2.7e-09,
+     2.4847902235
+    ],
+    [
+     -0.4959179789,
+     0.8589551393,
+     2.4847902319
+    ],
+    [
+     -0.4959179779,
+     -0.8589551322,
+     2.484790224
+    ],
+    [
+     2.4e-09,
+     1.33e-08,
+     -2.1922697422
+    ]
+   ]
+  },
+  "command": "om02_MeMgCl.optimized.xyz --gxtb --chrg 0 --norestart --grad --acc 0.001",
+  "seconds": 0.04,
+  "core_increment_eh": -688.9985457813,
+  "dispersion_eh": 3.9797504302462e-05,
+  "electronic_eh": -11.228116563623,
+  "total_eh": -700.22662254742,
+  "homo_lumo_gap_eh": 0.258388,
+  "normal_termination": true,
+  "homo_eh_per_spin": [
+   -0.3334327
+  ],
+  "lumo_eh_per_spin": [
+   -0.0750447
+  ],
+  "homo_lumo_gap_per_spin_eh": [
+   0.2583879
+  ],
+  "wavefunction": "restricted",
+  "fragments_detected": 1,
+  "dipole_au": [
+   -0.0,
+   -0.0,
+   0.53533
+  ],
+  "dipole_norm_au": 0.53533,
+  "dipole_debye": 1.360672,
+  "engrad_total_eh": -700.226622547419,
+  "gradient_eh_per_bohr": [
+   [
+    5.6e-11,
+    -1.151e-09,
+    -6.259639e-06
+   ],
+   [
+    -1.97e-10,
+    8.13e-10,
+    7.5669409e-05
+   ],
+   [
+    7.067268e-06,
+    -1.05e-10,
+    -1.4569512e-05
+   ],
+   [
+    -3.533624e-06,
+    6.12035e-06,
+    -1.4569072e-05
+   ],
+   [
+    -3.533456e-06,
+    -6.120269e-06,
+    -1.4570008e-05
+   ],
+   [
+    -4.7e-11,
+    3.63e-10,
+    -2.5701178e-05
+   ]
+  ],
+  "charges": [
+   0.8739867,
+   -0.621017,
+   0.07495008,
+   0.07495008,
+   0.07495008,
+   -0.47781993
+  ]
+ }
+}

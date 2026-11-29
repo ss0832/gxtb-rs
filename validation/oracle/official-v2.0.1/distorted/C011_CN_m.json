@@ -1,0 +1,70 @@
+{
+ "id": "C011_CN_m",
+ "set": "distorted",
+ "tier": "C",
+ "formula": "CN",
+ "charge": -1,
+ "uhf": 0,
+ "note": "cyanide anion; stretched 15%",
+ "source": "validation/oracle/structures/C011_CN_m.xyz (tools/scripts/make_oracle_structures.py)",
+ "program": {
+  "name": "xtb 6.7.1 (26dd68d) with --gxtb: g-xTB v2.0.1 (preliminary)",
+  "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+  "date": "2026-09-27"
+ },
+ "input": {
+  "geometry": {
+   "symbols": [
+    "C",
+    "N"
+   ],
+   "angstrom": [
+    [
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0,
+     1.35355
+    ]
+   ]
+  },
+  "command": "C011_CN_m.xyz --gxtb --chrg -1 --norestart --grad --acc 0.001",
+  "seconds": 0.05,
+  "core_increment_eh": -85.1566701452,
+  "dispersion_eh": null,
+  "electronic_eh": -7.6535555514751,
+  "total_eh": -92.810225696675,
+  "homo_lumo_gap_eh": 0.4637537,
+  "normal_termination": true,
+  "wavefunction": "restricted",
+  "fragments_detected": 1,
+  "dipole_au": [
+   -0.0,
+   -0.0,
+   -1.37614
+  ],
+  "dipole_norm_au": 1.37614,
+  "dipole_debye": 3.497799,
+  "engrad_total_eh": -92.810225696675,
+  "gradient_eh_per_bohr": [
+   [
+    -0.0,
+    -0.0,
+    -0.203897931533
+   ],
+   [
+    0.0,
+    0.0,
+    0.203897931533
+   ]
+  ],
+  "charges": [
+   -0.3872741,
+   -0.6127259
+  ],
+  "official_accuracy": "0.001"
+ }
+}

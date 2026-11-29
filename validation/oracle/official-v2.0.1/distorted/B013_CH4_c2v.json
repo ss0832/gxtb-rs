@@ -1,0 +1,106 @@
+{
+ "id": "B013_CH4_c2v",
+ "set": "distorted",
+ "tier": "B",
+ "formula": "CH4",
+ "charge": 0,
+ "uhf": 0,
+ "note": "methane; C2v squash to H-C-H 80 deg",
+ "source": "validation/oracle/structures/B013_CH4_c2v.xyz (tools/scripts/make_oracle_structures.py)",
+ "program": {
+  "name": "xtb 6.7.1 (26dd68d) with --gxtb: g-xTB v2.0.1 (preliminary)",
+  "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+  "date": "2026-09-27"
+ },
+ "input": {
+  "geometry": {
+   "symbols": [
+    "C",
+    "H",
+    "H",
+    "H",
+    "H"
+   ],
+   "angstrom": [
+    [
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     0.6987101317,
+     0.0,
+     0.8326903097
+    ],
+    [
+     -0.6987101317,
+     0.0,
+     0.8326903097
+    ],
+    [
+     0.0,
+     0.8326903097,
+     -0.6987101317
+    ],
+    [
+     0.0,
+     -0.8326903097,
+     -0.6987101317
+    ]
+   ]
+  },
+  "command": "B013_CH4_c2v.xyz --gxtb --chrg 0 --norestart --grad --acc 0.001",
+  "seconds": 0.03,
+  "core_increment_eh": -34.8674300187,
+  "dispersion_eh": 2.1406681787287e-05,
+  "electronic_eh": -5.5967952419282,
+  "total_eh": -40.464203853946,
+  "homo_lumo_gap_eh": 0.6913977,
+  "normal_termination": true,
+  "wavefunction": "restricted",
+  "fragments_detected": 1,
+  "dipole_au": [
+   0.0,
+   0.0,
+   0.090673
+  ],
+  "dipole_norm_au": 0.090673,
+  "dipole_debye": 0.230469,
+  "engrad_total_eh": -40.464203853946,
+  "gradient_eh_per_bohr": [
+   [
+    -0.0,
+    -0.0,
+    -0.019943190798
+   ],
+   [
+    -0.047407753375,
+    0.0,
+    0.027494624749
+   ],
+   [
+    0.047407753375,
+    -0.0,
+    0.027494624749
+   ],
+   [
+    -0.0,
+    -0.013835061629,
+    -0.01752302935
+   ],
+   [
+    -0.0,
+    0.013835061629,
+    -0.01752302935
+   ]
+  ],
+  "charges": [
+   -0.39261535,
+   0.10004046,
+   0.10004046,
+   0.09626722,
+   0.09626722
+  ],
+  "official_accuracy": "0.001"
+ }
+}

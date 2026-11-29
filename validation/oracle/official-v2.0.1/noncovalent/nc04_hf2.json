@@ -1,0 +1,193 @@
+{
+ "id": "nc04_hf2",
+ "set": "noncovalent",
+ "name": "hydrogen fluoride dimer",
+ "charge": 0,
+ "uhf": 0,
+ "source": "PubChem 3D monomers placed by oracle160.py",
+ "program": {
+  "name": "xtb 6.7.1 (26dd68d) with --gxtb: g-xTB v2.0.1 (preliminary), grimme-lab/g-xtb release",
+  "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+  "date": "2026-09-27T02:35:30+00:00"
+ },
+ "input": {
+  "geometry": {
+   "symbols": [
+    "F",
+    "H",
+    "F",
+    "H"
+   ],
+   "angstrom": [
+    [
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     0.4358,
+     -0.1477,
+     -0.8188
+    ],
+    [
+     1.294186188,
+     -0.4386216153,
+     -2.4315733151
+    ],
+    [
+     1.729986188,
+     -0.5863216153,
+     -3.2503733151
+    ]
+   ]
+  },
+  "command": "nc04_hf2.input.xyz --gxtb --chrg 0 --norestart --grad --acc 0.001",
+  "seconds": 0.03,
+  "core_increment_eh": -183.992724395,
+  "dispersion_eh": -1.362678054765e-05,
+  "electronic_eh": -16.949040653415,
+  "total_eh": -200.9417786752,
+  "homo_lumo_gap_eh": 0.6230956,
+  "normal_termination": true,
+  "homo_eh_per_spin": [
+   -0.5040754
+  ],
+  "lumo_eh_per_spin": [
+   0.1190202
+  ],
+  "homo_lumo_gap_per_spin_eh": [
+   0.6230956
+  ],
+  "wavefunction": "restricted",
+  "fragments_detected": 2,
+  "dipole_au": [
+   0.791082,
+   -0.268111,
+   -1.48632
+  ],
+  "dipole_norm_au": 1.704947,
+  "dipole_debye": 4.333542,
+  "engrad_total_eh": -200.941778675196,
+  "gradient_eh_per_bohr": [
+   [
+    -0.009883945798,
+    0.00334983661,
+    0.018570387379
+   ],
+   [
+    0.009855423467,
+    -0.003340169909,
+    -0.018516798382
+   ],
+   [
+    -0.008169076984,
+    0.002768638528,
+    0.015348417243
+   ],
+   [
+    0.008197599315,
+    -0.002778305229,
+    -0.01540200624
+   ]
+  ],
+  "charges": [
+   -0.44711548,
+   0.43507353,
+   -0.42302835,
+   0.4350703
+  ]
+ },
+ "optimization": {
+  "command": "nc04_hf2.input.xyz --gxtb --chrg 0 --norestart --opt tight",
+  "converged": true,
+  "seconds": 0.05,
+  "cycles": 5
+ },
+ "optimized": {
+  "geometry": {
+   "symbols": [
+    "F",
+    "H",
+    "F",
+    "H"
+   ],
+   "angstrom": [
+    [
+     0.0044812327,
+     -0.0015187657,
+     -0.008419535
+    ],
+    [
+     0.4298123046,
+     -0.1456706686,
+     -0.8075500573
+    ],
+    [
+     1.2992816588,
+     -0.4403485566,
+     -2.4411469073
+    ],
+    [
+     1.72639718,
+     -0.5851052397,
+     -3.2436301306
+    ]
+   ]
+  },
+  "command": "nc04_hf2.optimized.xyz --gxtb --chrg 0 --norestart --grad --acc 0.001",
+  "seconds": 0.04,
+  "core_increment_eh": -183.992724395,
+  "dispersion_eh": -1.3617019678974e-05,
+  "electronic_eh": -16.949814890088,
+  "total_eh": -200.94255290211,
+  "homo_lumo_gap_eh": 0.6477292,
+  "normal_termination": true,
+  "homo_eh_per_spin": [
+   -0.5105022
+  ],
+  "lumo_eh_per_spin": [
+   0.137227
+  ],
+  "homo_lumo_gap_per_spin_eh": [
+   0.6477292
+  ],
+  "wavefunction": "restricted",
+  "fragments_detected": 2,
+  "dipole_au": [
+   0.775028,
+   -0.26267,
+   -1.456157
+  ],
+  "dipole_norm_au": 1.670347,
+  "dipole_debye": 4.245597,
+  "engrad_total_eh": -200.942552902108,
+  "gradient_eh_per_bohr": [
+   [
+    5.226132e-05,
+    -1.7712246e-05,
+    -9.8190841e-05
+   ],
+   [
+    -5.3133599e-05,
+    1.8007877e-05,
+    9.9829718e-05
+   ],
+   [
+    4.2065142e-05,
+    -1.4256589e-05,
+    -7.9033819e-05
+   ],
+   [
+    -4.1192862e-05,
+    1.3960959e-05,
+    7.7394942e-05
+   ]
+  ],
+  "charges": [
+   -0.44623482,
+   0.43540267,
+   -0.42435569,
+   0.43518784
+  ]
+ }
+}

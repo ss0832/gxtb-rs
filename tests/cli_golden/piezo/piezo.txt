@@ -1,0 +1,45 @@
+# g-xTB piezoelectric tensor (the piezoelectric response, theory section 19).
+# Voigt columns I = xx yy zz yz xz xy (ENGINEERING shear amplitude),
+# polarization rows alpha = x y z. Each block is 3 rows x 6 columns
+# (numpy: np.loadtxt -> (n_blocks*3, 6); the block order is the
+# '# block' comments below).
+# READ column_determined: a Wilson-loop string needs at least three BvK
+# divisions along its lattice direction, and an entry that is not
+# determined is left at ZERO -- indistinguishable from a symmetry zero
+# unless you read the mask.
+# replication [3, 1, 1]  volume 2.0480000000e3 bohr^3  strain_step 1.000000e-3  basis Engineering  frame PreStrainAffine
+# converged true  provenance FiniteDifference { step: 0.001 }  route_deviation 1.183525e-9 e/bohr^2  ionic_phase_drift 5.551115e-17
+# determined (rows) [true, false, false]
+# column_determined row 0 [true, true, true, false, false, false]
+# column_determined row 1 [false, false, false, false, false, false]
+# column_determined row 2 [false, false, false, false, false, false]
+# WARNING [piezo] polarization component y is not determined on the [3, 1, 1] torus (a lattice direction with fewer than three divisions carries no Berry string): row y of every tensor is left at zero
+# WARNING [piezo] polarization component z is not determined on the [3, 1, 1] torus (a lattice direction with fewer than three divisions carries no Berry string): row z of every tensor is left at zero
+# WARNING [piezo] [berry reference] WARNING [berry] lattice direction 2 carries NO string (1 BvK divisions, three are the minimum): its phase, and its contribution to the electronic term, are zero by omission and not by physics
+# WARNING [piezo] [berry reference] WARNING [berry] lattice direction 3 carries NO string (1 BvK divisions, three are the minimum): its phase, and its contribution to the electronic term, are zero by omission and not by physics
+# WARNING [piezo] [berry reference] WARNING [berry] the Cartesian component P_y is NOT determined: an unsampled lattice vector has a component along it, so the number reported for it is incomplete rather than one branch of a complete one
+# WARNING [piezo] [berry reference] WARNING [berry] the Cartesian component P_z is NOT determined: an unsampled lattice vector has a component along it, so the number reported for it is incomplete rather than one branch of a complete one
+# block clamped e / e*bohr^-2
+4.4887767571271319e-4 3.3102173480381592e-6 3.3102173493051485e-6 0.0000000000000000e0 0.0000000000000000e0 0.0000000000000000e0
+0.0000000000000000e0 0.0000000000000000e0 0.0000000000000000e0 0.0000000000000000e0 0.0000000000000000e0 0.0000000000000000e0
+0.0000000000000000e0 0.0000000000000000e0 0.0000000000000000e0 0.0000000000000000e0 0.0000000000000000e0 0.0000000000000000e0
+# block clamped e / C*m^-2
+2.5682429742118207e-2 1.8939330038444832e-4 1.8939330045693884e-4 0.0000000000000000e0 0.0000000000000000e0 0.0000000000000000e0
+0.0000000000000000e0 0.0000000000000000e0 0.0000000000000000e0 0.0000000000000000e0 0.0000000000000000e0 0.0000000000000000e0
+0.0000000000000000e0 0.0000000000000000e0 0.0000000000000000e0 0.0000000000000000e0 0.0000000000000000e0 0.0000000000000000e0
+# block phase leg / e*bohr^-2
+1.7753506784110409e-4 -1.9949833188101495e-6 -1.9949833177057905e-6 0.0000000000000000e0 0.0000000000000000e0 0.0000000000000000e0
+0.0000000000000000e0 0.0000000000000000e0 0.0000000000000000e0 0.0000000000000000e0 0.0000000000000000e0 0.0000000000000000e0
+0.0000000000000000e0 0.0000000000000000e0 0.0000000000000000e0 0.0000000000000000e0 0.0000000000000000e0 0.0000000000000000e0
+# block AES leg / e*bohr^-2
+2.7134260787160911e-4 5.3052006668483087e-6 5.3052006670109390e-6 0.0000000000000000e0 0.0000000000000000e0 0.0000000000000000e0
+0.0000000000000000e0 0.0000000000000000e0 0.0000000000000000e0 0.0000000000000000e0 0.0000000000000000e0 0.0000000000000000e0
+0.0000000000000000e0 0.0000000000000000e0 0.0000000000000000e0 0.0000000000000000e0 0.0000000000000000e0 0.0000000000000000e0
+# block improper / e*bohr^-2
+4.4887767571282107e-4 1.4968958241254110e-3 1.4968958241267120e-3 0.0000000000000000e0 0.0000000000000000e0 0.0000000000000000e0
+0.0000000000000000e0 0.0000000000000000e0 0.0000000000000000e0 0.0000000000000000e0 0.0000000000000000e0 0.0000000000000000e0
+0.0000000000000000e0 0.0000000000000000e0 0.0000000000000000e0 0.0000000000000000e0 0.0000000000000000e0 0.0000000000000000e0
+# block convective / e*bohr^-2
+0.0000000000000000e0 1.4935844232523525e-3 1.4935844232523525e-3 0.0000000000000000e0 0.0000000000000000e0 0.0000000000000000e0
+0.0000000000000000e0 0.0000000000000000e0 0.0000000000000000e0 0.0000000000000000e0 0.0000000000000000e0 0.0000000000000000e0
+0.0000000000000000e0 0.0000000000000000e0 0.0000000000000000e0 0.0000000000000000e0 0.0000000000000000e0 0.0000000000000000e0

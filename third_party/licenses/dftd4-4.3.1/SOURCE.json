@@ -1,0 +1,42 @@
+{
+  "archive_declared_commit": "1107ea7c7c2131719e306fd57a5f4a1579e2577e",
+  "audited_date": "2026-11-27",
+  "commit_evidence": "ZIP archive comment",
+  "input_archive": "dftd4-4.3.1.zip",
+  "input_archive_sha256": "af4d793843086864a8482f2af2bff9c75e815b27d8c87744a5693d8f2a2a9bd6",
+  "license": "LGPL-3.0-or-later",
+  "license_evidence": [
+    "COPYING",
+    "COPYING.LESSER",
+    "meson.build",
+    "README.md#license",
+    "src/dftd4/reference.f90"
+  ],
+  "source_header_note": "The module header declares LGPL-3.0-or-later and contains no separate named copyright statement; the complete header is preserved verbatim.",
+  "source_include": "src/dftd4/reference.inc",
+  "source_include_note": "Generated include consumed by dftd4_reference. No separate conflicting license declaration occurs in the include. Original bytes are preserved in the vendored source subset.",
+  "source_include_sha256": "2838071315c5bd666d266a5e297f9b45d472105413bd69e6601b3a7ee78b4955",
+  "source_project": "dftd4",
+  "source_repository": "https://github.com/dftd4/dftd4",
+  "source_version": "4.3.1",
+  "verbatim_license_files": {
+    "COPYING": {
+      "copy": "verbatim",
+      "sha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986",
+      "source_path": "COPYING"
+    },
+    "COPYING.LESSER": {
+      "copy": "verbatim",
+      "sha256": "e3a994d82e644b03a792a930f574002658412f62407f5fee083f2555c5f23118",
+      "source_path": "COPYING.LESSER"
+    },
+    "PARAMETER_SOURCE_HEADER.txt": {
+      "copy": "verbatim header excerpt",
+      "sha256": "09266dd10d2427d9ce1804cdfc0f2ce95414f61f5e4dc38887941b917e269f70",
+      "source_file_sha256": "39acb4c62753d6e30070367413286b9427d69ec556a5564464986091ac024fe0",
+      "source_fragment": "all bytes before module dftd4_reference",
+      "source_path": "src/dftd4/reference.f90"
+    }
+  },
+  "version_evidence": "CMakeLists.txt project VERSION and meson.build project version from the supplied archive"
+}

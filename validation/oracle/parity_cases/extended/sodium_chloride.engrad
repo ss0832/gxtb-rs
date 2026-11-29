@@ -1,0 +1,22 @@
+#
+# Number of atoms
+#
+         2
+#
+# The current total energy in Eh
+#
+   -622.543713895134
+#
+# The current gradient in Eh/bohr
+#
+      -0.000000000000
+       0.000000000000
+       0.010744095721
+       0.000000000000
+      -0.000000000000
+      -0.010744095721
+#
+# The atomic numbers and current coordinates in Bohr
+#
+  11     0.0000000    0.0000000    0.0000000
+  17     0.0000000    0.0000000    4.5353427

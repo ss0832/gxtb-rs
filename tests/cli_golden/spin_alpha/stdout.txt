@@ -1,0 +1,73 @@
+alpha(omega): lowest RPA excitation omega_1 = 0.65806235 Eh = 17.9068 eV (every requested frequency was validated against it before any solve)
+dynamic dipole polarizability at omega = 0.00000000 Eh = 0.0000 eV / a.u. (rows = x, y, z):
+      0.023503     0.000000    -0.000000
+      0.000000     4.954951    -0.000000
+      0.000000    -0.000000     2.289361
+  isotropic alpha(omega) = 2.422605 a.u.  (residual 4.363e-16, 7 operator applications)
+dynamic dipole polarizability at omega = 0.05000000 Eh = 1.3606 eV / a.u. (rows = x, y, z):
+      0.023640     0.000000     0.000000
+      0.000000     4.971230    -0.000000
+      0.000000    -0.000000     2.295332
+  isotropic alpha(omega) = 2.430067 a.u.  (residual 4.276e-16, 7 operator applications)
+local spin susceptibility chi(A,A') / a.u. (atom-resolved; reference rhf-triplet, 4 shells):
+                  0            1            2
+   0 O     -5.883214     2.941607     2.941607
+   1 H      2.941607    -2.626328    -0.315279
+   2 H      2.941607    -0.315279    -2.626328
+  sum rule max_A |sum_A' chi(A,A')| = 2.665e-15 a.u. (scale max |chi| = 4.818948)
+  symmetry max |chi(A,A') - chi(A',A)| = 1.776e-15 a.u. (a Maxwell relation, asserted not imposed)
+  provenance Analytic
+nuclear spin-spin coupling, FERMI-CONTACT CHANNEL ONLY (reference rhf-triplet):
+  SD / PSO / DSO are NOT in this report (--j-couplings computes all four on a closed shell), so j_hz is undefined for every pair; the column below is K^FC (a.u.) and the Fermi-contact channel alone in Hz
+     N   N'     isotope    isotope       K^FC / a.u.         J^FC / Hz
+     0    0         17O        17O   -6.91421906e-11         -0.019358
+     0    1         17O         1H   +2.78154033e-10         -0.574225
+     0    2         17O         1H   +2.78154033e-10         -0.574225
+     1    0          1H        17O   +2.78154033e-10         -0.574225
+     1    1          1H         1H    -5.94650499e-8       -905.198105
+     1    2          1H         1H    -6.87894860e-9       -104.713798
+     2    0          1H        17O   +2.78154033e-10         -0.574225
+     2    1          1H         1H    -6.87894860e-9       -104.713798
+     2    2          1H         1H    -5.94650499e-8       -905.198105
+  symmetry max |K^FC_NN' - K^FC_N'N| = 2.590e-21 a.u. (scale max |K^FC| = 5.947e-8) -- a Maxwell relation, asserted not imposed
+  provenance Analytic
+MODEL [j fc] the Fermi-contact channel is evaluated on the q-vSZP MINIMAL VALENCE basis, which has no core s shell and no nuclear cusp: chi_mu(R_N)chi_nu(R_N) is a smooth valence amplitude, a model surrogate for |psi(0)|^2 and not that quantity. The operator normalization ((8pi/3)alpha^2, the +-1/2 spin factor, and the g_N^2 mu_N^2 E_h/h unit chain) is arbitrated against a finite-FC-field UHF oracle with a Richardson ladder, so a disagreement with experiment or with an all-electron reference is a LIMITATION OF THE CONTACT DENSITY IN THIS MODEL, not an implementation error. Measured: H2 at r = 0.741 A gives an FC-only J(1H,1H) of 1.16e3 Hz against an experimental ~280 Hz (4.2x); on water the ONE-bond O-H contact coupling comes out 16x SMALLER than the TWO-bond H-H one, so the O-H coupling is PSO-dominated in this model - the contact density is suppressed on the heavy atom, where a valence 2s amplitude stands in for a core-containing |psi(0)|^2. [experimental]
+gxtb-rs explicit energy report
+unit.energy = Eh
+unit.gradient = Eh/bohr
+atoms = 3
+charge = 0
+multiplicity = 1
+increment = -69.427417220700
+repulsion = 0.337737202925
+eht_h0 = -3.852042383923
+acp = -2.394235779917
+first_order_charge = 0.087616469031
+second_order_charge = 0.048791470599
+aes_multipole = 0.004037937714
+spin = 0.000000000000
+third_order_charge = 0.001465806302
+fourth_order_charge = 0.000138334752
+fock_mfx = -1.243562809100
+onsite_ofx = 0.000000000000
+onsite_vsh = 0.000000000000
+d4srev = -0.000042999575
+dispersion = 0.000000283326
+external_field = 0.000000000000
+total = -76.437513688565
+
+molecular multipoles (primitive Cartesian, origin = centre of mass at 0.000000 0.000000 0.097636 bohr):
+dipole_au =      -0.000000      -0.000000      -0.883613  |mu| = 0.883613 au (2.245921 D)
+dipole_com_au = X=      0.000000 Y=      0.000000 Z=     -0.883613  |mu| = 0.883613 au
+quadrupole_au = XX=     -5.587811 YY=     -3.797872 ZZ=     -4.730644 XY=      0.000000 XZ=      0.000000 YZ=      0.000000  |Q| = 8.247815 au
+octupole_au = XXX=      0.000000 YYY=      0.000000 ZZZ=     -0.065321 XXY=      0.000000 XXZ=      0.143434 XYY=      0.000000 XZZ=      0.000000 YYZ=     -1.039901 YZZ=      0.000000 XYZ=      0.000000  |O| = 1.819388 au
+hexadecapole_au = XXXX=    -17.411041 YYYY=    -21.961952 ZZZZ=    -20.483203 XXXY=      0.000000 XXXZ=      0.000000 XXYY=     -7.093284 XXZZ=     -6.453640 XYYY=      0.000000 XZZZ=      0.000000 YYYZ=      0.000000 YYZZ=     -6.177212 YZZZ=      0.000000 XXYZ=      0.000000 XYYZ=      0.000000 XYZZ=      0.000000  |H| = 44.561933 au
+
+gradient
+   1   1.5245616301e-31  -5.8779828357e-17    3.1329273821e-4
+   2   8.7834507969e-17   -5.0705457486e-3   -1.5664636911e-4
+   3  -8.7834507969e-17    5.0705457486e-3   -1.5664636911e-4
+
+homo = -0.42708852 Eh (-11.6217 eV)
+lumo = 0.31089309 Eh (8.4598 eV)
+homo_lumo_gap = 0.73798160 Eh (20.0815 eV)

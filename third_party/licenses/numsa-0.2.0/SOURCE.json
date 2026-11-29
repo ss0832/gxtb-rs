@@ -1,0 +1,126 @@
+{
+  "schema_version": 1,
+  "name": "numsa",
+  "version": "0.2.0",
+  "repository": "https://github.com/grimme-lab/numsa",
+  "archive_name": "numsa-0.2.0.zip",
+  "archive_sha256": "cc2b44afabb700108977935b58168453f640e59142d0d72563c127f86732a4c5",
+  "archive_declared_commit": "3145b756c05883cec9698142b436c057546e2ac7",
+  "archive_identity_verification": "SHA-256 and ZIP comment checked directly; retained license files and reviewed source evidence compared byte-for-byte with archive members.",
+  "commit_verification": "ZIP comment metadata; live remote tag was not independently authenticated in this review.",
+  "review_date": "2026-11-27",
+  "archive_origin": "User supplied source archive",
+  "license": "LGPL-3.0-or-later",
+  "authors_as_stated": [
+    {
+      "name": "Sebastian Ehlert",
+      "source": "fpm.toml: author"
+    }
+  ],
+  "retained_files": [
+    {
+      "local_file": "COPYING",
+      "upstream_file": "COPYING",
+      "sha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986",
+      "kind": "verbatim original license text"
+    },
+    {
+      "local_file": "COPYING.LESSER",
+      "upstream_file": "COPYING.LESSER",
+      "sha256": "e3a994d82e644b03a792a930f574002658412f62407f5fee083f2555c5f23118",
+      "kind": "verbatim original license text"
+    },
+    {
+      "local_file": "data_header.txt",
+      "upstream_file": "src/numsa/data.f90",
+      "source_lines": [
+        1,
+        15
+      ],
+      "sha256": "32a722cb6c9a1743e42e70dd0826b67480ae342e43dc67c6e7c472a02a142408",
+      "upstream_file_sha256": "24e348a58602d22a1cc9c03d6a0f4b41c0214d07c1cb7490a8da979689143e0e",
+      "kind": "verbatim original source-license header excerpt"
+    },
+    {
+      "local_file": "init_header.txt",
+      "upstream_file": "src/smd/init.f90",
+      "source_lines": [
+        1,
+        15
+      ],
+      "sha256": "32a722cb6c9a1743e42e70dd0826b67480ae342e43dc67c6e7c472a02a142408",
+      "upstream_file_sha256": "9b3e14ddc09c0e775826077a5bb6c5b07185c4b5431fb242d4bc071183cce771",
+      "kind": "verbatim original source-license header excerpt"
+    }
+  ],
+  "reviewed_source_evidence": [
+    {
+      "path": "fpm.toml",
+      "sha256": "4b19485f49d932e90ac3c4a217f714c2ccc513b23e5a03e126a8366a3e97b053"
+    },
+    {
+      "path": "meson.build",
+      "sha256": "9e87b56c2fdc78c628e516d37f9eb0dfec6387aefc676956e702d0d129e8afb0"
+    },
+    {
+      "path": "CMakeLists.txt",
+      "sha256": "0ddba6ba6737284f0f845cd8a8a60c8e22d11f351be747244a86c8e4469062f5"
+    },
+    {
+      "path": "src/numsa/data.f90",
+      "sha256": "24e348a58602d22a1cc9c03d6a0f4b41c0214d07c1cb7490a8da979689143e0e"
+    },
+    {
+      "path": "src/smd/init.f90",
+      "sha256": "9b3e14ddc09c0e775826077a5bb6c5b07185c4b5431fb242d4bc071183cce771"
+    }
+  ],
+  "separate_NOTICE_file_present": false,
+  "distribution_compatibility": {
+    "derived_material_project_license": "GPL-3.0-or-later",
+    "reference": "https://www.gnu.org/licenses/license-compatibility.en.html",
+    "scope": "Identified source material and derived parameter tables. Original source copies retain upstream terms; this does not settle unrelated historical contracts or all implementation provenance."
+  },
+  "existing_GPL_text": "The distribution includes the full GNU GPLv3 text in its root LICENSE; numsa also supplies COPYING.",
+  "license_evidence_explanation": "fpm.toml, README and both reviewed SMD source modules explicitly specify LGPL-3.0-or-later; COPYING and COPYING.LESSER contain the associated full texts.",
+  "copyright_as_stated": {
+    "statement": "Copyright 2021 S. Ehlert",
+    "source": "fpm.toml: copyright"
+  },
+  "smd_data_scope": {
+    "descriptor_source": "src/smd/init.f90",
+    "radii_source": "src/numsa/data.f90",
+    "individual_module_license": "LGPL-3.0-or-later in both source headers",
+    "separate_conflicting_SMD_license_found": false,
+    "scientific_attributions": [
+      {
+        "work": "Consistent van der Waals Radii for the Whole Main Group",
+        "authors": [
+          "Manjeera Mantina",
+          "Adam C. Chamberlin",
+          "Rosendo Valero",
+          "Christopher J. Cramer",
+          "Donald G. Truhlar"
+        ],
+        "doi": "10.1021/jp8111556",
+        "source": "src/numsa/data.f90, radii documentation"
+      },
+      {
+        "work": "SMD solvation model",
+        "authors": [
+          "Aleksandr V. Marenich",
+          "Christopher J. Cramer",
+          "Donald G. Truhlar"
+        ],
+        "doi": "10.1021/jp810292n",
+        "source": "src/numsa/data.f90 and src/smd/init.f90"
+      }
+    ],
+    "interpretation": "These citations identify scientific sources; the distribution permission used here is the LGPL license on the supplied numsa source, not permission inferred solely from a paper citation."
+  },
+  "reviewed_readme_identity": {
+    "path": "README.md",
+    "sha256": "46a93b366cfad0b0cf512a01ec018efc800a83918444a6c186436729853de97b",
+    "retained_as_new_markdown_file": false
+  }
+}

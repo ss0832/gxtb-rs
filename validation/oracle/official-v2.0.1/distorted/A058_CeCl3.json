@@ -1,0 +1,94 @@
+{
+ "id": "A058_CeCl3",
+ "set": "distorted",
+ "tier": "A",
+ "formula": "CeCl3",
+ "charge": 0,
+ "uhf": 1,
+ "note": "CeCl3; bonds compressed 15% from a nominal reference; Ce(III) f1 high spin",
+ "source": "validation/oracle/structures/A058_CeCl3.xyz (tools/scripts/make_oracle_structures.py)",
+ "program": {
+  "name": "xtb 6.7.1 (26dd68d) with --gxtb: g-xTB v2.0.1 (preliminary)",
+  "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+  "date": "2026-09-27"
+ },
+ "input": {
+  "geometry": {
+   "symbols": [
+    "Ce",
+    "Cl",
+    "Cl",
+    "Cl"
+   ],
+   "angstrom": [
+    [
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     2.0995,
+     0.0,
+     0.0
+    ],
+    [
+     -1.04975,
+     1.8182203352,
+     0.0
+    ],
+    [
+     -1.04975,
+     -1.8182203352,
+     0.0
+    ]
+   ]
+  },
+  "command": "A058_CeCl3.xyz --gxtb --chrg 0 --uhf 1 --norestart --grad --acc 0.001",
+  "seconds": 0.07,
+  "core_increment_eh": -1838.2373747002,
+  "dispersion_eh": 5.5853478048193e-05,
+  "electronic_eh": -17.462591977792,
+  "total_eh": -1855.6999108245,
+  "homo_lumo_gap_eh": 0.3581579,
+  "normal_termination": true,
+  "wavefunction": "unrestricted",
+  "fragments_detected": 1,
+  "dipole_au": [
+   -0.0,
+   0.0,
+   -0.0
+  ],
+  "dipole_norm_au": 0.0,
+  "dipole_debye": 0.0,
+  "engrad_total_eh": -1855.699910824514,
+  "gradient_eh_per_bohr": [
+   [
+    -2.7e-11,
+    0.0,
+    0.0
+   ],
+   [
+    -0.1502554501,
+    0.0,
+    -0.0
+   ],
+   [
+    0.075127725063,
+    -0.130125036864,
+    -0.0
+   ],
+   [
+    0.075127725063,
+    0.130125036864,
+    -0.0
+   ]
+  ],
+  "charges": [
+   1.52648888,
+   -0.50882963,
+   -0.50882963,
+   -0.50882963
+  ],
+  "official_accuracy": "0.001"
+ }
+}

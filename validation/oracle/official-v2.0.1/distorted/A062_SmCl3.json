@@ -1,0 +1,94 @@
+{
+ "id": "A062_SmCl3",
+ "set": "distorted",
+ "tier": "A",
+ "formula": "Cl3Sm",
+ "charge": 0,
+ "uhf": 5,
+ "note": "SmCl3; bonds compressed 12% from a nominal reference; Sm(III) f5 high spin",
+ "source": "validation/oracle/structures/A062_SmCl3.xyz (tools/scripts/make_oracle_structures.py)",
+ "program": {
+  "name": "xtb 6.7.1 (26dd68d) with --gxtb: g-xTB v2.0.1 (preliminary)",
+  "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+  "date": "2026-09-27"
+ },
+ "input": {
+  "geometry": {
+   "symbols": [
+    "Sm",
+    "Cl",
+    "Cl",
+    "Cl"
+   ],
+   "angstrom": [
+    [
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     2.1384,
+     0.0,
+     0.0
+    ],
+    [
+     -1.0692,
+     1.8519087235,
+     0.0
+    ],
+    [
+     -1.0692,
+     -1.8519087235,
+     0.0
+    ]
+   ]
+  },
+  "command": "A062_SmCl3.xyz --gxtb --chrg 0 --uhf 5 --norestart --grad --acc 0.001",
+  "seconds": 0.05,
+  "core_increment_eh": -2018.7395709143,
+  "dispersion_eh": 4.9780890449274e-05,
+  "electronic_eh": -19.823973360155,
+  "total_eh": -2038.5634944936,
+  "homo_lumo_gap_eh": 0.35104,
+  "normal_termination": true,
+  "wavefunction": "unrestricted",
+  "fragments_detected": 1,
+  "dipole_au": [
+   -8e-06,
+   0.0,
+   -0.0
+  ],
+  "dipole_norm_au": 8e-06,
+  "dipole_debye": 2.1e-05,
+  "engrad_total_eh": -2038.563494493565,
+  "gradient_eh_per_bohr": [
+   [
+    1.218313e-06,
+    -1.98e-10,
+    0.0
+   ],
+   [
+    -0.107039112964,
+    7.2e-11,
+    0.0
+   ],
+   [
+    0.053518947331,
+    -0.092698310735,
+    -0.0
+   ],
+   [
+    0.05351894732,
+    0.092698310861,
+    -0.0
+   ]
+  ],
+  "charges": [
+   1.9354732,
+   -0.64515814,
+   -0.64515753,
+   -0.64515753
+  ],
+  "official_accuracy": "0.001"
+ }
+}

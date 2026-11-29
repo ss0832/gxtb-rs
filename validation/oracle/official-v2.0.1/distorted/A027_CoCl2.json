@@ -1,0 +1,82 @@
+{
+ "id": "A027_CoCl2",
+ "set": "distorted",
+ "tier": "A",
+ "formula": "Cl2Co",
+ "charge": 0,
+ "uhf": 3,
+ "note": "CoCl2; bonds stretched 22% from a nominal reference; Co(II) d7 high spin",
+ "source": "validation/oracle/structures/A027_CoCl2.xyz (tools/scripts/make_oracle_structures.py)",
+ "program": {
+  "name": "xtb 6.7.1 (26dd68d) with --gxtb: g-xTB v2.0.1 (preliminary)",
+  "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+  "date": "2026-09-27"
+ },
+ "input": {
+  "geometry": {
+   "symbols": [
+    "Co",
+    "Cl",
+    "Cl"
+   ],
+   "angstrom": [
+    [
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0,
+     2.57786
+    ],
+    [
+     0.0,
+     0.0,
+     -2.57786
+    ]
+   ]
+  },
+  "command": "A027_CoCl2.xyz --gxtb --chrg 0 --uhf 3 --norestart --grad --acc 0.001",
+  "seconds": 0.03,
+  "core_increment_eh": -2288.7419338503,
+  "dispersion_eh": -7.110832784946e-06,
+  "electronic_eh": -14.343433869987,
+  "total_eh": -2303.0853748311,
+  "homo_lumo_gap_eh": 0.1974103,
+  "normal_termination": true,
+  "wavefunction": "unrestricted",
+  "fragments_detected": 2,
+  "dipole_au": [
+   0.0,
+   -0.0,
+   -0.0
+  ],
+  "dipole_norm_au": 0.0,
+  "dipole_debye": 0.0,
+  "engrad_total_eh": -2303.08537483112,
+  "gradient_eh_per_bohr": [
+   [
+    0.0,
+    -0.0,
+    -0.0
+   ],
+   [
+    0.0,
+    0.0,
+    0.05930516447
+   ],
+   [
+    -0.0,
+    -0.0,
+    -0.05930516447
+   ]
+  ],
+  "charges": [
+   1.08421261,
+   -0.5421063,
+   -0.5421063
+  ],
+  "official_accuracy": "0.001"
+ }
+}

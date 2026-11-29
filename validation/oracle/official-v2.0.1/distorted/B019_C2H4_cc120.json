@@ -1,0 +1,118 @@
+{
+ "id": "B019_C2H4_cc120",
+ "set": "distorted",
+ "tier": "B",
+ "formula": "C2H4",
+ "charge": 0,
+ "uhf": 0,
+ "note": "ethene; C=C stretched 20%",
+ "source": "validation/oracle/structures/B019_C2H4_cc120.xyz (tools/scripts/make_oracle_structures.py)",
+ "program": {
+  "name": "xtb 6.7.1 (26dd68d) with --gxtb: g-xTB v2.0.1 (preliminary)",
+  "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+  "date": "2026-09-27"
+ },
+ "input": {
+  "geometry": {
+   "symbols": [
+    "C",
+    "H",
+    "H",
+    "C",
+    "H",
+    "H"
+   ],
+   "angstrom": [
+    [
+     -0.8034,
+     0.0,
+     0.0
+    ],
+    [
+     -1.3675977555,
+     0.9279422895,
+     0.0
+    ],
+    [
+     -1.3675977555,
+     -0.9279422895,
+     0.0
+    ],
+    [
+     0.8034,
+     0.0,
+     0.0
+    ],
+    [
+     1.3675977555,
+     0.9279422895,
+     0.0
+    ],
+    [
+     1.3675977555,
+     -0.9279422895,
+     0.0
+    ]
+   ]
+  },
+  "command": "B019_C2H4_cc120.xyz --gxtb --chrg 0 --norestart --grad --acc 0.001",
+  "seconds": 0.03,
+  "core_increment_eh": -69.7348600374,
+  "dispersion_eh": 3.730410950961e-05,
+  "electronic_eh": -8.7766285617554,
+  "total_eh": -78.511451295046,
+  "homo_lumo_gap_eh": 0.3503946,
+  "normal_termination": true,
+  "wavefunction": "restricted",
+  "fragments_detected": 1,
+  "dipole_au": [
+   0.0,
+   0.0,
+   -0.0
+  ],
+  "dipole_norm_au": 0.0,
+  "dipole_debye": 0.0,
+  "engrad_total_eh": -78.511451295046,
+  "gradient_eh_per_bohr": [
+   [
+    -0.149243070096,
+    -0.0,
+    -0.0
+   ],
+   [
+    -0.006892397897,
+    0.001471521472,
+    0.0
+   ],
+   [
+    -0.006892397897,
+    -0.001471521472,
+    -0.0
+   ],
+   [
+    0.149243070096,
+    0.0,
+    0.0
+   ],
+   [
+    0.006892397897,
+    0.001471521472,
+    -0.0
+   ],
+   [
+    0.006892397897,
+    -0.001471521472,
+    -0.0
+   ]
+  ],
+  "charges": [
+   -0.20564426,
+   0.10282213,
+   0.10282213,
+   -0.20564426,
+   0.10282213,
+   0.10282213
+  ],
+  "official_accuracy": "0.001"
+ }
+}

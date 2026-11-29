@@ -1,0 +1,82 @@
+{
+ "id": "A082_PbCl2",
+ "set": "distorted",
+ "tier": "A",
+ "formula": "Cl2Pb",
+ "charge": 0,
+ "uhf": 0,
+ "note": "PbCl2; bonds compressed 15% from a nominal reference; Pb(II) bent closed shell",
+ "source": "validation/oracle/structures/A082_PbCl2.xyz (tools/scripts/make_oracle_structures.py)",
+ "program": {
+  "name": "xtb 6.7.1 (26dd68d) with --gxtb: g-xTB v2.0.1 (preliminary)",
+  "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+  "date": "2026-09-27"
+ },
+ "input": {
+  "geometry": {
+   "symbols": [
+    "Pb",
+    "Cl",
+    "Cl"
+   ],
+   "angstrom": [
+    [
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     1.5652676694,
+     0.0,
+     1.3606664261
+    ],
+    [
+     -1.5652676694,
+     0.0,
+     1.3606664261
+    ]
+   ]
+  },
+  "command": "A082_PbCl2.xyz --gxtb --chrg 0 --norestart --grad --acc 0.001",
+  "seconds": 0.02,
+  "core_increment_eh": -1100.4729182985,
+  "dispersion_eh": 3.5426268609549e-06,
+  "electronic_eh": -12.725111099781,
+  "total_eh": -1113.1980258557,
+  "homo_lumo_gap_eh": 0.2965841,
+  "normal_termination": true,
+  "wavefunction": "restricted",
+  "fragments_detected": 1,
+  "dipole_au": [
+   -0.0,
+   -0.0,
+   -0.255118
+  ],
+  "dipole_norm_au": 0.255118,
+  "dipole_debye": 0.648447,
+  "engrad_total_eh": -1113.198025855654,
+  "gradient_eh_per_bohr": [
+   [
+    0.0,
+    -0.0,
+    0.231394777507
+   ],
+   [
+    -0.136848609168,
+    0.0,
+    -0.115697388753
+   ],
+   [
+    0.136848609168,
+    -0.0,
+    -0.115697388753
+   ]
+  ],
+  "charges": [
+   0.69108114,
+   -0.34554057,
+   -0.34554057
+  ],
+  "official_accuracy": "0.001"
+ }
+}

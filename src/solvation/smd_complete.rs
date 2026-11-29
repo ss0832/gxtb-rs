@@ -1,0 +1,509 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// This file is part of gxtb-rs.
+//! `[experimental]` The complete SMD/CDS surface-tension model of numsa
+//! v0.2.0 on the crate's smooth SASA, for every solvent CPCM-X ships
+//! descriptors for.
+//!
+//! # Provenance — transferred, not fitted
+//!
+//! Source: grimme-lab/numsa `3145b756c05883cec9698142b436c057546e2ac7`,
+//! `src/smd/{init,sigma}.f90` (LGPL-3.0-or-later), which CPCM-X declares as a
+//! meson wrap and drives from `reference/cpcmx/src/cpcmx/smd.f90`. The tables
+//! under `data/parameters/solvation/cosmors/` were written by
+//! `tools/import_numsa_smd.py` without touching any number:
+//!
+//! * `smd_descriptors.tsv` — the Minnesota solvent descriptors
+//!   `n, α, β, γ, φ², ψ²` from the `init_smd_ot` calls of `init.f90`;
+//! * `smd_radii.tsv` — `vdw_rad_smd` from numsa `data.f90` (Ångström);
+//! * `smd_{gtb,xtb}_other.dat` — verbatim parameter sections from CPCM-X
+//!   `DB/{gtb,xtb}/smd_ot`, with local provenance comments added,
+//!   the non-aqueous surface tensions of the two shipped parameter sets.
+//!
+//! Water keeps its own path ([`SmdParameters::load_water`]). **None of these
+//! constants was fitted to g-xTB**; `gtb` is CPCM-X's TURBOMOLE-COSMO fit on
+//! a P-gTB density, `xtb` its GFN2-xTB fit. `docs/development.md` §5 records
+//! the transfer.
+//!
+//! # Conventions copied from the reference DRIVER, stated because two of them
+//! look like unit slips and are not
+//!
+//! `reference/cpcmx/src/cpcmx/smd.f90:95-104`:
+//!
+//! ```text
+//!   rad = get_vdw_rad_smd(symbols)                      ! bohr (aatoau * table)
+//!   if (param%alpha .lt. 0.43) then
+//!      where (to_number(symbols) == 8) rad = rad + 1.8*(0.43-param%alpha)
+//!   end if
+//!   call new_surface_integrator(sasa, species, rad, probe, grid_size(8))
+//! ```
+//!
+//! * the α-dependent oxygen increment `1.8·(0.43 − α)` is added to a radius
+//!   that is already in BOHR — the SMD paper writes it in Ångström, the
+//!   reference does not convert, and this crate follows the reference;
+//! * the probe `probe = 0.4` (`app/main.f90:607`) is documented in `smd.f90:49`
+//!   as "Probe radius for surface area integration in Bohr" and added to the
+//!   bohr radii unconverted — [`SMD_PROBE_RADIUS_BOHR`];
+//! * the SASA grid is numsa's `grid_size(8)`, 110 points, independent of the
+//!   cavity grid ([`crate::solvation::cpcmx::SMD_LEBEDEV_GRID`]).
+//!
+//! The switching function is numsa's `exp(Δr/(r − R − Δr))` for `r < R + Δr`
+//! and zero beyond — `C^∞` including at the cut-off — and the nitrogen term
+//! carries numsa's `[Σ_C T(N,C)(Σ_k T(C,k))²]^{1.3}` and the `N(C)₃` leg.
+
+use std::collections::HashMap;
+
+use super::cosmors::{HARTREE_TO_KCAL, ParameterProvenance};
+use super::sigma_profile::BOHR_TO_ANGSTROM;
+use super::smd::SmdParameters;
+use crate::error::{GxtbError, Result};
+use crate::jet::{LhsOps, Scalar};
+
+/// The SMD probe radius CPCM-X adds to the intrinsic Coulomb radii — in BOHR,
+/// as the reference driver passes it (see the module documentation).
+pub(crate) const SMD_PROBE_RADIUS_BOHR: f64 = 0.4;
+
+/// The threshold below which the oxygen radius grows with the solvent's
+/// hydrogen-bond acidity (`smd.f90:99`).
+const OXYGEN_ACIDITY_THRESHOLD: f64 = 0.43;
+
+/// The slope of that growth, applied in bohr as the reference does.
+const OXYGEN_RADIUS_SLOPE: f64 = 1.8;
+
+/// The SMD surface tensions of one solvent, resolved through the descriptors.
+#[derive(Clone, Debug)]
+pub(crate) struct SmdModel {
+    parameters: SmdParameters,
+    /// The solvent's hydrogen-bond acidity `α`, kept for the oxygen radius.
+    alpha: f64,
+    directory: crate::parameters::ParameterSource,
+}
+
+fn invalid(message: impl Into<String>) -> GxtbError {
+    GxtbError::InvalidInput(format!("CPCM-X/SMD: {}", message.into()))
+}
+
+impl SmdModel {
+    /// Load the tensions of `solvent`: the water set as shipped, or the
+    /// non-aqueous set contracted with the solvent's six descriptors.
+    pub(crate) fn load(
+        directory: impl Into<crate::parameters::ParameterSource>,
+        provenance: ParameterProvenance,
+        solvent: &str,
+    ) -> Result<Self> {
+        let source = directory.into();
+        let directory = &source;
+        if solvent == "water" {
+            return Ok(Self {
+                parameters: SmdParameters::load_water(directory, provenance)?,
+                alpha: 0.82,
+                directory: directory.into(),
+            });
+        }
+        let text = directory.join("smd_descriptors.tsv").read_text()?;
+        let fields = text
+            .lines()
+            .filter(|line| !line.starts_with('#'))
+            .map(|line| line.split_whitespace().collect::<Vec<_>>())
+            .find(|fields| fields.first() == Some(&solvent))
+            .ok_or_else(|| invalid(format!("no solvent descriptors for {solvent}")))?;
+        let values: Vec<f64> = fields[1..]
+            .iter()
+            .map(|field| field.parse().map_err(|_| invalid("invalid descriptor")))
+            .collect::<Result<_>>()?;
+        if values.len() != 6 || values.iter().any(|value| !value.is_finite()) {
+            return Err(invalid("expected six finite solvent descriptors"));
+        }
+
+        let raw =
+            directory.join(format!("smd_{}_other.dat", provenance.tag())).read_text()?;
+        let mut sections: HashMap<String, Vec<Vec<String>>> = HashMap::new();
+        let mut section = String::new();
+        for line in raw.lines().map(str::trim).filter(|line| !line.is_empty()) {
+            if line.starts_with('#') {
+                section = line.to_string();
+            } else {
+                sections.entry(section.clone()).or_default().push(
+                    line.split_whitespace()
+                        .map(str::to_ascii_lowercase)
+                        .collect(),
+                );
+            }
+        }
+        let mut parameters = SmdParameters::default();
+        let number = |field: &str| {
+            field
+                .parse::<f64>()
+                .map_err(|_| invalid(format!("invalid parameter {field}")))
+        };
+        // `σ_k = Σ_i zk_i·d_i` over the descriptor columns `n, α, β`
+        // (`init.f90:644-646`): blocks `#Zk`, `#Zk2`, `#Zk3` and the matching
+        // pair-tension matrices.
+        for (index, suffix) in ["", "2", "3"].iter().enumerate() {
+            let rows = sections
+                .get(&format!("#Zk{suffix}"))
+                .ok_or_else(|| invalid("missing atomic tension block"))?;
+            for row in rows {
+                if row.len() != 2 {
+                    return Err(invalid("malformed atomic tension"));
+                }
+                *parameters.atomic.entry(row[0].clone()).or_default() +=
+                    number(&row[1])? * values[index];
+            }
+            let rows = sections
+                .get(&format!("#Zkk{suffix} Matrix"))
+                .ok_or_else(|| invalid("missing pair tension block"))?;
+            for row in rows {
+                if row.len() != rows.len() + 1 {
+                    return Err(invalid("malformed pair tension matrix"));
+                }
+                for (column, other) in rows.iter().enumerate() {
+                    *parameters
+                        .pair
+                        .entry((row[0].clone(), other[0].clone()))
+                        .or_default() += number(&row[column + 1])? * values[index];
+                }
+            }
+        }
+        for (key, target) in [
+            ("#rzkk Matrix", &mut parameters.cutoff),
+            ("#drzkk Matrix", &mut parameters.width),
+        ] {
+            let rows = sections
+                .get(key)
+                .ok_or_else(|| invalid("missing cutoff matrix"))?;
+            for row in rows {
+                if row.len() != rows.len() + 1 {
+                    return Err(invalid("malformed cutoff matrix"));
+                }
+                for (column, other) in rows.iter().enumerate() {
+                    target.insert(
+                        (row[0].clone(), other[0].clone()),
+                        number(&row[column + 1])?,
+                    );
+                }
+            }
+        }
+        let nc = sections
+            .get("#NC3")
+            .ok_or_else(|| invalid("missing NC3 block"))?;
+        if nc.len() != 3 || nc.iter().any(|row| row.len() != 1) {
+            return Err(invalid("malformed NC3 block"));
+        }
+        parameters.nc3 = number(&nc[0][0])?;
+        parameters.nc3_cutoff = number(&nc[1][0])?;
+        parameters.nc3_width = number(&nc[2][0])?;
+        // `σ^[M] = sm_γ·γ + sm_φ²·φ² + sm_ψ²·ψ² + sm_β²·β²` (`init.f90`, the
+        // `#Solvent` block in the order the file lists it).
+        let molecular = sections
+            .get("#Solvent")
+            .ok_or_else(|| invalid("missing molecular tension block"))?;
+        if molecular.len() != 4 || molecular.iter().any(|row| row.len() != 1) {
+            return Err(invalid("malformed molecular tension block"));
+        }
+        parameters.molecular = number(&molecular[0][0])? * values[3]
+            + number(&molecular[1][0])? * values[4].powi(2)
+            + number(&molecular[2][0])? * values[5].powi(2)
+            + number(&molecular[3][0])? * values[2].powi(2);
+        Ok(Self {
+            parameters,
+            alpha: values[1],
+            directory: directory.into(),
+        })
+    }
+
+    /// `G_CDS` (Eh) — atomic and molecular surface tensions times the smooth
+    /// SASA, generic over the scalar so the same body serves the energy and
+    /// every geometry derivative.
+    pub(crate) fn energy<T: Scalar>(
+        &self,
+        positions: &[[T; 3]],
+        numbers: &[u8],
+        grid: usize,
+    ) -> Result<T>
+    where
+        f64: LhsOps<T>,
+    {
+        let radii = self.radii(numbers)?;
+        let area = super::sasa::surface_areas_value(positions, &radii, grid)
+            .ok_or_else(|| invalid("unsupported SASA grid"))?;
+        let parameters = &self.parameters;
+        let mut energy = T::from_f64(0.0);
+        for i in 0..numbers.len() {
+            let mut tension = T::from_f64(self.atomic(numbers[i])) + parameters.molecular;
+            // `Σ_{j≠i, Z_j = z} T(i, j)` with the (a, b) pair cut-off.
+            let sum = |z: u8, a: u8, b: u8| -> Result<T> {
+                let mut value = T::from_f64(0.0);
+                for j in 0..numbers.len() {
+                    if j != i && numbers[j] == z {
+                        value += self.switch(positions, i, j, a, b)?;
+                    }
+                }
+                Ok(value)
+            };
+            match numbers[i] {
+                1 => {
+                    tension += sum(6, 1, 6)? * self.pair(1, 6) + sum(8, 1, 8)? * self.pair(1, 8);
+                }
+                6 => {
+                    let nitrogen = sum(7, 6, 7)?;
+                    tension +=
+                        sum(6, 6, 6)? * self.pair(6, 6) + nitrogen * nitrogen * self.pair(6, 7);
+                }
+                7 => {
+                    let mut carbon = T::from_f64(0.0);
+                    let mut nc3 = T::from_f64(0.0);
+                    for j in 0..numbers.len() {
+                        if numbers[j] == 6 {
+                            let mut neighbours = T::from_f64(0.0);
+                            for k in 0..numbers.len() {
+                                if k != i && k != j {
+                                    neighbours += self.switch(positions, j, k, 6, numbers[k])?;
+                                }
+                            }
+                            carbon += self.switch(positions, i, j, 6, 6)? * neighbours * neighbours;
+                            nc3 += switching(
+                                distance(positions, i, j),
+                                parameters.nc3_cutoff,
+                                parameters.nc3_width,
+                            )?;
+                        }
+                    }
+                    // `carbon^1.3` through `exp(1.3 ln)`; at exactly zero every
+                    // switch vanishes locally and the term (and its derivative,
+                    // the exponent being > 1) is zero, so the branch is a
+                    // value guard rather than a kink.
+                    if carbon.value() > 0.0 {
+                        tension += (carbon.ln() * 1.3).exp() * self.pair(7, 6);
+                    }
+                    tension += nc3 * parameters.nc3;
+                }
+                8 => {
+                    for z in [6, 7, 8, 15] {
+                        if self.pair(8, z) != 0.0 {
+                            tension += sum(z, 8, z)? * self.pair(8, z);
+                        }
+                    }
+                }
+                _ => {}
+            }
+            energy += tension * area[i] * area_energy_scale();
+        }
+        Ok(energy)
+    }
+
+    /// The SASA radii in bohr: the intrinsic Coulomb radius, the oxygen
+    /// acidity increment and the probe, all in the reference's units.
+    fn radii(&self, numbers: &[u8]) -> Result<Vec<f64>> {
+        let mut radii = super::smd::load_smd_radii(&self.directory, numbers)?;
+        for (radius, &z) in radii.iter_mut().zip(numbers) {
+            *radius /= BOHR_TO_ANGSTROM;
+            if z == 8 && self.alpha < OXYGEN_ACIDITY_THRESHOLD {
+                *radius += OXYGEN_RADIUS_SLOPE * (OXYGEN_ACIDITY_THRESHOLD - self.alpha);
+            }
+            *radius += SMD_PROBE_RADIUS_BOHR;
+        }
+        Ok(radii)
+    }
+
+    /// The cubic SASA switch is differentiable once at either shell edge.
+    /// Reject an exposed quadrature point on such an edge before forming a
+    /// high-order nuclear tensor, which requires a regular local energy.
+    pub(super) fn require_regular_nuclear_geometry(
+        &self,
+        positions: &[[f64; 3]],
+        numbers: &[u8],
+    ) -> Result<()> {
+        use super::sasa::SHELL_WIDTH;
+        let radii = self.radii(numbers)?;
+        let (points, _) = super::lebedev::lebedev_grid(super::cpcmx::SMD_LEBEDEV_GRID)
+            .ok_or_else(|| invalid("unsupported SASA grid"))?;
+        for (owner, center) in positions.iter().enumerate() {
+            for (point, direction) in points.iter().enumerate() {
+                let probe: [f64; 3] =
+                    std::array::from_fn(|axis| center[axis] + radii[owner] * direction[axis]);
+                let mut edge = None;
+                let mut buried = false;
+                for (other, neighbor) in positions.iter().enumerate() {
+                    if other == owner {
+                        continue;
+                    }
+                    let distance_sq: f64 = probe.iter().zip(neighbor)
+                        .map(|(a, b)| (a - b).powi(2)).sum();
+                    let inner_sq = (radii[other] - SHELL_WIDTH).powi(2);
+                    let outer_sq = (radii[other] + SHELL_WIDTH).powi(2);
+                    let rounding = 32.0 * f64::EPSILON * outer_sq.max(distance_sq).max(1.0);
+                    if distance_sq < inner_sq - rounding {
+                        buried = true;
+                        break;
+                    }
+                    if (distance_sq - inner_sq).abs() <= rounding
+                        || (distance_sq - outer_sq).abs() <= rounding
+                    {
+                        edge = Some(other);
+                    }
+                }
+                if let Some(neighbor) = edge && !buried {
+                    return Err(invalid(format!(
+                        "nuclear force constants are undefined at the SMD surface switching edge (atom {}, point {}, neighbor {}); the area switch has discontinuous second derivatives",
+                        owner + 1, point + 1, neighbor + 1,
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn atomic(&self, z: u8) -> f64 {
+        self.parameters
+            .atomic
+            .get(symbol(z))
+            .copied()
+            .unwrap_or(0.0)
+    }
+
+    fn pair(&self, a: u8, b: u8) -> f64 {
+        self.parameters
+            .pair
+            .get(&(symbol(a).into(), symbol(b).into()))
+            .copied()
+            .unwrap_or(0.0)
+    }
+
+    fn switch<T: Scalar>(&self, x: &[[T; 3]], i: usize, j: usize, a: u8, b: u8) -> Result<T>
+    where
+        f64: LhsOps<T>,
+    {
+        let key = (symbol(a).into(), symbol(b).into());
+        switching(
+            distance(x, i, j),
+            self.parameters.cutoff.get(&key).copied().unwrap_or(0.0),
+            self.parameters.width.get(&key).copied().unwrap_or(0.0),
+        )
+    }
+}
+
+/// Lowercase element symbol for the parameter tables; an element outside the
+/// table gets a symbol no table row matches, so it carries no tension.
+fn symbol(z: u8) -> &'static str {
+    super::smd::symbol(z).unwrap_or("?")
+}
+
+/// `A/4π` in bohr² (what the SASA returns) times a tension in cal/(mol Å²)
+/// into Hartree.
+fn area_energy_scale() -> f64 {
+    4.0 * std::f64::consts::PI * BOHR_TO_ANGSTROM.powi(2) * 1e-3 / HARTREE_TO_KCAL
+}
+
+/// Interatomic distance in Ångström (the cut-offs are tabulated in Å).
+fn distance<T: Scalar>(x: &[[T; 3]], i: usize, j: usize) -> T
+where
+    f64: LhsOps<T>,
+{
+    let d = std::array::from_fn::<_, 3, _>(|axis| x[i][axis] - x[j][axis]);
+    (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() * BOHR_TO_ANGSTROM
+}
+
+/// numsa's switching function `exp(Δr/(r − R − Δr))` for `r < R + Δr`, zero
+/// beyond. A zero width would be a step and is refused when it would fire.
+fn switching<T: Scalar>(r: T, cutoff: f64, width: f64) -> Result<T>
+where
+    f64: LhsOps<T>,
+{
+    let end = cutoff_end(cutoff, width);
+    if r.value() >= end {
+        return Ok(T::from_f64(0.0));
+    }
+    if width <= 0.0 {
+        return Err(invalid(
+            "zero-width SMD switch is discontinuous at this geometry",
+        ));
+    }
+    Ok((T::from_f64(width) / (r - end)).exp())
+}
+
+fn cutoff_end(cutoff: f64, width: f64) -> f64 {
+    cutoff + width
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::solvation::cosmors::data_directory;
+    use crate::solvation::cpcmx::SMD_LEBEDEV_GRID;
+
+    #[test]
+    fn non_aqueous_models_load_the_shipped_nc3_block() {
+        let directory = data_directory("data/parameters");
+        for provenance in [ParameterProvenance::Gtb, ParameterProvenance::Xtb] {
+            let model = SmdModel::load(&directory, provenance, "benzene")
+                .unwrap_or_else(|error| panic!("benzene SMD set {provenance:?}: {error}"));
+            // Literal #NC3 entries in both shipped smd_{gtb,xtb}_other.dat files.
+            // The nonzero cutoff and width distinguish a parsed block from defaults.
+            assert_eq!(
+                (
+                    model.parameters.nc3,
+                    model.parameters.nc3_cutoff,
+                    model.parameters.nc3_width,
+                ),
+                (0.0, 1.225, 0.065),
+                "NC3 parameters for {provenance:?} must match the shipped table"
+            );
+        }
+    }
+
+    /// Water at its experimental geometry, in bohr.
+    fn water() -> (Vec<u8>, Vec<[f64; 3]>) {
+        let angstrom = [
+            [0.000_000, 0.000_000, 0.117_300],
+            [0.000_000, 0.757_200, -0.469_100],
+            [0.000_000, -0.757_200, -0.469_100],
+        ];
+        let bohr = angstrom
+            .iter()
+            .map(|row| row.map(|value| value / BOHR_TO_ANGSTROM))
+            .collect();
+        (vec![8, 1, 1], bohr)
+    }
+
+    /// HARD gate: for water the generic assembly reproduces the shipped
+    /// water CDS path (`smd::cds_energy_with_radii`) term for term.
+    ///
+    /// The two are different code: the water path assembles the tensions by
+    /// hand for H and O, the generic one dispatches on the element with the
+    /// full numsa set. Agreement pins the generic assembly to the path the
+    /// transcription gates already cover, with the reference's own probe and
+    /// grid on both sides.
+    #[test]
+    fn the_generic_assembly_reproduces_the_water_cds_path() {
+        let directory = data_directory("data/parameters");
+        let (numbers, positions) = water();
+        let model = SmdModel::load(&directory, ParameterProvenance::Gtb, "water")
+            .expect("the water SMD set loads");
+        let generic = model
+            .energy::<f64>(&positions, &numbers, SMD_LEBEDEV_GRID)
+            .expect("generic CDS energy");
+        let radii_angstrom =
+            super::super::smd::load_smd_radii(&directory, &numbers).expect("SMD radii");
+        let (reference, _) = super::super::smd::cds_energy_with_radii(
+            &model.parameters,
+            &numbers,
+            &positions,
+            &radii_angstrom,
+            SMD_PROBE_RADIUS_BOHR * BOHR_TO_ANGSTROM,
+            SMD_LEBEDEV_GRID,
+        )
+        .expect("water CDS path");
+        let error = (generic - reference).abs();
+        println!(
+            "SMD/CDS water: generic {generic:.12e} Eh, water path {reference:.12e} Eh, |delta| {error:e}"
+        );
+        assert!(
+            reference.abs() > 1.0e-6,
+            "the water CDS term is numerically zero; the gate is vacuous"
+        );
+        assert!(
+            error <= 1.0e-12 * reference.abs(),
+            "the generic SMD assembly disagrees with the water path by {error:e} Eh"
+        );
+    }
+}

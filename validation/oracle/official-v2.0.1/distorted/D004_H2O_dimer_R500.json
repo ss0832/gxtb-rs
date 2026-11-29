@@ -1,0 +1,118 @@
+{
+ "id": "D004_H2O_dimer_R500",
+ "set": "distorted",
+ "tier": "D",
+ "formula": "H4O2",
+ "charge": 0,
+ "uhf": 0,
+ "note": "water dimer; O...O 5.00 A far tail",
+ "source": "validation/oracle/structures/D004_H2O_dimer_R500.xyz (tools/scripts/make_oracle_structures.py)",
+ "program": {
+  "name": "xtb 6.7.1 (26dd68d) with --gxtb: g-xTB v2.0.1 (preliminary)",
+  "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+  "date": "2026-09-27"
+ },
+ "input": {
+  "geometry": {
+   "symbols": [
+    "O",
+    "H",
+    "H",
+    "O",
+    "H",
+    "H"
+   ],
+   "angstrom": [
+    [
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     -0.5865041543,
+     0.0,
+     0.7574806116
+    ],
+    [
+     -0.5865041543,
+     0.0,
+     -0.7574806116
+    ],
+    [
+     5.0,
+     0.0,
+     0.0
+    ],
+    [
+     4.042,
+     0.0,
+     0.0
+    ],
+    [
+     5.2398640439,
+     0.9274854395,
+     0.0
+    ]
+   ]
+  },
+  "command": "D004_H2O_dimer_R500.xyz --gxtb --chrg 0 --norestart --grad --acc 0.001",
+  "seconds": 0.05,
+  "core_increment_eh": -138.8548344414,
+  "dispersion_eh": -5.4771091721405e-07,
+  "electronic_eh": -14.021351591073,
+  "total_eh": -152.87618658018,
+  "homo_lumo_gap_eh": 0.7234843,
+  "normal_termination": true,
+  "wavefunction": "restricted",
+  "fragments_detected": 2,
+  "dipole_au": [
+   -1.437397,
+   0.695872,
+   0.0
+  ],
+  "dipole_norm_au": 1.596981,
+  "dipole_debye": 4.059121,
+  "engrad_total_eh": -152.876186580184,
+  "gradient_eh_per_bohr": [
+   [
+    -0.000406259328,
+    -0.000412242008,
+    0.0
+   ],
+   [
+    -1.0084949e-05,
+    0.000148572502,
+    -0.004947123878
+   ],
+   [
+    -1.0084949e-05,
+    0.000148572502,
+    0.004947123878
+   ],
+   [
+    -0.0005413522,
+    -0.000467363971,
+    -0.0
+   ],
+   [
+    0.004601163475,
+    0.003264834751,
+    0.0
+   ],
+   [
+    -0.003633382048,
+    -0.002682373775,
+    -0.0
+   ]
+  ],
+  "charges": [
+   -0.63462516,
+   0.31733558,
+   0.31733558,
+   -0.63461953,
+   0.32041724,
+   0.31415629
+  ],
+  "official_accuracy": "0.001"
+ }
+}

@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# This file is part of gxtb-rs.
+Sphinx==8.2.3
+myst-parser==4.0.1
+

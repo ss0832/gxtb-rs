@@ -1,0 +1,82 @@
+{
+ "id": "A056_BaH2",
+ "set": "distorted",
+ "tier": "A",
+ "formula": "BaH2",
+ "charge": 0,
+ "uhf": 0,
+ "note": "BaH2; bonds compressed 12% from a nominal reference; closed shell Ba(II)",
+ "source": "validation/oracle/structures/A056_BaH2.xyz (tools/scripts/make_oracle_structures.py)",
+ "program": {
+  "name": "xtb 6.7.1 (26dd68d) with --gxtb: g-xTB v2.0.1 (preliminary)",
+  "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+  "date": "2026-09-27"
+ },
+ "input": {
+  "geometry": {
+   "symbols": [
+    "Ba",
+    "H",
+    "H"
+   ],
+   "angstrom": [
+    [
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0,
+     1.96416
+    ],
+    [
+     0.0,
+     0.0,
+     -1.96416
+    ]
+   ]
+  },
+  "command": "A056_BaH2.xyz --gxtb --chrg 0 --norestart --grad --acc 0.001",
+  "seconds": 0.03,
+  "core_increment_eh": -25.0356856676,
+  "dispersion_eh": -5.4072508676293e-07,
+  "electronic_eh": -1.4340205533296,
+  "total_eh": -26.469706761655,
+  "homo_lumo_gap_eh": 0.0764391,
+  "normal_termination": true,
+  "wavefunction": "restricted",
+  "fragments_detected": 1,
+  "dipole_au": [
+   -0.0,
+   0.0,
+   -0.0
+  ],
+  "dipole_norm_au": 0.0,
+  "dipole_debye": 0.0,
+  "engrad_total_eh": -26.469706761655,
+  "gradient_eh_per_bohr": [
+   [
+    0.0,
+    -0.0,
+    0.0
+   ],
+   [
+    -0.0,
+    0.0,
+    -0.080187197578
+   ],
+   [
+    -0.0,
+    0.0,
+    0.080187197578
+   ]
+  ],
+  "charges": [
+   0.7097697,
+   -0.35488485,
+   -0.35488485
+  ],
+  "official_accuracy": "0.001"
+ }
+}

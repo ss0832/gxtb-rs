@@ -1,0 +1,106 @@
+{
+ "id": "A075_ReO4_m",
+ "set": "distorted",
+ "tier": "A",
+ "formula": "O4Re",
+ "charge": -1,
+ "uhf": 0,
+ "note": "ReO4-; bonds stretched 22% from a nominal reference; perrhenate Re(VII) d0",
+ "source": "validation/oracle/structures/A075_ReO4_m.xyz (tools/scripts/make_oracle_structures.py)",
+ "program": {
+  "name": "xtb 6.7.1 (26dd68d) with --gxtb: g-xTB v2.0.1 (preliminary)",
+  "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+  "date": "2026-09-27"
+ },
+ "input": {
+  "geometry": {
+   "symbols": [
+    "Re",
+    "O",
+    "O",
+    "O",
+    "O"
+   ],
+   "angstrom": [
+    [
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     1.2115118049,
+     1.2115118049,
+     1.2115118049
+    ],
+    [
+     1.2115118049,
+     -1.2115118049,
+     -1.2115118049
+    ],
+    [
+     -1.2115118049,
+     1.2115118049,
+     -1.2115118049
+    ],
+    [
+     -1.2115118049,
+     -1.2115118049,
+     1.2115118049
+    ]
+   ]
+  },
+  "command": "A075_ReO4_m.xyz --gxtb --chrg -1 --norestart --grad --acc 0.001",
+  "seconds": 0.05,
+  "core_increment_eh": -353.274939879,
+  "dispersion_eh": 3.6032033806105e-05,
+  "electronic_eh": -25.832794119494,
+  "total_eh": -379.10769796646,
+  "homo_lumo_gap_eh": 0.2472541,
+  "normal_termination": true,
+  "wavefunction": "restricted",
+  "fragments_detected": 1,
+  "dipole_au": [
+   0.0,
+   0.0,
+   0.0
+  ],
+  "dipole_norm_au": 0.0,
+  "dipole_debye": 0.0,
+  "engrad_total_eh": -379.10769796646,
+  "gradient_eh_per_bohr": [
+   [
+    -6.6e-11,
+    -2.77e-10,
+    -2.02e-10
+   ],
+   [
+    0.089305070538,
+    0.089305070486,
+    0.089305070504
+   ],
+   [
+    0.08930507007,
+    -0.089305070151,
+    -0.089305070133
+   ],
+   [
+    -0.089305070308,
+    0.089305070227,
+    -0.089305070341
+   ],
+   [
+    -0.089305070234,
+    -0.089305070286,
+    0.089305070172
+   ]
+  ],
+  "charges": [
+   1.47689943,
+   -0.61922485,
+   -0.61922486,
+   -0.61922486,
+   -0.61922486
+  ],
+  "official_accuracy": "0.001"
+ }
+}

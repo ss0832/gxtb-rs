@@ -1,0 +1,32 @@
+# A kilobyte-scale REACTION dataset, shipped so that
+#
+#   gxtb-rs-train dataset check --dataset data/nn-example/manifest.toml
+#   gxtb-rs-train train --config train.toml
+#
+# work out of the box. Eight closed-shell structures, four reactions, two
+# subsets (two reactions each, so a holdout split cannot empty one) — enough to
+# exercise WTMAD-2's per-subset weighting (the two subsets
+# have deliberately different reaction scales) without costing more than a few
+# seconds of SCF time.
+#
+# THE REFERENCE ENERGIES ARE ILLUSTRATIVE. They are rounded to the scale the
+# literature reports for these systems so the numbers are not nonsense, but
+# they are not a published benchmark and nothing fitted to them has been
+# validated. Replace them with real references before drawing any conclusion.
+
+[dataset]
+name = "nn-example"
+kind = "reaction"
+# Applies to the reaction reference energies only, and is converted to Hartree
+# ONCE, at ingestion.
+energy_unit = "kcal/mol"
+
+[[subset]]
+name = "ASSOC2"
+structures = "ASSOC2/structures"
+reactions = "ASSOC2/reactions.csv"
+
+[[subset]]
+name = "ISOM2"
+structures = "ISOM2/structures"
+reactions = "ISOM2/reactions.csv"

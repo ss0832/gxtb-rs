@@ -1,0 +1,94 @@
+{
+ "id": "A089_AcCl3",
+ "set": "distorted",
+ "tier": "A",
+ "formula": "AcCl3",
+ "charge": 0,
+ "uhf": 0,
+ "note": "AcCl3; bonds stretched 12% from a nominal reference; Ac(III) f0 singlet",
+ "source": "validation/oracle/structures/A089_AcCl3.xyz (tools/scripts/make_oracle_structures.py)",
+ "program": {
+  "name": "xtb 6.7.1 (26dd68d) with --gxtb: g-xTB v2.0.1 (preliminary)",
+  "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+  "date": "2026-09-27"
+ },
+ "input": {
+  "geometry": {
+   "symbols": [
+    "Ac",
+    "Cl",
+    "Cl",
+    "Cl"
+   ],
+   "angstrom": [
+    [
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     2.912,
+     0.0,
+     0.0
+    ],
+    [
+     -1.456,
+     2.5218659758,
+     0.0
+    ],
+    [
+     -1.456,
+     -2.5218659758,
+     0.0
+    ]
+   ]
+  },
+  "command": "A089_AcCl3.xyz --gxtb --chrg 0 --norestart --grad --acc 0.001",
+  "seconds": 0.05,
+  "core_increment_eh": -1739.2696366221,
+  "dispersion_eh": 3.2020151888037e-06,
+  "electronic_eh": -17.09279652351,
+  "total_eh": -1756.3624299436,
+  "homo_lumo_gap_eh": 0.2919827,
+  "normal_termination": true,
+  "wavefunction": "restricted",
+  "fragments_detected": 1,
+  "dipole_au": [
+   -0.0,
+   -0.0,
+   -0.0
+  ],
+  "dipole_norm_au": 0.0,
+  "dipole_debye": 0.0,
+  "engrad_total_eh": -1756.362429943595,
+  "gradient_eh_per_bohr": [
+   [
+    -1e-12,
+    0.0,
+    0.0
+   ],
+   [
+    0.028638956269,
+    -0.0,
+    0.0
+   ],
+   [
+    -0.014319478134,
+    0.024802063666,
+    -0.0
+   ],
+   [
+    -0.014319478134,
+    -0.024802063666,
+    0.0
+   ]
+  ],
+  "charges": [
+   1.86849727,
+   -0.62283242,
+   -0.62283242,
+   -0.62283242
+  ],
+  "official_accuracy": "0.001"
+ }
+}

@@ -1,0 +1,70 @@
+{
+ "id": "A081_TlCl",
+ "set": "distorted",
+ "tier": "A",
+ "formula": "ClTl",
+ "charge": 0,
+ "uhf": 0,
+ "note": "TlCl; bonds stretched 22% from a nominal reference; Tl(I) X1Sigma+",
+ "source": "validation/oracle/structures/A081_TlCl.xyz (tools/scripts/make_oracle_structures.py)",
+ "program": {
+  "name": "xtb 6.7.1 (26dd68d) with --gxtb: g-xTB v2.0.1 (preliminary)",
+  "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+  "date": "2026-09-27"
+ },
+ "input": {
+  "geometry": {
+   "symbols": [
+    "Tl",
+    "Cl"
+   ],
+   "angstrom": [
+    [
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0,
+     3.0317
+    ]
+   ]
+  },
+  "command": "A081_TlCl.xyz --gxtb --chrg 0 --norestart --grad --acc 0.001",
+  "seconds": 0.03,
+  "core_increment_eh": -625.9923942941,
+  "dispersion_eh": null,
+  "electronic_eh": -6.6937976207415,
+  "total_eh": -632.68619191484,
+  "homo_lumo_gap_eh": 0.3206476,
+  "normal_termination": true,
+  "wavefunction": "restricted",
+  "fragments_detected": 1,
+  "dipole_au": [
+   -0.0,
+   0.0,
+   -3.776345
+  ],
+  "dipole_norm_au": 3.776345,
+  "dipole_debye": 9.598513,
+  "engrad_total_eh": -632.686191914842,
+  "gradient_eh_per_bohr": [
+   [
+    0.0,
+    -0.0,
+    -0.028408122673
+   ],
+   [
+    -0.0,
+    0.0,
+    0.028408122673
+   ]
+  ],
+  "charges": [
+   0.6923584,
+   -0.6923584
+  ],
+  "official_accuracy": "0.001"
+ }
+}

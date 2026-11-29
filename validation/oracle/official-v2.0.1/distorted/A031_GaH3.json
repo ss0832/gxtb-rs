@@ -1,0 +1,94 @@
+{
+ "id": "A031_GaH3",
+ "set": "distorted",
+ "tier": "A",
+ "formula": "GaH3",
+ "charge": 0,
+ "uhf": 0,
+ "note": "GaH3; bonds stretched 18% from a nominal reference; D3h closed shell",
+ "source": "validation/oracle/structures/A031_GaH3.xyz (tools/scripts/make_oracle_structures.py)",
+ "program": {
+  "name": "xtb 6.7.1 (26dd68d) with --gxtb: g-xTB v2.0.1 (preliminary)",
+  "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+  "date": "2026-09-27"
+ },
+ "input": {
+  "geometry": {
+   "symbols": [
+    "Ga",
+    "H",
+    "H",
+    "H"
+   ],
+   "angstrom": [
+    [
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     1.829,
+     0.0,
+     0.0
+    ],
+    [
+     -0.9145,
+     1.5839604635,
+     0.0
+    ],
+    [
+     -0.9145,
+     -1.5839604635,
+     0.0
+    ]
+   ]
+  },
+  "command": "A031_GaH3.xyz --gxtb --chrg 0 --norestart --grad --acc 0.001",
+  "seconds": 0.02,
+  "core_increment_eh": -1923.2736696492,
+  "dispersion_eh": 1.4042701958506e-06,
+  "electronic_eh": -3.1847215661566,
+  "total_eh": -1926.4583898111,
+  "homo_lumo_gap_eh": 0.3157469,
+  "normal_termination": true,
+  "wavefunction": "restricted",
+  "fragments_detected": 2,
+  "dipole_au": [
+   0.0,
+   0.0,
+   -0.0
+  ],
+  "dipole_norm_au": 0.0,
+  "dipole_debye": 0.0,
+  "engrad_total_eh": -1926.458389811087,
+  "gradient_eh_per_bohr": [
+   [
+    2e-12,
+    0.0,
+    -0.0
+   ],
+   [
+    0.043830853618,
+    -0.0,
+    -0.0
+   ],
+   [
+    -0.02191542681,
+    0.037958632702,
+    -0.0
+   ],
+   [
+    -0.02191542681,
+    -0.037958632702,
+    0.0
+   ]
+  ],
+  "charges": [
+   0.63385123,
+   -0.21128374,
+   -0.21128374,
+   -0.21128374
+  ],
+  "official_accuracy": "0.001"
+ }
+}

@@ -1,0 +1,82 @@
+{
+ "id": "C006_CH2_triplet",
+ "set": "distorted",
+ "tier": "C",
+ "formula": "CH2",
+ "charge": 0,
+ "uhf": 2,
+ "note": "methylene X3B1 triplet at its bent equilibrium angle",
+ "source": "validation/oracle/structures/C006_CH2_triplet.xyz (tools/scripts/make_oracle_structures.py)",
+ "program": {
+  "name": "xtb 6.7.1 (26dd68d) with --gxtb: g-xTB v2.0.1 (preliminary)",
+  "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+  "date": "2026-09-27"
+ },
+ "input": {
+  "geometry": {
+   "symbols": [
+    "C",
+    "H",
+    "H"
+   ],
+   "angstrom": [
+    [
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     0.9891757902,
+     0.0,
+     0.420899342
+    ],
+    [
+     -0.9891757902,
+     0.0,
+     0.420899342
+    ]
+   ]
+  },
+  "command": "C006_CH2_triplet.xyz --gxtb --chrg 0 --uhf 2 --norestart --grad --acc 0.001",
+  "seconds": 0.04,
+  "core_increment_eh": -34.8674300187,
+  "dispersion_eh": -7.0528632141327e-07,
+  "electronic_eh": -4.2892264287544,
+  "total_eh": -39.156657152741,
+  "homo_lumo_gap_eh": 0.3632236,
+  "normal_termination": true,
+  "wavefunction": "unrestricted",
+  "fragments_detected": 1,
+  "dipole_au": [
+   -0.0,
+   0.0,
+   0.328313
+  ],
+  "dipole_norm_au": 0.328313,
+  "dipole_debye": 0.834489,
+  "engrad_total_eh": -39.156657152741,
+  "gradient_eh_per_bohr": [
+   [
+    -0.0,
+    -0.0,
+    -0.012365483013
+   ],
+   [
+    0.007333257163,
+    0.0,
+    0.006182741507
+   ],
+   [
+    -0.007333257163,
+    -0.0,
+    0.006182741507
+   ]
+  ],
+  "charges": [
+   -0.30079619,
+   0.1503981,
+   0.1503981
+  ],
+  "official_accuracy": "0.001"
+ }
+}

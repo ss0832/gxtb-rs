@@ -1,0 +1,94 @@
+{
+ "id": "C005_CH3_radical",
+ "set": "distorted",
+ "tier": "C",
+ "formula": "CH3",
+ "charge": 0,
+ "uhf": 1,
+ "note": "methyl radical; planar D3h doublet; C-H stretched 15%",
+ "source": "validation/oracle/structures/C005_CH3_radical.xyz (tools/scripts/make_oracle_structures.py)",
+ "program": {
+  "name": "xtb 6.7.1 (26dd68d) with --gxtb: g-xTB v2.0.1 (preliminary)",
+  "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+  "date": "2026-09-27"
+ },
+ "input": {
+  "geometry": {
+   "symbols": [
+    "C",
+    "H",
+    "H",
+    "H"
+   ],
+   "angstrom": [
+    [
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     1.24085,
+     0.0,
+     0.0
+    ],
+    [
+     -0.620425,
+     1.0746076223,
+     0.0
+    ],
+    [
+     -0.620425,
+     -1.0746076223,
+     0.0
+    ]
+   ]
+  },
+  "command": "C005_CH3_radical.xyz --gxtb --chrg 0 --uhf 1 --norestart --grad --acc 0.001",
+  "seconds": 0.02,
+  "core_increment_eh": -34.8674300187,
+  "dispersion_eh": 1.0177696751473e-05,
+  "electronic_eh": -4.911368253321,
+  "total_eh": -39.778788094324,
+  "homo_lumo_gap_eh": 0.3934404,
+  "normal_termination": true,
+  "wavefunction": "unrestricted",
+  "fragments_detected": 1,
+  "dipole_au": [
+   -0.0,
+   -0.0,
+   -0.0
+  ],
+  "dipole_norm_au": 0.0,
+  "dipole_debye": 0.0,
+  "engrad_total_eh": -39.778788094324,
+  "gradient_eh_per_bohr": [
+   [
+    -1e-12,
+    -0.0,
+    0.0
+   ],
+   [
+    0.075369675737,
+    0.0,
+    0.0
+   ],
+   [
+    -0.037684837868,
+    0.065272053865,
+    -0.0
+   ],
+   [
+    -0.037684837868,
+    -0.065272053865,
+    -0.0
+   ]
+  ],
+  "charges": [
+   -0.27668427,
+   0.09222809,
+   0.09222809,
+   0.09222809
+  ],
+  "official_accuracy": "0.001"
+ }
+}

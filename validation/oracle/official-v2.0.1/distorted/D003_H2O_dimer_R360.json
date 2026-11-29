@@ -1,0 +1,118 @@
+{
+ "id": "D003_H2O_dimer_R360",
+ "set": "distorted",
+ "tier": "D",
+ "formula": "H4O2",
+ "charge": 0,
+ "uhf": 0,
+ "note": "water dimer; O...O 3.60 A",
+ "source": "validation/oracle/structures/D003_H2O_dimer_R360.xyz (tools/scripts/make_oracle_structures.py)",
+ "program": {
+  "name": "xtb 6.7.1 (26dd68d) with --gxtb: g-xTB v2.0.1 (preliminary)",
+  "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+  "date": "2026-09-27"
+ },
+ "input": {
+  "geometry": {
+   "symbols": [
+    "O",
+    "H",
+    "H",
+    "O",
+    "H",
+    "H"
+   ],
+   "angstrom": [
+    [
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     -0.5865041543,
+     0.0,
+     0.7574806116
+    ],
+    [
+     -0.5865041543,
+     0.0,
+     -0.7574806116
+    ],
+    [
+     3.6,
+     0.0,
+     0.0
+    ],
+    [
+     2.642,
+     0.0,
+     0.0
+    ],
+    [
+     3.8398640439,
+     0.9274854395,
+     0.0
+    ]
+   ]
+  },
+  "command": "D003_H2O_dimer_R360.xyz --gxtb --chrg 0 --norestart --grad --acc 0.001",
+  "seconds": 0.05,
+  "core_increment_eh": -138.8548344414,
+  "dispersion_eh": -8.4108697210532e-06,
+  "electronic_eh": -14.024444440945,
+  "total_eh": -152.87928729321,
+  "homo_lumo_gap_eh": 0.7033032,
+  "normal_termination": true,
+  "wavefunction": "restricted",
+  "fragments_detected": 2,
+  "dipole_au": [
+   -1.476411,
+   0.69242,
+   -0.0
+  ],
+  "dipole_norm_au": 1.630716,
+  "dipole_debye": 4.144867,
+  "engrad_total_eh": -152.879287293214,
+  "gradient_eh_per_bohr": [
+   [
+    -0.002176213926,
+    -0.000956691302,
+    -0.0
+   ],
+   [
+    -0.000164548254,
+    0.00031318121,
+    -0.004981621739
+   ],
+   [
+    -0.000164548254,
+    0.00031318121,
+    0.004981621739
+   ],
+   [
+    -0.000868080822,
+    -0.001364578925,
+    0.0
+   ],
+   [
+    0.006719759136,
+    0.003616499228,
+    -0.0
+   ],
+   [
+    -0.003346367879,
+    -0.001921591421,
+    -0.0
+   ]
+  ],
+  "charges": [
+   -0.63808211,
+   0.32051307,
+   0.32051307,
+   -0.64108473,
+   0.32637217,
+   0.31176852
+  ],
+  "official_accuracy": "0.001"
+ }
+}

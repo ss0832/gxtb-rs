@@ -1,0 +1,51 @@
+{
+ "id": "A079_AuCl",
+ "set": "distorted",
+ "tier": "A",
+ "formula": "AuCl",
+ "charge": 0,
+ "uhf": 0,
+ "note": "AuCl; bonds stretched 18% from a nominal reference; Au(I) d10 singlet",
+ "source": "validation/oracle/structures/A079_AuCl.xyz (tools/scripts/make_oracle_structures.py)",
+ "program": {
+  "name": "xtb 6.7.1 (26dd68d) with --gxtb: g-xTB v2.0.1 (preliminary)",
+  "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+  "date": "2026-09-27"
+ },
+ "input": {
+  "geometry": {
+   "symbols": [
+    "Au",
+    "Cl"
+   ],
+   "angstrom": [
+    [
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0,
+     2.59482
+    ]
+   ]
+  },
+  "command": "A079_AuCl.xyz --gxtb --chrg 0 --norestart --grad",
+  "seconds": 0.07,
+  "core_increment_eh": -585.5848350567,
+  "dispersion_eh": null,
+  "electronic_eh": null,
+  "total_eh": null,
+  "homo_lumo_gap_eh": null,
+  "normal_termination": true,
+  "wavefunction": "restricted",
+  "fragments_detected": 1,
+  "official_accuracy": "default"
+ },
+ "failure": [
+  "  cycle        total energy    energy error   density error",
+  "[ERROR] Program stopped due to fatal error",
+  "abnormal termination of xtb"
+ ]
+}

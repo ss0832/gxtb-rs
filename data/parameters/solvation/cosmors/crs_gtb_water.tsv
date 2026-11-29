@@ -1,0 +1,19 @@
+# COSMO-RS (CPCM-X) fitted constants
+# Provenance: reference/cpcmx (grimme-lab/CPCM-X v1.1.0, LGPL-3.0-or-later),
+# DB/gtb/crs.param_* -- fitted against the `gtb` route of
+# src/cpcmx/qc_calc.f90:134, i.e. a TURBOMOLE ridft COSMO single point
+# (libxc 117 + 130, vDZP, RI-J, gridsize 1) seeded with the standalone
+# gtb program's P-gTB density, stopped after 2 SCF iterations and
+# 2-point extrapolated.  NOT fitted to this crate's g-xTB Mulliken
+# charges on a SWIG cavity.
+# key	value
+rav	0.32191684
+aprime	854.58629508
+fcorr	2.40000000
+chb	6223.76864104
+shb	0.00900545
+aeff	2.46602938
+lambda	0.14000000
+omega	0.01401084
+eta	-6.02444243
+shift	-1.56915958

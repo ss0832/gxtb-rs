@@ -1,0 +1,94 @@
+{
+ "id": "A007_NH3",
+ "set": "distorted",
+ "tier": "A",
+ "formula": "H3N",
+ "charge": 0,
+ "uhf": 0,
+ "note": "NH3; bonds stretched 18% from a nominal reference; C3v closed shell",
+ "source": "validation/oracle/structures/A007_NH3.xyz (tools/scripts/make_oracle_structures.py)",
+ "program": {
+  "name": "xtb 6.7.1 (26dd68d) with --gxtb: g-xTB v2.0.1 (preliminary)",
+  "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+  "date": "2026-09-27"
+ },
+ "input": {
+  "geometry": {
+   "symbols": [
+    "N",
+    "H",
+    "H",
+    "H"
+   ],
+   "angstrom": [
+    [
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     1.1062848969,
+     0.0,
+     0.4496129807
+    ],
+    [
+     -0.5531424485,
+     0.9580708246,
+     0.4496129807
+    ],
+    [
+     -0.5531424485,
+     -0.9580708246,
+     0.4496129807
+    ]
+   ]
+  },
+  "command": "A007_NH3.xyz --gxtb --chrg 0 --norestart --grad --acc 0.001",
+  "seconds": 0.03,
+  "core_increment_eh": -50.2892401265,
+  "dispersion_eh": 1.0438067535127e-05,
+  "electronic_eh": -6.2091846086171,
+  "total_eh": -56.49841429705,
+  "homo_lumo_gap_eh": 0.5141611,
+  "normal_termination": true,
+  "wavefunction": "restricted",
+  "fragments_detected": 1,
+  "dipole_au": [
+   0.0,
+   -0.0,
+   0.791776
+  ],
+  "dipole_norm_au": 0.791776,
+  "dipole_debye": 2.012494,
+  "engrad_total_eh": -56.49841429705,
+  "gradient_eh_per_bohr": [
+   [
+    1.9e-11,
+    -0.0,
+    -0.082321737864
+   ],
+   [
+    0.082531824362,
+    -0.0,
+    0.027440579285
+   ],
+   [
+    -0.04126591219,
+    0.071474656532,
+    0.02744057929
+   ],
+   [
+    -0.04126591219,
+    -0.071474656532,
+    0.02744057929
+   ]
+  ],
+  "charges": [
+   -0.50822941,
+   0.1694098,
+   0.1694098,
+   0.1694098
+  ],
+  "official_accuracy": "0.001"
+ }
+}

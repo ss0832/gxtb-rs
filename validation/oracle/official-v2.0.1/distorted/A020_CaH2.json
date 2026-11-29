@@ -1,0 +1,82 @@
+{
+ "id": "A020_CaH2",
+ "set": "distorted",
+ "tier": "A",
+ "formula": "CaH2",
+ "charge": 0,
+ "uhf": 0,
+ "note": "CaH2; bonds compressed 12% from a nominal reference; closed shell Ca(II)",
+ "source": "validation/oracle/structures/A020_CaH2.xyz (tools/scripts/make_oracle_structures.py)",
+ "program": {
+  "name": "xtb 6.7.1 (26dd68d) with --gxtb: g-xTB v2.0.1 (preliminary)",
+  "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+  "date": "2026-09-27"
+ },
+ "input": {
+  "geometry": {
+   "symbols": [
+    "Ca",
+    "H",
+    "H"
+   ],
+   "angstrom": [
+    [
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0,
+     1.7864
+    ],
+    [
+     0.0,
+     0.0,
+     -1.7864
+    ]
+   ]
+  },
+  "command": "A020_CaH2.xyz --gxtb --chrg 0 --norestart --grad --acc 0.001",
+  "seconds": 0.03,
+  "core_increment_eh": -677.1067532264,
+  "dispersion_eh": -9.7937888384767e-07,
+  "electronic_eh": -1.5481757122962,
+  "total_eh": -678.65492991808,
+  "homo_lumo_gap_eh": 0.1362797,
+  "normal_termination": true,
+  "wavefunction": "restricted",
+  "fragments_detected": 1,
+  "dipole_au": [
+   -0.0,
+   -0.0,
+   -0.0
+  ],
+  "dipole_norm_au": 0.0,
+  "dipole_debye": 0.0,
+  "engrad_total_eh": -678.654929918075,
+  "gradient_eh_per_bohr": [
+   [
+    0.0,
+    0.0,
+    0.0
+   ],
+   [
+    -0.0,
+    -0.0,
+    -0.062588215394
+   ],
+   [
+    -0.0,
+    -0.0,
+    0.062588215394
+   ]
+  ],
+  "charges": [
+   0.91604809,
+   -0.45802405,
+   -0.45802405
+  ],
+  "official_accuracy": "0.001"
+ }
+}

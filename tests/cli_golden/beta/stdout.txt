@@ -1,0 +1,48 @@
+
+beta: static first hyperpolarizability (a.u.), analytic 2n+1 (3 CPHF solves, no finite differences)
+  max |beta| = 6.081471e0, beta_z = 9.268342e0, permutation asymmetry = 3.038e-17 (relative; beta is exactly index-symmetric, so this IS the error bar of the field-difference route; on the analytic route it is machine noise)
+  worst CPHF residual = 4.295e-16
+  beta_xxz = -6.330408e-2
+  beta_yyz = 6.081471e0
+  beta_zxx = -6.330408e-2
+  beta_zyy = 6.081471e0
+  beta_zzz = 3.250174e0
+gxtb-rs explicit energy report
+unit.energy = Eh
+unit.gradient = Eh/bohr
+atoms = 3
+charge = 0
+multiplicity = 1
+increment = -69.427417220700
+repulsion = 0.337737202925
+eht_h0 = -3.852042383923
+acp = -2.394235779917
+first_order_charge = 0.087616469031
+second_order_charge = 0.048791470599
+aes_multipole = 0.004037937714
+spin = 0.000000000000
+third_order_charge = 0.001465806302
+fourth_order_charge = 0.000138334752
+fock_mfx = -1.243562809100
+onsite_ofx = 0.000000000000
+onsite_vsh = 0.000000000000
+d4srev = -0.000042999575
+dispersion = 0.000000283326
+external_field = 0.000000000000
+total = -76.437513688565
+
+molecular multipoles (primitive Cartesian, origin = centre of mass at 0.000000 0.000000 0.097636 bohr):
+dipole_au =      -0.000000      -0.000000      -0.883613  |mu| = 0.883613 au (2.245921 D)
+dipole_com_au = X=      0.000000 Y=      0.000000 Z=     -0.883613  |mu| = 0.883613 au
+quadrupole_au = XX=     -5.587811 YY=     -3.797872 ZZ=     -4.730644 XY=      0.000000 XZ=      0.000000 YZ=      0.000000  |Q| = 8.247815 au
+octupole_au = XXX=      0.000000 YYY=      0.000000 ZZZ=     -0.065321 XXY=      0.000000 XXZ=      0.143434 XYY=      0.000000 XZZ=      0.000000 YYZ=     -1.039901 YZZ=      0.000000 XYZ=      0.000000  |O| = 1.819388 au
+hexadecapole_au = XXXX=    -17.411041 YYYY=    -21.961952 ZZZZ=    -20.483203 XXXY=      0.000000 XXXZ=      0.000000 XXYY=     -7.093284 XXZZ=     -6.453640 XYYY=      0.000000 XZZZ=      0.000000 YYYZ=      0.000000 YYZZ=     -6.177212 YZZZ=      0.000000 XXYZ=      0.000000 XYYZ=      0.000000 XYZZ=      0.000000  |H| = 44.561933 au
+
+gradient
+   1   1.5245616301e-31  -5.8779828357e-17    3.1329273821e-4
+   2   8.7834507969e-17   -5.0705457486e-3   -1.5664636911e-4
+   3  -8.7834507969e-17    5.0705457486e-3   -1.5664636911e-4
+
+homo = -0.42708852 Eh (-11.6217 eV)
+lumo = 0.31089309 Eh (8.4598 eV)
+homo_lumo_gap = 0.73798160 Eh (20.0815 eV)

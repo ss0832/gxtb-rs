@@ -1,0 +1,106 @@
+{
+ "id": "C003_NH4_p",
+ "set": "distorted",
+ "tier": "C",
+ "formula": "H4N",
+ "charge": 1,
+ "uhf": 0,
+ "note": "ammonium cation; N-H compressed 12%",
+ "source": "validation/oracle/structures/C003_NH4_p.xyz (tools/scripts/make_oracle_structures.py)",
+ "program": {
+  "name": "xtb 6.7.1 (26dd68d) with --gxtb: g-xTB v2.0.1 (preliminary)",
+  "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+  "date": "2026-09-27"
+ },
+ "input": {
+  "geometry": {
+   "symbols": [
+    "N",
+    "H",
+    "H",
+    "H",
+    "H"
+   ],
+   "angstrom": [
+    [
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     0.5187376699,
+     0.5187376699,
+     0.5187376699
+    ],
+    [
+     0.5187376699,
+     -0.5187376699,
+     -0.5187376699
+    ],
+    [
+     -0.5187376699,
+     0.5187376699,
+     -0.5187376699
+    ],
+    [
+     -0.5187376699,
+     -0.5187376699,
+     0.5187376699
+    ]
+   ]
+  },
+  "command": "C003_NH4_p.xyz --gxtb --chrg 1 --norestart --grad --acc 0.001",
+  "seconds": 0.03,
+  "core_increment_eh": -50.2892401265,
+  "dispersion_eh": 8.8123511560112e-06,
+  "electronic_eh": -6.5288290883362,
+  "total_eh": -56.818060402485,
+  "homo_lumo_gap_eh": 1.035297,
+  "normal_termination": true,
+  "wavefunction": "restricted",
+  "fragments_detected": 1,
+  "dipole_au": [
+   0.0,
+   -0.0,
+   -0.0
+  ],
+  "dipole_norm_au": 0.0,
+  "dipole_debye": 0.0,
+  "engrad_total_eh": -56.818060402485,
+  "gradient_eh_per_bohr": [
+   [
+    0.0,
+    -0.0,
+    -4e-12
+   ],
+   [
+    -0.096245246843,
+    -0.096245246842,
+    -0.096245246843
+   ],
+   [
+    -0.096245246843,
+    0.096245246842,
+    0.096245246845
+   ],
+   [
+    0.096245246843,
+    -0.096245246842,
+    0.096245246845
+   ],
+   [
+    0.096245246843,
+    0.096245246842,
+    -0.096245246843
+   ]
+  ],
+  "charges": [
+   -0.2588611,
+   0.31471528,
+   0.31471528,
+   0.31471528,
+   0.31471528
+  ],
+  "official_accuracy": "0.001"
+ }
+}

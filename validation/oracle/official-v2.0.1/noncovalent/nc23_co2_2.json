@@ -1,0 +1,241 @@
+{
+ "id": "nc23_co2_2",
+ "set": "noncovalent",
+ "name": "carbon dioxide dimer",
+ "charge": 0,
+ "uhf": 0,
+ "source": "PubChem 3D monomers placed by oracle160.py",
+ "program": {
+  "name": "xtb 6.7.1 (26dd68d) with --gxtb: g-xTB v2.0.1 (preliminary), grimme-lab/g-xtb release",
+  "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+  "date": "2026-09-27T02:35:33+00:00"
+ },
+ "input": {
+  "geometry": {
+   "symbols": [
+    "O",
+    "O",
+    "C",
+    "O",
+    "O",
+    "C"
+   ],
+   "angstrom": [
+    [
+     -1.197,
+     0.0,
+     0.0
+    ],
+    [
+     1.197,
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     -0.0,
+     2.403,
+     0.0
+    ],
+    [
+     0.0,
+     4.797,
+     0.0
+    ],
+    [
+     0.0,
+     3.6,
+     0.0
+    ]
+   ]
+  },
+  "command": "nc23_co2_2.input.xyz --gxtb --chrg 0 --norestart --grad --acc 0.001",
+  "seconds": 0.03,
+  "core_increment_eh": -347.4445289202,
+  "dispersion_eh": -4.9420435143633e-07,
+  "electronic_eh": -29.804891645863,
+  "total_eh": -377.24942106027,
+  "homo_lumo_gap_eh": 0.4829619,
+  "normal_termination": true,
+  "homo_eh_per_spin": [
+   -0.465928
+  ],
+  "lumo_eh_per_spin": [
+   0.0170339
+  ],
+  "homo_lumo_gap_per_spin_eh": [
+   0.4829619
+  ],
+  "wavefunction": "restricted",
+  "fragments_detected": 2,
+  "dipole_au": [
+   -0.0,
+   0.080512,
+   -0.0
+  ],
+  "dipole_norm_au": 0.080512,
+  "dipole_debye": 0.204642,
+  "engrad_total_eh": -377.249421060268,
+  "gradient_eh_per_bohr": [
+   [
+    -0.088423675953,
+    0.005231597964,
+    -0.0
+   ],
+   [
+    0.088423675953,
+    0.005231597964,
+    -0.0
+   ],
+   [
+    -0.0,
+    0.001901238583,
+    0.0
+   ],
+   [
+    -0.0,
+    -0.098154130586,
+    -0.0
+   ],
+   [
+    -0.0,
+    0.090919485647,
+    0.0
+   ],
+   [
+    0.0,
+    -0.005129789571,
+    0.0
+   ]
+  ],
+  "charges": [
+   -0.33275073,
+   -0.33275073,
+   0.66015942,
+   -0.3280789,
+   -0.31582174,
+   0.64924268
+  ]
+ },
+ "optimization": {
+  "command": "nc23_co2_2.input.xyz --gxtb --chrg 0 --norestart --opt tight",
+  "converged": true,
+  "seconds": 0.09,
+  "cycles": 12
+ },
+ "optimized": {
+  "geometry": {
+   "symbols": [
+    "O",
+    "O",
+    "C",
+    "O",
+    "O",
+    "C"
+   ],
+   "angstrom": [
+    [
+     -1.1495890796,
+     -0.2739285868,
+     -0.0
+    ],
+    [
+     1.1495885154,
+     -0.2739027151,
+     -0.0
+    ],
+    [
+     -2.844e-07,
+     -0.2691811921,
+     -0.0
+    ],
+    [
+     -1.13469e-05,
+     2.722347529,
+     0.0
+    ],
+    [
+     1.19726e-05,
+     5.0218107753,
+     -0.0
+    ],
+    [
+     2.229e-07,
+     3.8728541897,
+     0.0
+    ]
+   ]
+  },
+  "command": "nc23_co2_2.optimized.xyz --gxtb --chrg 0 --norestart --grad --acc 0.001",
+  "seconds": 0.02,
+  "core_increment_eh": -347.4445289202,
+  "dispersion_eh": -8.9000858501451e-06,
+  "electronic_eh": -29.826207738179,
+  "total_eh": -377.27074555846,
+  "homo_lumo_gap_eh": 0.5286933,
+  "normal_termination": true,
+  "homo_eh_per_spin": [
+   -0.4779612
+  ],
+  "lumo_eh_per_spin": [
+   0.0507321
+  ],
+  "homo_lumo_gap_per_spin_eh": [
+   0.5286933
+  ],
+  "wavefunction": "restricted",
+  "fragments_detected": 2,
+  "dipole_au": [
+   0.0,
+   0.044109,
+   0.0
+  ],
+  "dipole_norm_au": 0.044109,
+  "dipole_debye": 0.112113,
+  "engrad_total_eh": -377.270745558465,
+  "gradient_eh_per_bohr": [
+   [
+    -1.9216107e-05,
+    2.8158546e-05,
+    -0.0
+   ],
+   [
+    1.9006956e-05,
+    2.8199085e-05,
+    -0.0
+   ],
+   [
+    1.91543e-07,
+    1.2722836e-05,
+    0.0
+   ],
+   [
+    4.0345e-08,
+    6.62609e-06,
+    -0.0
+   ],
+   [
+    1.5295e-08,
+    -7.8200781e-05,
+    -0.0
+   ],
+   [
+    -3.8032e-08,
+    2.494223e-06,
+    0.0
+   ]
+  ],
+  "charges": [
+   -0.33086775,
+   -0.33086778,
+   0.66036974,
+   -0.33238779,
+   -0.32332333,
+   0.6570769
+  ]
+ }
+}

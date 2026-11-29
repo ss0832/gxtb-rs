@@ -1,0 +1,82 @@
+{
+ "id": "A025_MnCl2",
+ "set": "distorted",
+ "tier": "A",
+ "formula": "Cl2Mn",
+ "charge": 0,
+ "uhf": 5,
+ "note": "MnCl2; bonds stretched 18% from a nominal reference; Mn(II) d5 high spin",
+ "source": "validation/oracle/structures/A025_MnCl2.xyz (tools/scripts/make_oracle_structures.py)",
+ "program": {
+  "name": "xtb 6.7.1 (26dd68d) with --gxtb: g-xTB v2.0.1 (preliminary)",
+  "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+  "date": "2026-09-27"
+ },
+ "input": {
+  "geometry": {
+   "symbols": [
+    "Mn",
+    "Cl",
+    "Cl"
+   ],
+   "angstrom": [
+    [
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0,
+     2.59836
+    ],
+    [
+     0.0,
+     0.0,
+     -2.59836
+    ]
+   ]
+  },
+  "command": "A025_MnCl2.xyz --gxtb --chrg 0 --uhf 5 --norestart --grad --acc 0.001",
+  "seconds": 0.04,
+  "core_increment_eh": -2057.9050795071,
+  "dispersion_eh": -6.641480640515e-06,
+  "electronic_eh": -13.48300763316,
+  "total_eh": -2071.3880937817,
+  "homo_lumo_gap_eh": 0.2369356,
+  "normal_termination": true,
+  "wavefunction": "unrestricted",
+  "fragments_detected": 2,
+  "dipole_au": [
+   -0.0,
+   0.0,
+   0.0
+  ],
+  "dipole_norm_au": 0.0,
+  "dipole_debye": 0.0,
+  "engrad_total_eh": -2071.388093781741,
+  "gradient_eh_per_bohr": [
+   [
+    0.0,
+    0.0,
+    -0.0
+   ],
+   [
+    0.0,
+    -0.0,
+    0.052264329586
+   ],
+   [
+    -0.0,
+    -0.0,
+    -0.052264329586
+   ]
+  ],
+  "charges": [
+   1.24160847,
+   -0.62080424,
+   -0.62080424
+  ],
+  "official_accuracy": "0.001"
+ }
+}

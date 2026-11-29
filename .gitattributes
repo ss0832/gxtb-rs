@@ -1,0 +1,6 @@
+# An audit: three .rs files were still CRLF, and one of them
+# (src/formula/fock/ofx_bocorr.rs) silently normalised to LF inside a content
+# commit, turning a 73-line change into a 1149-line whole-file rewrite and
+# defeating line-level review of an operation-sequence-critical file.
+# Normalisation itself belongs in a separate whitespace-only commit.
+* text=auto eol=lf

@@ -1,0 +1,82 @@
+{
+ "id": "A024_CrCl2",
+ "set": "distorted",
+ "tier": "A",
+ "formula": "Cl2Cr",
+ "charge": 0,
+ "uhf": 4,
+ "note": "CrCl2; bonds compressed 20% from a nominal reference; Cr(II) d4 high spin",
+ "source": "validation/oracle/structures/A024_CrCl2.xyz (tools/scripts/make_oracle_structures.py)",
+ "program": {
+  "name": "xtb 6.7.1 (26dd68d) with --gxtb: g-xTB v2.0.1 (preliminary)",
+  "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+  "date": "2026-09-27"
+ },
+ "input": {
+  "geometry": {
+   "symbols": [
+    "Cr",
+    "Cl",
+    "Cl"
+   ],
+   "angstrom": [
+    [
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0,
+     1.76
+    ],
+    [
+     0.0,
+     0.0,
+     -1.76
+    ]
+   ]
+  },
+  "command": "A024_CrCl2.xyz --gxtb --chrg 0 --uhf 4 --norestart --grad --acc 0.001",
+  "seconds": 0.04,
+  "core_increment_eh": -1951.6991126823,
+  "dispersion_eh": -9.8732655318878e-06,
+  "electronic_eh": -12.988960315224,
+  "total_eh": -1964.6880828708,
+  "homo_lumo_gap_eh": 0.3362933,
+  "normal_termination": true,
+  "wavefunction": "unrestricted",
+  "fragments_detected": 1,
+  "dipole_au": [
+   -0.0,
+   -0.0,
+   -0.0
+  ],
+  "dipole_norm_au": 0.0,
+  "dipole_debye": 0.0,
+  "engrad_total_eh": -1964.688082870789,
+  "gradient_eh_per_bohr": [
+   [
+    0.0,
+    -0.0,
+    -0.0
+   ],
+   [
+    0.0,
+    0.0,
+    -0.25146999341
+   ],
+   [
+    -0.0,
+    0.0,
+    0.25146999341
+   ]
+  ],
+  "charges": [
+   0.75736256,
+   -0.37868128,
+   -0.37868128
+  ],
+  "official_accuracy": "0.001"
+ }
+}

@@ -1,0 +1,71 @@
+WARNING [piezo] polarization component y is not determined on the [3, 1, 1] torus (a lattice direction with fewer than three divisions carries no Berry string): row y of every tensor is left at zero
+WARNING [piezo] polarization component z is not determined on the [3, 1, 1] torus (a lattice direction with fewer than three divisions carries no Berry string): row z of every tensor is left at zero
+
+Piezoelectric tensor (the piezoelectric response, theory §19): PROPER response from the reduced Berry phases on a fixed 3x1x1 BvK torus, Voigt strain step 1.000e-3 (Engineering basis)
+  primitive cell volume 2048.000000 bohr^3; strings sampled [true, false, false], components determined [true, false, false]
+  columns: I = xx yy zz yz xz xy; rows: P_x P_y P_z   (e/bohr^2; x 57.2148 = C/m^2)
+  clamped-ion e (proper) = phase leg + AES leg
+    x     0.000449     0.000003     0.000003     0.000000     0.000000     0.000000
+    y     0.000000     0.000000     0.000000     0.000000     0.000000     0.000000
+    z     0.000000     0.000000     0.000000     0.000000     0.000000     0.000000
+    phase leg (19.6)
+    x     0.000178    -0.000002    -0.000002     0.000000     0.000000     0.000000
+    y     0.000000     0.000000     0.000000     0.000000     0.000000     0.000000
+    z     0.000000     0.000000     0.000000     0.000000     0.000000     0.000000
+    AES atomic-dipole leg (proper)
+    x     0.000271     0.000005     0.000005     0.000000     0.000000     0.000000
+    y     0.000000     0.000000     0.000000     0.000000     0.000000     0.000000
+    z     0.000000     0.000000     0.000000     0.000000     0.000000     0.000000
+  improper tensor (Cartesian dP/dv, branch-reduced)
+    x     0.000449     0.001497     0.001497     0.000000     0.000000     0.000000
+    y     0.000000     0.000000     0.000000     0.000000     0.000000     0.000000
+    z     0.000000     0.000000     0.000000     0.000000     0.000000     0.000000
+  convective term (19.5) at the reference P
+    x     0.000000     0.001494     0.001494     0.000000     0.000000     0.000000
+    y     0.000000     0.000000     0.000000     0.000000     0.000000     0.000000
+    z     0.000000     0.000000     0.000000     0.000000     0.000000     0.000000
+  proper-route deviation max|e - (improper - convective)| = 1.184e-9; reduced-ionic-coordinate drift under the probes 5.551e-17 (19.7)
+WARNING [piezo] [berry reference] WARNING [berry] lattice direction 2 carries NO string (1 BvK divisions, three are the minimum): its phase, and its contribution to the electronic term, are zero by omission and not by physics
+WARNING [piezo] [berry reference] WARNING [berry] lattice direction 3 carries NO string (1 BvK divisions, three are the minimum): its phase, and its contribution to the electronic term, are zero by omission and not by physics
+WARNING [piezo] [berry reference] WARNING [berry] the Cartesian component P_y is NOT determined: an unsampled lattice vector has a component along it, so the number reported for it is incomplete rather than one branch of a complete one
+WARNING [piezo] [berry reference] WARNING [berry] the Cartesian component P_z is NOT determined: an unsampled lattice vector has a component along it, so the number reported for it is incomplete rather than one branch of a complete one
+  wrote piezo.txt
+gxtb-rs explicit energy report
+unit.energy = Eh
+unit.gradient = Eh/bohr
+atoms = 2
+charge = 0
+multiplicity = 1
+periodic = true (Γ-point BvK unless --kpoints)
+cell.a1 =     8.0000000000     0.0000000000     0.0000000000 bohr
+cell.a2 =     0.0000000000    16.0000000000     0.0000000000 bohr
+cell.a3 =     0.0000000000     0.0000000000    16.0000000000 bohr
+cell.volume = 2048.0000000000 bohr^3
+periodicity = T T T (bulk: 3 periodic axes)
+increment = -7.185467413200
+repulsion = 0.040772060437
+eht_h0 = -0.533627068328
+acp = -0.216057068172
+first_order_charge = -0.046817056500
+second_order_charge = 0.015164650167
+aes_multipole = 0.007428857261
+spin = 0.000000000000
+third_order_charge = -0.000399091790
+fourth_order_charge = 0.000243416489
+fock_mfx = -0.175120298980
+onsite_ofx = 0.000000000000
+onsite_vsh = 0.000000000000
+d4srev = -0.001648145060
+dispersion = -0.000081291902
+external_field = 0.000000000000
+total = -8.095608449577
+
+dipole_au = (not a property of a cell: Sum q_A r_A is the position operator, which under PBC is i d/dk. The macroscopic polarization is --berry-polarization, modulo its quantum; the per-atom response is --born-charges. A slab's vacuum-axis dipole and the tin-foil term it feeds are in the stack report under --scf-verbose)
+
+gradient
+   1    1.3340955386e-2  -2.2705127705e-20  -1.9081910738e-17
+   2   -1.3340955386e-2   2.3596426713e-20   1.9082250119e-17
+
+homo = -0.25066802 Eh (-6.8210 eV)
+lumo = 0.00686786 Eh (0.1869 eV)
+homo_lumo_gap = 0.25753588 Eh (7.0079 eV)

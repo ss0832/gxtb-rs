@@ -1,0 +1,1602 @@
+[
+ {
+  "id": "dr01_aspirin",
+  "set": "drug",
+  "name": "aspirin",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem CID 2244 3D conformer",
+  "atoms": 21,
+  "min_distance_angstrom": 0.981
+ },
+ {
+  "id": "dr02_acetaminophen",
+  "set": "drug",
+  "name": "acetaminophen",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem CID 1983 3D conformer",
+  "atoms": 20,
+  "min_distance_angstrom": 0.973
+ },
+ {
+  "id": "dr03_ibuprofen",
+  "set": "drug",
+  "name": "ibuprofen",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem CID 3672 3D conformer",
+  "atoms": 33,
+  "min_distance_angstrom": 0.981
+ },
+ {
+  "id": "dr04_naproxen",
+  "set": "drug",
+  "name": "naproxen",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem CID 156391 3D conformer",
+  "atoms": 31,
+  "min_distance_angstrom": 0.981
+ },
+ {
+  "id": "dr05_caffeine",
+  "set": "drug",
+  "name": "caffeine",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem CID 2519 3D conformer",
+  "atoms": 24,
+  "min_distance_angstrom": 1.082
+ },
+ {
+  "id": "dr06_nicotine",
+  "set": "drug",
+  "name": "nicotine",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem CID 89594 3D conformer",
+  "atoms": 26,
+  "min_distance_angstrom": 1.084
+ },
+ {
+  "id": "dr07_diclofenac",
+  "set": "drug",
+  "name": "diclofenac",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem CID 3033 3D conformer",
+  "atoms": 30,
+  "min_distance_angstrom": 0.981
+ },
+ {
+  "id": "dr08_metformin",
+  "set": "drug",
+  "name": "metformin",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem CID 4091 3D conformer",
+  "atoms": 20,
+  "min_distance_angstrom": 1.014
+ },
+ {
+  "id": "dr09_albuterol",
+  "set": "drug",
+  "name": "albuterol",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem CID 2083 3D conformer",
+  "atoms": 38,
+  "min_distance_angstrom": 0.97
+ },
+ {
+  "id": "dr10_lidocaine",
+  "set": "drug",
+  "name": "lidocaine",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem CID 3676 3D conformer",
+  "atoms": 39,
+  "min_distance_angstrom": 1.018
+ },
+ {
+  "id": "dr11_procaine",
+  "set": "drug",
+  "name": "procaine",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem CID 4914 3D conformer",
+  "atoms": 37,
+  "min_distance_angstrom": 1.011
+ },
+ {
+  "id": "dr12_benzocaine",
+  "set": "drug",
+  "name": "benzocaine",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem CID 2337 3D conformer",
+  "atoms": 23,
+  "min_distance_angstrom": 1.011
+ },
+ {
+  "id": "dr13_diazepam",
+  "set": "drug",
+  "name": "diazepam",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem CID 3016 3D conformer",
+  "atoms": 33,
+  "min_distance_angstrom": 1.086
+ },
+ {
+  "id": "dr14_lorazepam",
+  "set": "drug",
+  "name": "lorazepam",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem CID 3958 3D conformer",
+  "atoms": 31,
+  "min_distance_angstrom": 0.973
+ },
+ {
+  "id": "dr15_fluoxetine",
+  "set": "drug",
+  "name": "fluoxetine",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem CID 3386 3D conformer",
+  "atoms": 40,
+  "min_distance_angstrom": 1.02
+ },
+ {
+  "id": "dr16_sertraline",
+  "set": "drug",
+  "name": "sertraline",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem CID 68617 3D conformer",
+  "atoms": 37,
+  "min_distance_angstrom": 1.02
+ },
+ {
+  "id": "dr17_citalopram",
+  "set": "drug",
+  "name": "citalopram",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem CID 2771 3D conformer",
+  "atoms": 45,
+  "min_distance_angstrom": 1.084
+ },
+ {
+  "id": "dr18_venlafaxine",
+  "set": "drug",
+  "name": "venlafaxine",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem CID 5656 3D conformer",
+  "atoms": 47,
+  "min_distance_angstrom": 0.972
+ },
+ {
+  "id": "dr19_carbamazepine",
+  "set": "drug",
+  "name": "carbamazepine",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem CID 2554 3D conformer",
+  "atoms": 30,
+  "min_distance_angstrom": 1.013
+ },
+ {
+  "id": "dr20_phenytoin",
+  "set": "drug",
+  "name": "phenytoin",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem CID 1775 3D conformer",
+  "atoms": 31,
+  "min_distance_angstrom": 1.013
+ },
+ {
+  "id": "dr21_valproic_acid",
+  "set": "drug",
+  "name": "valproic acid",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem CID 3121 3D conformer",
+  "atoms": 26,
+  "min_distance_angstrom": 0.981
+ },
+ {
+  "id": "dr22_levetiracetam",
+  "set": "drug",
+  "name": "levetiracetam",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem CID 5284583 3D conformer",
+  "atoms": 26,
+  "min_distance_angstrom": 1.015
+ },
+ {
+  "id": "dr23_gabapentin",
+  "set": "drug",
+  "name": "gabapentin",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem CID 3446 3D conformer",
+  "atoms": 29,
+  "min_distance_angstrom": 0.981
+ },
+ {
+  "id": "dr24_pregabalin",
+  "set": "drug",
+  "name": "pregabalin",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem CID 5486971 3D conformer",
+  "atoms": 28,
+  "min_distance_angstrom": 0.981
+ },
+ {
+  "id": "dr25_atenolol",
+  "set": "drug",
+  "name": "atenolol",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem CID 2249 3D conformer",
+  "atoms": 41,
+  "min_distance_angstrom": 0.972
+ },
+ {
+  "id": "dr26_propranolol",
+  "set": "drug",
+  "name": "propranolol",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem CID 4946 3D conformer",
+  "atoms": 40,
+  "min_distance_angstrom": 0.972
+ },
+ {
+  "id": "dr27_metoprolol",
+  "set": "drug",
+  "name": "metoprolol",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem CID 4171 3D conformer",
+  "atoms": 44,
+  "min_distance_angstrom": 0.972
+ },
+ {
+  "id": "dr28_amlodipine",
+  "set": "drug",
+  "name": "amlodipine",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem CID 2162 3D conformer",
+  "atoms": 53,
+  "min_distance_angstrom": 1.014
+ },
+ {
+  "id": "dr29_nifedipine",
+  "set": "drug",
+  "name": "nifedipine",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem CID 4485 3D conformer",
+  "atoms": 43,
+  "min_distance_angstrom": 1.014
+ },
+ {
+  "id": "dr30_captopril",
+  "set": "drug",
+  "name": "captopril",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem CID 44093 3D conformer",
+  "atoms": 29,
+  "min_distance_angstrom": 0.981
+ },
+ {
+  "id": "dr31_enalapril",
+  "set": "drug",
+  "name": "enalapril",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem CID 5388962 3D conformer",
+  "atoms": 55,
+  "min_distance_angstrom": 0.981
+ },
+ {
+  "id": "dr32_losartan",
+  "set": "drug",
+  "name": "losartan",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem CID 3961 3D conformer",
+  "atoms": 53,
+  "min_distance_angstrom": 0.973
+ },
+ {
+  "id": "dr33_hydrochlorothiazide",
+  "set": "drug",
+  "name": "hydrochlorothiazide",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem CID 3639 3D conformer",
+  "atoms": 25,
+  "min_distance_angstrom": 1.014
+ },
+ {
+  "id": "dr34_furosemide",
+  "set": "drug",
+  "name": "furosemide",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem CID 3440 3D conformer",
+  "atoms": 32,
+  "min_distance_angstrom": 0.981
+ },
+ {
+  "id": "dr35_warfarin",
+  "set": "drug",
+  "name": "warfarin",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem CID 54678486 3D conformer",
+  "atoms": 39,
+  "min_distance_angstrom": 0.971
+ },
+ {
+  "id": "dr36_clopidogrel",
+  "set": "drug",
+  "name": "clopidogrel",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem CID 60606 3D conformer",
+  "atoms": 37,
+  "min_distance_angstrom": 1.081
+ },
+ {
+  "id": "dr37_omeprazole",
+  "set": "drug",
+  "name": "omeprazole",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem CID 4594 3D conformer",
+  "atoms": 43,
+  "min_distance_angstrom": 1.011
+ },
+ {
+  "id": "dr38_ranitidine",
+  "set": "drug",
+  "name": "ranitidine",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem CID 3001055 3D conformer",
+  "atoms": 43,
+  "min_distance_angstrom": 1.015
+ },
+ {
+  "id": "dr39_cimetidine",
+  "set": "drug",
+  "name": "cimetidine",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem CID 2756 3D conformer",
+  "atoms": 33,
+  "min_distance_angstrom": 1.011
+ },
+ {
+  "id": "dr40_loratadine",
+  "set": "drug",
+  "name": "loratadine",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem CID 3957 3D conformer",
+  "atoms": 50,
+  "min_distance_angstrom": 1.084
+ },
+ {
+  "id": "dr41_cetirizine",
+  "set": "drug",
+  "name": "cetirizine",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem CID 2678 3D conformer",
+  "atoms": 52,
+  "min_distance_angstrom": 0.981
+ },
+ {
+  "id": "dr42_diphenhydramine",
+  "set": "drug",
+  "name": "diphenhydramine",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem CID 3100 3D conformer",
+  "atoms": 40,
+  "min_distance_angstrom": 1.086
+ },
+ {
+  "id": "dr43_ondansetron",
+  "set": "drug",
+  "name": "ondansetron",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem CID 4595 3D conformer",
+  "atoms": 41,
+  "min_distance_angstrom": 1.08
+ },
+ {
+  "id": "dr44_metoclopramide",
+  "set": "drug",
+  "name": "metoclopramide",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem CID 4168 3D conformer",
+  "atoms": 42,
+  "min_distance_angstrom": 1.011
+ },
+ {
+  "id": "dr45_sildenafil",
+  "set": "drug",
+  "name": "sildenafil",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem CID 135398744 3D conformer",
+  "atoms": 63,
+  "min_distance_angstrom": 1.016
+ },
+ {
+  "id": "dr46_tamoxifen",
+  "set": "drug",
+  "name": "tamoxifen",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem CID 2733526 3D conformer",
+  "atoms": 57,
+  "min_distance_angstrom": 1.086
+ },
+ {
+  "id": "dr47_imatinib",
+  "set": "drug",
+  "name": "imatinib",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem CID 5291 3D conformer",
+  "atoms": 68,
+  "min_distance_angstrom": 1.015
+ },
+ {
+  "id": "dr48_ciprofloxacin",
+  "set": "drug",
+  "name": "ciprofloxacin",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem CID 2764 3D conformer",
+  "atoms": 42,
+  "min_distance_angstrom": 0.981
+ },
+ {
+  "id": "dr49_sulfamethoxazole",
+  "set": "drug",
+  "name": "sulfamethoxazole",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem CID 5329 3D conformer",
+  "atoms": 28,
+  "min_distance_angstrom": 1.011
+ },
+ {
+  "id": "dr50_trimethoprim",
+  "set": "drug",
+  "name": "trimethoprim",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem CID 5578 3D conformer",
+  "atoms": 39,
+  "min_distance_angstrom": 1.011
+ },
+ {
+  "id": "dr51_isoniazid",
+  "set": "drug",
+  "name": "isoniazid",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem CID 3767 3D conformer",
+  "atoms": 17,
+  "min_distance_angstrom": 1.015
+ },
+ {
+  "id": "dr52_fluconazole",
+  "set": "drug",
+  "name": "fluconazole",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem CID 3365 3D conformer",
+  "atoms": 34,
+  "min_distance_angstrom": 0.973
+ },
+ {
+  "id": "dr53_acyclovir",
+  "set": "drug",
+  "name": "acyclovir",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem CID 135398513 3D conformer",
+  "atoms": 27,
+  "min_distance_angstrom": 0.972
+ },
+ {
+  "id": "dr54_zidovudine",
+  "set": "drug",
+  "name": "zidovudine",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem CID 35370 3D conformer",
+  "atoms": 32,
+  "min_distance_angstrom": 0.972
+ },
+ {
+  "id": "dr55_oseltamivir",
+  "set": "drug",
+  "name": "oseltamivir",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem CID 65028 3D conformer",
+  "atoms": 50,
+  "min_distance_angstrom": 1.016
+ },
+ {
+  "id": "dr56_prednisolone",
+  "set": "drug",
+  "name": "prednisolone",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem CID 5755 3D conformer",
+  "atoms": 54,
+  "min_distance_angstrom": 0.972
+ },
+ {
+  "id": "dr57_testosterone",
+  "set": "drug",
+  "name": "testosterone",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem CID 6013 3D conformer",
+  "atoms": 49,
+  "min_distance_angstrom": 0.972
+ },
+ {
+  "id": "dr58_estradiol",
+  "set": "drug",
+  "name": "estradiol",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem CID 5757 3D conformer",
+  "atoms": 44,
+  "min_distance_angstrom": 0.972
+ },
+ {
+  "id": "dr59_morphine",
+  "set": "drug",
+  "name": "morphine",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem CID 5288826 3D conformer",
+  "atoms": 40,
+  "min_distance_angstrom": 0.973
+ },
+ {
+  "id": "dr60_haloperidol",
+  "set": "drug",
+  "name": "haloperidol",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem CID 3559 3D conformer",
+  "atoms": 49,
+  "min_distance_angstrom": 0.97
+ },
+ {
+  "id": "om01_LiMe",
+  "set": "organometallic",
+  "name": "methyllithium (monomer)",
+  "charge": 0,
+  "uhf": 0,
+  "source": "idealized coordination template (oracle160.py)",
+  "atoms": 5,
+  "min_distance_angstrom": 1.09
+ },
+ {
+  "id": "om02_MeMgCl",
+  "set": "organometallic",
+  "name": "methylmagnesium chloride",
+  "charge": 0,
+  "uhf": 0,
+  "source": "idealized coordination template (oracle160.py)",
+  "atoms": 6,
+  "min_distance_angstrom": 1.09
+ },
+ {
+  "id": "om03_ZnMe2",
+  "set": "organometallic",
+  "name": "dimethylzinc",
+  "charge": 0,
+  "uhf": 0,
+  "source": "idealized coordination template (oracle160.py)",
+  "atoms": 9,
+  "min_distance_angstrom": 1.09
+ },
+ {
+  "id": "om04_CdMe2",
+  "set": "organometallic",
+  "name": "dimethylcadmium",
+  "charge": 0,
+  "uhf": 0,
+  "source": "idealized coordination template (oracle160.py)",
+  "atoms": 9,
+  "min_distance_angstrom": 1.09
+ },
+ {
+  "id": "om05_HgMe2",
+  "set": "organometallic",
+  "name": "dimethylmercury",
+  "charge": 0,
+  "uhf": 0,
+  "source": "idealized coordination template (oracle160.py)",
+  "atoms": 9,
+  "min_distance_angstrom": 1.09
+ },
+ {
+  "id": "om06_AlMe3",
+  "set": "organometallic",
+  "name": "trimethylaluminium (monomer)",
+  "charge": 0,
+  "uhf": 0,
+  "source": "idealized coordination template (oracle160.py)",
+  "atoms": 13,
+  "min_distance_angstrom": 1.09
+ },
+ {
+  "id": "om07_GaMe3",
+  "set": "organometallic",
+  "name": "trimethylgallium",
+  "charge": 0,
+  "uhf": 0,
+  "source": "idealized coordination template (oracle160.py)",
+  "atoms": 13,
+  "min_distance_angstrom": 1.09
+ },
+ {
+  "id": "om08_InMe3",
+  "set": "organometallic",
+  "name": "trimethylindium",
+  "charge": 0,
+  "uhf": 0,
+  "source": "idealized coordination template (oracle160.py)",
+  "atoms": 13,
+  "min_distance_angstrom": 1.09
+ },
+ {
+  "id": "om09_TlMe3",
+  "set": "organometallic",
+  "name": "trimethylthallium",
+  "charge": 0,
+  "uhf": 0,
+  "source": "idealized coordination template (oracle160.py)",
+  "atoms": 13,
+  "min_distance_angstrom": 1.09
+ },
+ {
+  "id": "om10_SnMe4",
+  "set": "organometallic",
+  "name": "tetramethyltin",
+  "charge": 0,
+  "uhf": 0,
+  "source": "idealized coordination template (oracle160.py)",
+  "atoms": 17,
+  "min_distance_angstrom": 1.09
+ },
+ {
+  "id": "om11_PbMe4",
+  "set": "organometallic",
+  "name": "tetramethyllead",
+  "charge": 0,
+  "uhf": 0,
+  "source": "idealized coordination template (oracle160.py)",
+  "atoms": 17,
+  "min_distance_angstrom": 1.09
+ },
+ {
+  "id": "om12_BiMe3",
+  "set": "organometallic",
+  "name": "trimethylbismuth",
+  "charge": 0,
+  "uhf": 0,
+  "source": "idealized coordination template (oracle160.py)",
+  "atoms": 13,
+  "min_distance_angstrom": 1.09
+ },
+ {
+  "id": "om13_CrCO6",
+  "set": "organometallic",
+  "name": "chromium hexacarbonyl",
+  "charge": 0,
+  "uhf": 0,
+  "source": "idealized coordination template (oracle160.py)",
+  "atoms": 13,
+  "min_distance_angstrom": 1.14
+ },
+ {
+  "id": "om14_MoCO6",
+  "set": "organometallic",
+  "name": "molybdenum hexacarbonyl",
+  "charge": 0,
+  "uhf": 0,
+  "source": "idealized coordination template (oracle160.py)",
+  "atoms": 13,
+  "min_distance_angstrom": 1.14
+ },
+ {
+  "id": "om15_WCO6",
+  "set": "organometallic",
+  "name": "tungsten hexacarbonyl",
+  "charge": 0,
+  "uhf": 0,
+  "source": "idealized coordination template (oracle160.py)",
+  "atoms": 13,
+  "min_distance_angstrom": 1.14
+ },
+ {
+  "id": "om16_FeCO5",
+  "set": "organometallic",
+  "name": "iron pentacarbonyl",
+  "charge": 0,
+  "uhf": 0,
+  "source": "idealized coordination template (oracle160.py)",
+  "atoms": 11,
+  "min_distance_angstrom": 1.14
+ },
+ {
+  "id": "om17_RuCO5",
+  "set": "organometallic",
+  "name": "ruthenium pentacarbonyl",
+  "charge": 0,
+  "uhf": 0,
+  "source": "idealized coordination template (oracle160.py)",
+  "atoms": 11,
+  "min_distance_angstrom": 1.14
+ },
+ {
+  "id": "om18_OsCO5",
+  "set": "organometallic",
+  "name": "osmium pentacarbonyl",
+  "charge": 0,
+  "uhf": 0,
+  "source": "idealized coordination template (oracle160.py)",
+  "atoms": 11,
+  "min_distance_angstrom": 1.14
+ },
+ {
+  "id": "om19_NiCO4",
+  "set": "organometallic",
+  "name": "nickel tetracarbonyl",
+  "charge": 0,
+  "uhf": 0,
+  "source": "idealized coordination template (oracle160.py)",
+  "atoms": 9,
+  "min_distance_angstrom": 1.14
+ },
+ {
+  "id": "om20_VCO6",
+  "set": "organometallic",
+  "name": "vanadium hexacarbonyl (doublet)",
+  "charge": 0,
+  "uhf": 1,
+  "source": "idealized coordination template (oracle160.py)",
+  "atoms": 13,
+  "min_distance_angstrom": 1.14
+ },
+ {
+  "id": "om21_HMnCO5",
+  "set": "organometallic",
+  "name": "pentacarbonylhydridomanganese",
+  "charge": 0,
+  "uhf": 0,
+  "source": "idealized coordination template (oracle160.py)",
+  "atoms": 12,
+  "min_distance_angstrom": 1.14
+ },
+ {
+  "id": "om22_MeMnCO5",
+  "set": "organometallic",
+  "name": "methylpentacarbonylmanganese",
+  "charge": 0,
+  "uhf": 0,
+  "source": "idealized coordination template (oracle160.py)",
+  "atoms": 15,
+  "min_distance_angstrom": 1.09
+ },
+ {
+  "id": "om23_HCoCO4",
+  "set": "organometallic",
+  "name": "tetracarbonylhydridocobalt",
+  "charge": 0,
+  "uhf": 0,
+  "source": "idealized coordination template (oracle160.py)",
+  "atoms": 10,
+  "min_distance_angstrom": 1.14
+ },
+ {
+  "id": "om24_MeReCO5",
+  "set": "organometallic",
+  "name": "methylpentacarbonylrhenium",
+  "charge": 0,
+  "uhf": 0,
+  "source": "idealized coordination template (oracle160.py)",
+  "atoms": 15,
+  "min_distance_angstrom": 1.09
+ },
+ {
+  "id": "om25_TiMe4",
+  "set": "organometallic",
+  "name": "tetramethyltitanium",
+  "charge": 0,
+  "uhf": 0,
+  "source": "idealized coordination template (oracle160.py)",
+  "atoms": 17,
+  "min_distance_angstrom": 1.09
+ },
+ {
+  "id": "om26_WMe6",
+  "set": "organometallic",
+  "name": "hexamethyltungsten",
+  "charge": 0,
+  "uhf": 0,
+  "source": "idealized coordination template (oracle160.py)",
+  "atoms": 25,
+  "min_distance_angstrom": 1.09
+ },
+ {
+  "id": "om27_MeReO3",
+  "set": "organometallic",
+  "name": "methyltrioxorhenium",
+  "charge": 0,
+  "uhf": 0,
+  "source": "idealized coordination template (oracle160.py)",
+  "atoms": 8,
+  "min_distance_angstrom": 1.09
+ },
+ {
+  "id": "om28_NiCN4",
+  "set": "organometallic",
+  "name": "tetracyanonickelate(2-)",
+  "charge": -2,
+  "uhf": 0,
+  "source": "idealized coordination template (oracle160.py)",
+  "atoms": 9,
+  "min_distance_angstrom": 1.16
+ },
+ {
+  "id": "om29_ferrocene",
+  "set": "organometallic",
+  "name": "ferrocene",
+  "charge": 0,
+  "uhf": 0,
+  "source": "idealized coordination template (oracle160.py)",
+  "atoms": 21,
+  "min_distance_angstrom": 1.08
+ },
+ {
+  "id": "om30_ruthenocene",
+  "set": "organometallic",
+  "name": "ruthenocene",
+  "charge": 0,
+  "uhf": 0,
+  "source": "idealized coordination template (oracle160.py)",
+  "atoms": 21,
+  "min_distance_angstrom": 1.08
+ },
+ {
+  "id": "om31_osmocene",
+  "set": "organometallic",
+  "name": "osmocene",
+  "charge": 0,
+  "uhf": 0,
+  "source": "idealized coordination template (oracle160.py)",
+  "atoms": 21,
+  "min_distance_angstrom": 1.08
+ },
+ {
+  "id": "om32_cobaltocenium",
+  "set": "organometallic",
+  "name": "cobaltocenium",
+  "charge": 1,
+  "uhf": 0,
+  "source": "idealized coordination template (oracle160.py)",
+  "atoms": 21,
+  "min_distance_angstrom": 1.08
+ },
+ {
+  "id": "om33_nickelocene",
+  "set": "organometallic",
+  "name": "nickelocene (triplet)",
+  "charge": 0,
+  "uhf": 2,
+  "source": "idealized coordination template (oracle160.py)",
+  "atoms": 21,
+  "min_distance_angstrom": 1.08
+ },
+ {
+  "id": "om34_Cr_C6H6_2",
+  "set": "organometallic",
+  "name": "bis(benzene)chromium",
+  "charge": 0,
+  "uhf": 0,
+  "source": "idealized coordination template (oracle160.py)",
+  "atoms": 25,
+  "min_distance_angstrom": 1.08
+ },
+ {
+  "id": "om35_CpMnCO3",
+  "set": "organometallic",
+  "name": "cyclopentadienylmanganese tricarbonyl",
+  "charge": 0,
+  "uhf": 0,
+  "source": "idealized coordination template (oracle160.py)",
+  "atoms": 17,
+  "min_distance_angstrom": 1.08
+ },
+ {
+  "id": "om36_C6H6CrCO3",
+  "set": "organometallic",
+  "name": "(benzene)chromium tricarbonyl",
+  "charge": 0,
+  "uhf": 0,
+  "source": "idealized coordination template (oracle160.py)",
+  "atoms": 19,
+  "min_distance_angstrom": 1.08
+ },
+ {
+  "id": "om37_CpCoCO2",
+  "set": "organometallic",
+  "name": "cyclopentadienylcobalt dicarbonyl",
+  "charge": 0,
+  "uhf": 0,
+  "source": "idealized coordination template (oracle160.py)",
+  "atoms": 15,
+  "min_distance_angstrom": 1.08
+ },
+ {
+  "id": "om38_CpRhCO2",
+  "set": "organometallic",
+  "name": "cyclopentadienylrhodium dicarbonyl",
+  "charge": 0,
+  "uhf": 0,
+  "source": "idealized coordination template (oracle160.py)",
+  "atoms": 15,
+  "min_distance_angstrom": 1.08
+ },
+ {
+  "id": "om39_CpVCO4",
+  "set": "organometallic",
+  "name": "cyclopentadienylvanadium tetracarbonyl",
+  "charge": 0,
+  "uhf": 0,
+  "source": "idealized coordination template (oracle160.py)",
+  "atoms": 19,
+  "min_distance_angstrom": 1.08
+ },
+ {
+  "id": "om40_Cp2TiCl2",
+  "set": "organometallic",
+  "name": "titanocene dichloride",
+  "charge": 0,
+  "uhf": 0,
+  "source": "idealized coordination template (oracle160.py)",
+  "atoms": 23,
+  "min_distance_angstrom": 1.08
+ },
+ {
+  "id": "om41_Cp2ZrCl2",
+  "set": "organometallic",
+  "name": "zirconocene dichloride",
+  "charge": 0,
+  "uhf": 0,
+  "source": "idealized coordination template (oracle160.py)",
+  "atoms": 23,
+  "min_distance_angstrom": 1.08
+ },
+ {
+  "id": "om42_Cp2HfCl2",
+  "set": "organometallic",
+  "name": "hafnocene dichloride",
+  "charge": 0,
+  "uhf": 0,
+  "source": "idealized coordination template (oracle160.py)",
+  "atoms": 23,
+  "min_distance_angstrom": 1.08
+ },
+ {
+  "id": "om43_CpTiCl3",
+  "set": "organometallic",
+  "name": "cyclopentadienyltitanium trichloride",
+  "charge": 0,
+  "uhf": 0,
+  "source": "idealized coordination template (oracle160.py)",
+  "atoms": 14,
+  "min_distance_angstrom": 1.08
+ },
+ {
+  "id": "om44_CpFeCO2Me",
+  "set": "organometallic",
+  "name": "cyclopentadienyliron dicarbonyl methyl",
+  "charge": 0,
+  "uhf": 0,
+  "source": "idealized coordination template (oracle160.py)",
+  "atoms": 19,
+  "min_distance_angstrom": 1.08
+ },
+ {
+  "id": "om45_zeise",
+  "set": "organometallic",
+  "name": "Zeise's anion [PtCl3(C2H4)]-",
+  "charge": -1,
+  "uhf": 0,
+  "source": "idealized coordination template (oracle160.py)",
+  "atoms": 10,
+  "min_distance_angstrom": 1.108
+ },
+ {
+  "id": "om46_PtMe2NH3_2",
+  "set": "organometallic",
+  "name": "cis-dimethyldiammineplatinum(II)",
+  "charge": 0,
+  "uhf": 0,
+  "source": "idealized coordination template (oracle160.py)",
+  "atoms": 17,
+  "min_distance_angstrom": 1.014
+ },
+ {
+  "id": "om47_PtClMePMe3_2",
+  "set": "organometallic",
+  "name": "trans-chloro(methyl)bis(trimethylphosphine)platinum(II)",
+  "charge": 0,
+  "uhf": 0,
+  "source": "idealized coordination template (oracle160.py)",
+  "atoms": 32,
+  "min_distance_angstrom": 1.09
+ },
+ {
+  "id": "om48_vaska_PMe3",
+  "set": "organometallic",
+  "name": "IrCl(CO)(PMe3)2 (Vaska-type)",
+  "charge": 0,
+  "uhf": 0,
+  "source": "idealized coordination template (oracle160.py)",
+  "atoms": 30,
+  "min_distance_angstrom": 1.09
+ },
+ {
+  "id": "om49_RhClPMe3_3",
+  "set": "organometallic",
+  "name": "RhCl(PMe3)3 (Wilkinson-type)",
+  "charge": 0,
+  "uhf": 0,
+  "source": "idealized coordination template (oracle160.py)",
+  "atoms": 41,
+  "min_distance_angstrom": 1.09
+ },
+ {
+  "id": "om50_RhClCOPMe3_2",
+  "set": "organometallic",
+  "name": "RhCl(CO)(PMe3)2",
+  "charge": 0,
+  "uhf": 0,
+  "source": "idealized coordination template (oracle160.py)",
+  "atoms": 30,
+  "min_distance_angstrom": 1.09
+ },
+ {
+  "id": "om51_PdMe2PMe3_2",
+  "set": "organometallic",
+  "name": "cis-dimethylbis(trimethylphosphine)palladium(II)",
+  "charge": 0,
+  "uhf": 0,
+  "source": "idealized coordination template (oracle160.py)",
+  "atoms": 35,
+  "min_distance_angstrom": 1.09
+ },
+ {
+  "id": "om52_NiC2H4PMe3_2",
+  "set": "organometallic",
+  "name": "(ethylene)bis(trimethylphosphine)nickel(0)",
+  "charge": 0,
+  "uhf": 0,
+  "source": "idealized coordination template (oracle160.py)",
+  "atoms": 33,
+  "min_distance_angstrom": 1.09
+ },
+ {
+  "id": "om53_AuMePMe3",
+  "set": "organometallic",
+  "name": "methyl(trimethylphosphine)gold(I)",
+  "charge": 0,
+  "uhf": 0,
+  "source": "idealized coordination template (oracle160.py)",
+  "atoms": 18,
+  "min_distance_angstrom": 1.09
+ },
+ {
+  "id": "om54_AuMe3PMe3",
+  "set": "organometallic",
+  "name": "trimethyl(trimethylphosphine)gold(III)",
+  "charge": 0,
+  "uhf": 0,
+  "source": "idealized coordination template (oracle160.py)",
+  "atoms": 26,
+  "min_distance_angstrom": 1.09
+ },
+ {
+  "id": "om55_AgMePMe3",
+  "set": "organometallic",
+  "name": "methyl(trimethylphosphine)silver(I)",
+  "charge": 0,
+  "uhf": 0,
+  "source": "idealized coordination template (oracle160.py)",
+  "atoms": 18,
+  "min_distance_angstrom": 1.09
+ },
+ {
+  "id": "om56_CuMePMe3",
+  "set": "organometallic",
+  "name": "methyl(trimethylphosphine)copper(I)",
+  "charge": 0,
+  "uhf": 0,
+  "source": "idealized coordination template (oracle160.py)",
+  "atoms": 18,
+  "min_distance_angstrom": 1.09
+ },
+ {
+  "id": "om57_FeCO4C2H4",
+  "set": "organometallic",
+  "name": "(ethylene)tetracarbonyliron",
+  "charge": 0,
+  "uhf": 0,
+  "source": "idealized coordination template (oracle160.py)",
+  "atoms": 15,
+  "min_distance_angstrom": 1.108
+ },
+ {
+  "id": "om58_RuCH2Cl2PMe3_2",
+  "set": "organometallic",
+  "name": "RuCl2(=CH2)(PMe3)2 (Grubbs-type carbene)",
+  "charge": 0,
+  "uhf": 0,
+  "source": "idealized coordination template (oracle160.py)",
+  "atoms": 32,
+  "min_distance_angstrom": 1.08
+ },
+ {
+  "id": "om59_WCO5PMe3",
+  "set": "organometallic",
+  "name": "pentacarbonyl(trimethylphosphine)tungsten",
+  "charge": 0,
+  "uhf": 0,
+  "source": "idealized coordination template (oracle160.py)",
+  "atoms": 24,
+  "min_distance_angstrom": 1.09
+ },
+ {
+  "id": "om60_PtC2H4PMe3_2",
+  "set": "organometallic",
+  "name": "(ethylene)bis(trimethylphosphine)platinum(0)",
+  "charge": 0,
+  "uhf": 0,
+  "source": "idealized coordination template (oracle160.py)",
+  "atoms": 33,
+  "min_distance_angstrom": 1.09
+ },
+ {
+  "id": "nc01_water2",
+  "set": "noncovalent",
+  "name": "water dimer",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem 3D monomers placed by oracle160.py",
+  "atoms": 6,
+  "min_distance_angstrom": 0.969
+ },
+ {
+  "id": "nc02_water3",
+  "set": "noncovalent",
+  "name": "water trimer",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem 3D monomers placed by oracle160.py",
+  "atoms": 9,
+  "min_distance_angstrom": 0.969
+ },
+ {
+  "id": "nc03_nh3_2",
+  "set": "noncovalent",
+  "name": "ammonia dimer",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem 3D monomers placed by oracle160.py",
+  "atoms": 8,
+  "min_distance_angstrom": 1.019
+ },
+ {
+  "id": "nc04_hf2",
+  "set": "noncovalent",
+  "name": "hydrogen fluoride dimer",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem 3D monomers placed by oracle160.py",
+  "atoms": 4,
+  "min_distance_angstrom": 0.939
+ },
+ {
+  "id": "nc05_hcl2",
+  "set": "noncovalent",
+  "name": "hydrogen chloride dimer",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem 3D monomers placed by oracle160.py",
+  "atoms": 4,
+  "min_distance_angstrom": 1.306
+ },
+ {
+  "id": "nc06_formic2",
+  "set": "noncovalent",
+  "name": "formic acid dimer",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem 3D monomers placed by oracle160.py",
+  "atoms": 10,
+  "min_distance_angstrom": 0.981
+ },
+ {
+  "id": "nc07_acetic2",
+  "set": "noncovalent",
+  "name": "acetic acid dimer",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem 3D monomers placed by oracle160.py",
+  "atoms": 16,
+  "min_distance_angstrom": 0.981
+ },
+ {
+  "id": "nc08_formamide2",
+  "set": "noncovalent",
+  "name": "formamide dimer",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem 3D monomers placed by oracle160.py",
+  "atoms": 12,
+  "min_distance_angstrom": 1.015
+ },
+ {
+  "id": "nc09_methanol2",
+  "set": "noncovalent",
+  "name": "methanol dimer",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem 3D monomers placed by oracle160.py",
+  "atoms": 12,
+  "min_distance_angstrom": 0.972
+ },
+ {
+  "id": "nc10_water_methanol",
+  "set": "noncovalent",
+  "name": "water-methanol",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem 3D monomers placed by oracle160.py",
+  "atoms": 9,
+  "min_distance_angstrom": 0.969
+ },
+ {
+  "id": "nc11_water_nh3",
+  "set": "noncovalent",
+  "name": "water-ammonia",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem 3D monomers placed by oracle160.py",
+  "atoms": 7,
+  "min_distance_angstrom": 0.969
+ },
+ {
+  "id": "nc12_water_benzene",
+  "set": "noncovalent",
+  "name": "water-benzene (OH-pi)",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem 3D monomers placed by oracle160.py",
+  "atoms": 15,
+  "min_distance_angstrom": 0.969
+ },
+ {
+  "id": "nc13_nh3_benzene",
+  "set": "noncovalent",
+  "name": "ammonia-benzene (NH-pi)",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem 3D monomers placed by oracle160.py",
+  "atoms": 16,
+  "min_distance_angstrom": 1.019
+ },
+ {
+  "id": "nc14_ch4_2",
+  "set": "noncovalent",
+  "name": "methane dimer",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem 3D monomers placed by oracle160.py",
+  "atoms": 10,
+  "min_distance_angstrom": 1.092
+ },
+ {
+  "id": "nc15_ch4_benzene",
+  "set": "noncovalent",
+  "name": "methane-benzene (CH-pi)",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem 3D monomers placed by oracle160.py",
+  "atoms": 17,
+  "min_distance_angstrom": 1.086
+ },
+ {
+  "id": "nc16_benzene2_sandwich",
+  "set": "noncovalent",
+  "name": "benzene dimer, sandwich",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem 3D monomers placed by oracle160.py",
+  "atoms": 24,
+  "min_distance_angstrom": 1.086
+ },
+ {
+  "id": "nc17_benzene2_T",
+  "set": "noncovalent",
+  "name": "benzene dimer, T-shaped",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem 3D monomers placed by oracle160.py",
+  "atoms": 24,
+  "min_distance_angstrom": 1.086
+ },
+ {
+  "id": "nc18_benzene2_PD",
+  "set": "noncovalent",
+  "name": "benzene dimer, parallel displaced",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem 3D monomers placed by oracle160.py",
+  "atoms": 24,
+  "min_distance_angstrom": 1.086
+ },
+ {
+  "id": "nc19_ethene2",
+  "set": "noncovalent",
+  "name": "ethylene dimer",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem 3D monomers placed by oracle160.py",
+  "atoms": 12,
+  "min_distance_angstrom": 1.084
+ },
+ {
+  "id": "nc20_ethyne2_T",
+  "set": "noncovalent",
+  "name": "acetylene dimer, T-shaped",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem 3D monomers placed by oracle160.py",
+  "atoms": 8,
+  "min_distance_angstrom": 1.065
+ },
+ {
+  "id": "nc21_ethyne_water",
+  "set": "noncovalent",
+  "name": "acetylene-water",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem 3D monomers placed by oracle160.py",
+  "atoms": 7,
+  "min_distance_angstrom": 0.969
+ },
+ {
+  "id": "nc22_hcn2",
+  "set": "noncovalent",
+  "name": "hydrogen cyanide dimer",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem 3D monomers placed by oracle160.py",
+  "atoms": 6,
+  "min_distance_angstrom": 1.065
+ },
+ {
+  "id": "nc23_co2_2",
+  "set": "noncovalent",
+  "name": "carbon dioxide dimer",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem 3D monomers placed by oracle160.py",
+  "atoms": 6,
+  "min_distance_angstrom": 1.197
+ },
+ {
+  "id": "nc24_n2_2",
+  "set": "noncovalent",
+  "name": "dinitrogen dimer",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem 3D monomers placed by oracle160.py",
+  "atoms": 4,
+  "min_distance_angstrom": 1.112
+ },
+ {
+  "id": "nc25_pyridine_water",
+  "set": "noncovalent",
+  "name": "pyridine-water",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem 3D monomers placed by oracle160.py",
+  "atoms": 14,
+  "min_distance_angstrom": 0.969
+ },
+ {
+  "id": "nc26_pyridine2",
+  "set": "noncovalent",
+  "name": "pyridine dimer, stacked",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem 3D monomers placed by oracle160.py",
+  "atoms": 22,
+  "min_distance_angstrom": 1.084
+ },
+ {
+  "id": "nc27_uracil_water",
+  "set": "noncovalent",
+  "name": "uracil-water",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem 3D monomers placed by oracle160.py",
+  "atoms": 15,
+  "min_distance_angstrom": 0.969
+ },
+ {
+  "id": "nc28_formamide_water",
+  "set": "noncovalent",
+  "name": "formamide-water",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem 3D monomers placed by oracle160.py",
+  "atoms": 9,
+  "min_distance_angstrom": 0.969
+ },
+ {
+  "id": "nc29_ar_benzene",
+  "set": "noncovalent",
+  "name": "argon-benzene",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem 3D monomers placed by oracle160.py",
+  "atoms": 13,
+  "min_distance_angstrom": 1.086
+ },
+ {
+  "id": "nc30_ar2",
+  "set": "noncovalent",
+  "name": "argon dimer",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem 3D monomers placed by oracle160.py",
+  "atoms": 2,
+  "min_distance_angstrom": 3.8
+ },
+ {
+  "id": "nc31_h2_benzene",
+  "set": "noncovalent",
+  "name": "dihydrogen-benzene",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem 3D monomers placed by oracle160.py",
+  "atoms": 14,
+  "min_distance_angstrom": 0.74
+ },
+ {
+  "id": "nc32_na_water",
+  "set": "noncovalent",
+  "name": "Na+ - water",
+  "charge": 1,
+  "uhf": 0,
+  "source": "PubChem 3D monomers placed by oracle160.py",
+  "atoms": 4,
+  "min_distance_angstrom": 0.969
+ },
+ {
+  "id": "nc33_k_benzene",
+  "set": "noncovalent",
+  "name": "K+ - benzene (cation-pi)",
+  "charge": 1,
+  "uhf": 0,
+  "source": "PubChem 3D monomers placed by oracle160.py",
+  "atoms": 13,
+  "min_distance_angstrom": 1.086
+ },
+ {
+  "id": "nc34_li_benzene",
+  "set": "noncovalent",
+  "name": "Li+ - benzene (cation-pi)",
+  "charge": 1,
+  "uhf": 0,
+  "source": "PubChem 3D monomers placed by oracle160.py",
+  "atoms": 13,
+  "min_distance_angstrom": 1.086
+ },
+ {
+  "id": "nc35_nh4_benzene",
+  "set": "noncovalent",
+  "name": "ammonium-benzene (cation-pi)",
+  "charge": 1,
+  "uhf": 0,
+  "source": "PubChem 3D monomers placed by oracle160.py",
+  "atoms": 17,
+  "min_distance_angstrom": 1.027
+ },
+ {
+  "id": "nc36_cl_water",
+  "set": "noncovalent",
+  "name": "Cl- - water",
+  "charge": -1,
+  "uhf": 0,
+  "source": "PubChem 3D monomers placed by oracle160.py",
+  "atoms": 4,
+  "min_distance_angstrom": 0.969
+ },
+ {
+  "id": "nc37_br_water",
+  "set": "noncovalent",
+  "name": "Br- - water",
+  "charge": -1,
+  "uhf": 0,
+  "source": "PubChem 3D monomers placed by oracle160.py",
+  "atoms": 4,
+  "min_distance_angstrom": 0.969
+ },
+ {
+  "id": "nc38_nh3_clf",
+  "set": "noncovalent",
+  "name": "ammonia-ClF (halogen bond)",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem 3D monomers placed by oracle160.py",
+  "atoms": 6,
+  "min_distance_angstrom": 1.019
+ },
+ {
+  "id": "nc39_nh3_br2",
+  "set": "noncovalent",
+  "name": "ammonia-Br2 (halogen bond)",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem 3D monomers placed by oracle160.py",
+  "atoms": 6,
+  "min_distance_angstrom": 1.019
+ },
+ {
+  "id": "nc40_cf3i_nh3",
+  "set": "noncovalent",
+  "name": "CF3I-ammonia (halogen bond)",
+  "charge": 0,
+  "uhf": 0,
+  "source": "PubChem 3D monomers placed by oracle160.py",
+  "atoms": 9,
+  "min_distance_angstrom": 1.019
+ }
+]

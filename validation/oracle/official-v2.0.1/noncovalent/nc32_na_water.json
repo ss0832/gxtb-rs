@@ -1,0 +1,193 @@
+{
+ "id": "nc32_na_water",
+ "set": "noncovalent",
+ "name": "Na+ - water",
+ "charge": 1,
+ "uhf": 0,
+ "source": "PubChem 3D monomers placed by oracle160.py",
+ "program": {
+  "name": "xtb 6.7.1 (26dd68d) with --gxtb: g-xTB v2.0.1 (preliminary), grimme-lab/g-xtb release",
+  "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+  "date": "2026-09-27T02:35:35+00:00"
+ },
+ "input": {
+  "geometry": {
+   "symbols": [
+    "O",
+    "H",
+    "H",
+    "Na"
+   ],
+   "angstrom": [
+    [
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     0.2774,
+     0.8929,
+     0.2544
+    ],
+    [
+     0.6068,
+     -0.2383,
+     -0.7169
+    ],
+    [
+     -1.7040813891,
+     -1.2615817242,
+     0.8913574886
+    ]
+   ]
+  },
+  "command": "nc32_na_water.input.xyz --gxtb --chrg 1 --norestart --grad --acc 0.001",
+  "seconds": 0.02,
+  "core_increment_eh": -231.4167100764,
+  "dispersion_eh": 1.0328442402759e-05,
+  "electronic_eh": -7.1280983274906,
+  "total_eh": -238.54479807545,
+  "homo_lumo_gap_eh": 0.4407445,
+  "normal_termination": true,
+  "homo_eh_per_spin": [
+   -0.6204911
+  ],
+  "lumo_eh_per_spin": [
+   -0.1797466
+  ],
+  "homo_lumo_gap_per_spin_eh": [
+   0.4407446
+  ],
+  "wavefunction": "restricted",
+  "fragments_detected": 1,
+  "dipole_au": [
+   -2.367037,
+   -1.752387,
+   1.238131
+  ],
+  "dipole_norm_au": 3.194792,
+  "dipole_debye": 8.120351,
+  "engrad_total_eh": -238.544798075448,
+  "gradient_eh_per_bohr": [
+   [
+    0.001650056175,
+    0.001221010493,
+    -0.000863432384
+   ],
+   [
+    0.002796893972,
+    0.00027277812,
+    -0.002507639701
+   ],
+   [
+    0.001935032907,
+    0.003230981686,
+    3.2834572e-05
+   ],
+   [
+    -0.006381983054,
+    -0.004724770298,
+    0.003338237512
+   ]
+  ],
+  "charges": [
+   -0.58779946,
+   0.34857079,
+   0.34857077,
+   0.89065789
+  ]
+ },
+ "optimization": {
+  "command": "nc32_na_water.input.xyz --gxtb --chrg 1 --norestart --opt tight",
+  "converged": true,
+  "seconds": 0.04,
+  "cycles": 6
+ },
+ "optimized": {
+  "geometry": {
+   "symbols": [
+    "O",
+    "H",
+    "H",
+    "Na"
+   ],
+   "angstrom": [
+    [
+     -0.0153203152,
+     -0.0113419195,
+     0.008013724
+    ],
+    [
+     0.2436072703,
+     0.8795758727,
+     0.2788707772
+    ],
+    [
+     0.5786102863,
+     -0.2708635938,
+     -0.7089496567
+    ],
+    [
+     -1.6267786305,
+     -1.2043520836,
+     0.850922644
+    ]
+   ]
+  },
+  "command": "nc32_na_water.optimized.xyz --gxtb --chrg 1 --norestart --grad --acc 0.001",
+  "seconds": 0.02,
+  "core_increment_eh": -231.4167100764,
+  "dispersion_eh": 1.00667840502e-05,
+  "electronic_eh": -7.1294117264593,
+  "total_eh": -238.54611173608,
+  "homo_lumo_gap_eh": 0.449734,
+  "normal_termination": true,
+  "homo_eh_per_spin": [
+   -0.6292499
+  ],
+  "lumo_eh_per_spin": [
+   -0.1795159
+  ],
+  "homo_lumo_gap_per_spin_eh": [
+   0.4497341
+  ],
+  "wavefunction": "restricted",
+  "fragments_detected": 1,
+  "dipole_au": [
+   -2.237905,
+   -1.656787,
+   1.170586
+  ],
+  "dipole_norm_au": 3.020502,
+  "dipole_debye": 7.67735,
+  "engrad_total_eh": -238.546111736075,
+  "gradient_eh_per_bohr": [
+   [
+    -1.9053811e-05,
+    -1.4107194e-05,
+    9.965881e-06
+   ],
+   [
+    3.069039e-06,
+    1.9523369e-05,
+    8.418757e-06
+   ],
+   [
+    1.1333771e-05,
+    -8.859602e-06,
+    -1.5951918e-05
+   ],
+   [
+    4.651001e-06,
+    3.443427e-06,
+    -2.43272e-06
+   ]
+  ],
+  "charges": [
+   -0.5803667,
+   0.35333781,
+   0.35333781,
+   0.87369107
+  ]
+ }
+}

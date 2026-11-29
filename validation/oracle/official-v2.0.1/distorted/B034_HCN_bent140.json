@@ -1,0 +1,82 @@
+{
+ "id": "B034_HCN_bent140",
+ "set": "distorted",
+ "tier": "B",
+ "formula": "CHN",
+ "charge": 0,
+ "uhf": 0,
+ "note": "hydrogen cyanide; H-C-N bent to 140 deg",
+ "source": "validation/oracle/structures/B034_HCN_bent140.xyz (tools/scripts/make_oracle_structures.py)",
+ "program": {
+  "name": "xtb 6.7.1 (26dd68d) with --gxtb: g-xTB v2.0.1 (preliminary)",
+  "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+  "date": "2026-09-27"
+ },
+ "input": {
+  "geometry": {
+   "symbols": [
+    "C",
+    "N",
+    "H"
+   ],
+   "angstrom": [
+    [
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0,
+     1.153
+    ],
+    [
+     0.6845688043,
+     0.0,
+     -0.8158373319
+    ]
+   ]
+  },
+  "command": "B034_HCN_bent140.xyz --gxtb --chrg 0 --norestart --grad --acc 0.001",
+  "seconds": 0.03,
+  "core_increment_eh": -85.1566701452,
+  "dispersion_eh": -1.4615141776417e-06,
+  "electronic_eh": -8.2612793750785,
+  "total_eh": -93.417950981793,
+  "homo_lumo_gap_eh": 0.4633681,
+  "normal_termination": true,
+  "wavefunction": "restricted",
+  "fragments_detected": 1,
+  "dipole_au": [
+   0.28141,
+   0.0,
+   -1.037087
+  ],
+  "dipole_norm_au": 1.074589,
+  "dipole_debye": 2.731332,
+  "engrad_total_eh": -93.417950981793,
+  "gradient_eh_per_bohr": [
+   [
+    -0.042785402089,
+    -0.0,
+    -0.023400315129
+   ],
+   [
+    0.022233241762,
+    0.0,
+    0.010446643485
+   ],
+   [
+    0.020552160327,
+    0.0,
+    0.012953671644
+   ]
+  ],
+  "charges": [
+   0.00492846,
+   -0.20177245,
+   0.19684398
+  ],
+  "official_accuracy": "0.001"
+ }
+}

@@ -1,0 +1,70 @@
+{
+ "id": "C008_NO_radical",
+ "set": "distorted",
+ "tier": "C",
+ "formula": "NO",
+ "charge": 0,
+ "uhf": 1,
+ "note": "nitric oxide X2Pi; stretched 15%",
+ "source": "validation/oracle/structures/C008_NO_radical.xyz (tools/scripts/make_oracle_structures.py)",
+ "program": {
+  "name": "xtb 6.7.1 (26dd68d) with --gxtb: g-xTB v2.0.1 (preliminary)",
+  "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+  "date": "2026-09-27"
+ },
+ "input": {
+  "geometry": {
+   "symbols": [
+    "N",
+    "O"
+   ],
+   "angstrom": [
+    [
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0,
+     1.32365
+    ]
+   ]
+  },
+  "command": "C008_NO_radical.xyz --gxtb --chrg 0 --uhf 1 --norestart --grad --acc 0.001",
+  "seconds": 0.05,
+  "core_increment_eh": -119.7166573472,
+  "dispersion_eh": null,
+  "electronic_eh": -10.136578212335,
+  "total_eh": -129.85323555953,
+  "homo_lumo_gap_eh": 0.4240103,
+  "normal_termination": true,
+  "wavefunction": "unrestricted",
+  "fragments_detected": 1,
+  "dipole_au": [
+   -0.0,
+   -0.0,
+   -0.139488
+  ],
+  "dipole_norm_au": 0.139488,
+  "dipole_debye": 0.354543,
+  "engrad_total_eh": -129.853235559535,
+  "gradient_eh_per_bohr": [
+   [
+    -0.0,
+    -0.0,
+    -0.215733892926
+   ],
+   [
+    0.0,
+    0.0,
+    0.215733892926
+   ]
+  ],
+  "charges": [
+   0.15210459,
+   -0.15210459
+  ],
+  "official_accuracy": "0.001"
+ }
+}

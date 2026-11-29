@@ -1,0 +1,94 @@
+{
+ "id": "B036_H2O2_cis",
+ "set": "distorted",
+ "tier": "B",
+ "formula": "H2O2",
+ "charge": 0,
+ "uhf": 0,
+ "note": "hydrogen peroxide; cis (0 deg) torsional maximum",
+ "source": "validation/oracle/structures/B036_H2O2_cis.xyz (tools/scripts/make_oracle_structures.py)",
+ "program": {
+  "name": "xtb 6.7.1 (26dd68d) with --gxtb: g-xTB v2.0.1 (preliminary)",
+  "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+  "date": "2026-09-27"
+ },
+ "input": {
+  "geometry": {
+   "symbols": [
+    "O",
+    "O",
+    "H",
+    "H"
+   ],
+   "angstrom": [
+    [
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0,
+     1.452
+    ],
+    [
+     0.9506304997,
+     0.0,
+     -0.1659115818
+    ],
+    [
+     0.9506304997,
+     0.0,
+     1.6179115818
+    ]
+   ]
+  },
+  "command": "B036_H2O2_cis.xyz --gxtb --chrg 0 --norestart --grad --acc 0.001",
+  "seconds": 0.03,
+  "core_increment_eh": -138.8548344414,
+  "dispersion_eh": 7.5655601973088e-06,
+  "electronic_eh": -12.710392932564,
+  "total_eh": -151.5652198084,
+  "homo_lumo_gap_eh": 0.4189428,
+  "normal_termination": true,
+  "wavefunction": "restricted",
+  "fragments_detected": 1,
+  "dipole_au": [
+   1.496842,
+   -0.0,
+   -0.0
+  ],
+  "dipole_norm_au": 1.496842,
+  "dipole_debye": 3.804592,
+  "engrad_total_eh": -151.565219808404,
+  "gradient_eh_per_bohr": [
+   [
+    -0.008419533423,
+    -0.0,
+    -0.000701960471
+   ],
+   [
+    -0.008419533423,
+    0.0,
+    0.000701960471
+   ],
+   [
+    0.008419533423,
+    -0.0,
+    0.013692290013
+   ],
+   [
+    0.008419533423,
+    0.0,
+    -0.013692290013
+   ]
+  ],
+  "charges": [
+   -0.33522171,
+   -0.33522171,
+   0.33522171,
+   0.33522171
+  ],
+  "official_accuracy": "0.001"
+ }
+}

@@ -1,0 +1,4 @@
+# gxtb-rs phonons: frequencies (cm^-1, imaginary modes negative) per commensurate q
+# grid: 1 x 1 x 1; q fractional in primitive reciprocal-vector units
+# columns: q1 q2 q3 f_1 .. f_3nat
+0 0 0 -744.704142 -0.000007 0.000007 0.000010 874.596528 874.596528

@@ -1,0 +1,12 @@
+# system,coeff,system,coeff,...,ref_energy
+#
+# Association (binding) energies, in the manifest's energy_unit (kcal/mol).
+# `h2o_dimer,-1,h2o,2` is 2 E(monomer) - E(dimer), so a POSITIVE reference is
+# a bound dimer.
+#
+# ILLUSTRATIVE VALUES, rounded to the scale the literature reports for these
+# two complexes. They are here so the tooling runs out of the box; they are NOT
+# a benchmark and a model fitted to them has not been validated against
+# anything.
+h2o_dimer,-1,h2o,2,5.0
+hf_dimer,-1,hf,2,4.6

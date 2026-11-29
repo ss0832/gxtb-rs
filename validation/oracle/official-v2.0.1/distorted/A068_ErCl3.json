@@ -1,0 +1,94 @@
+{
+ "id": "A068_ErCl3",
+ "set": "distorted",
+ "tier": "A",
+ "formula": "Cl3Er",
+ "charge": 0,
+ "uhf": 3,
+ "note": "ErCl3; bonds compressed 12% from a nominal reference; Er(III) f11 high spin",
+ "source": "validation/oracle/structures/A068_ErCl3.xyz (tools/scripts/make_oracle_structures.py)",
+ "program": {
+  "name": "xtb 6.7.1 (26dd68d) with --gxtb: g-xTB v2.0.1 (preliminary)",
+  "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+  "date": "2026-09-27"
+ },
+ "input": {
+  "geometry": {
+   "symbols": [
+    "Er",
+    "Cl",
+    "Cl",
+    "Cl"
+   ],
+   "angstrom": [
+    [
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     2.0856,
+     0.0,
+     0.0
+    ],
+    [
+     -1.0428,
+     1.8061825821,
+     0.0
+    ],
+    [
+     -1.0428,
+     -1.8061825821,
+     0.0
+    ]
+   ]
+  },
+  "command": "A068_ErCl3.xyz --gxtb --chrg 0 --uhf 3 --norestart --grad --acc 0.001",
+  "seconds": 0.08,
+  "core_increment_eh": -2373.020713154,
+  "dispersion_eh": 5.8118052377486e-05,
+  "electronic_eh": -22.647295019657,
+  "total_eh": -2395.6679500556,
+  "homo_lumo_gap_eh": 0.3488595,
+  "normal_termination": true,
+  "wavefunction": "unrestricted",
+  "fragments_detected": 1,
+  "dipole_au": [
+   -0.000807,
+   -2e-06,
+   -0.0
+  ],
+  "dipole_norm_au": 0.000807,
+  "dipole_debye": 0.002052,
+  "engrad_total_eh": -2395.667950055605,
+  "gradient_eh_per_bohr": [
+   [
+    -7.03476e-05,
+    -1.91971e-07,
+    -0.0
+   ],
+   [
+    -0.171631345532,
+    1.89146e-07,
+    0.0
+   ],
+   [
+    0.085850954953,
+    -0.148577959096,
+    -0.0
+   ],
+   [
+    0.085850738178,
+    0.148577961921,
+    0.0
+   ]
+  ],
+  "charges": [
+   1.53470983,
+   -0.5116571,
+   -0.51152657,
+   -0.51152616
+  ],
+  "official_accuracy": "0.001"
+ }
+}

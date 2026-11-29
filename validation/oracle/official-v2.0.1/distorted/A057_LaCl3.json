@@ -1,0 +1,94 @@
+{
+ "id": "A057_LaCl3",
+ "set": "distorted",
+ "tier": "A",
+ "formula": "Cl3La",
+ "charge": 0,
+ "uhf": 0,
+ "note": "LaCl3; bonds stretched 22% from a nominal reference; La(III) f0 singlet",
+ "source": "validation/oracle/structures/A057_LaCl3.xyz (tools/scripts/make_oracle_structures.py)",
+ "program": {
+  "name": "xtb 6.7.1 (26dd68d) with --gxtb: g-xTB v2.0.1 (preliminary)",
+  "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+  "date": "2026-09-27"
+ },
+ "input": {
+  "geometry": {
+   "symbols": [
+    "La",
+    "Cl",
+    "Cl",
+    "Cl"
+   ],
+   "angstrom": [
+    [
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     3.0378,
+     0.0,
+     0.0
+    ],
+    [
+     -1.5189,
+     2.6308119716,
+     0.0
+    ],
+    [
+     -1.5189,
+     -2.6308119716,
+     0.0
+    ]
+   ]
+  },
+  "command": "A057_LaCl3.xyz --gxtb --chrg 0 --norestart --grad --acc 0.001",
+  "seconds": 0.04,
+  "core_increment_eh": -1395.2652154534,
+  "dispersion_eh": 1.910277271927e-06,
+  "electronic_eh": -16.998770694273,
+  "total_eh": -1412.2639842374,
+  "homo_lumo_gap_eh": 0.2675705,
+  "normal_termination": true,
+  "wavefunction": "restricted",
+  "fragments_detected": 1,
+  "dipole_au": [
+   -0.0,
+   0.0,
+   -0.0
+  ],
+  "dipole_norm_au": 0.0,
+  "dipole_debye": 0.0,
+  "engrad_total_eh": -1412.263984237396,
+  "gradient_eh_per_bohr": [
+   [
+    0.0,
+    0.0,
+    0.0
+   ],
+   [
+    0.039291295065,
+    -0.0,
+    0.0
+   ],
+   [
+    -0.019645647532,
+    0.034027259673,
+    -0.0
+   ],
+   [
+    -0.019645647532,
+    -0.034027259673,
+    0.0
+   ]
+  ],
+  "charges": [
+   1.95041123,
+   -0.65013708,
+   -0.65013708,
+   -0.65013708
+  ],
+  "official_accuracy": "0.001"
+ }
+}

@@ -1,0 +1,116 @@
+{
+  "schema_version": 1,
+  "name": "CPCM-X",
+  "version": "1.1.0",
+  "repository": "https://github.com/grimme-lab/CPCM-X",
+  "archive_name": "CPCM-X-1.1.0.zip",
+  "archive_sha256": "1451dd1d847ea2b147264be829d682f153d45c8657fc09d272e6347f2c6882fe",
+  "archive_declared_commit": "e7f894c76d41ee1f703cf6f03e931cbcf046bc7f",
+  "archive_identity_verification": "SHA-256 and ZIP comment checked directly; retained license files and reviewed source evidence compared byte-for-byte with archive members.",
+  "commit_verification": "ZIP comment metadata; live remote tag was not independently authenticated in this review.",
+  "review_date": "2026-11-27",
+  "archive_origin": "User supplied source archive",
+  "license": "LGPL-3.0-or-later",
+  "authors_as_stated": [
+    {
+      "name": "Marcel Stahn",
+      "source": "fpm.toml: author"
+    }
+  ],
+  "retained_files": [
+    {
+      "local_file": "LICENSE",
+      "upstream_file": "LICENSE",
+      "sha256": "e3a994d82e644b03a792a930f574002658412f62407f5fee083f2555c5f23118",
+      "kind": "verbatim original license text"
+    },
+    {
+      "local_file": "data_header.txt",
+      "upstream_file": "src/cpcmx/data.f90",
+      "source_lines": [
+        1,
+        15
+      ],
+      "sha256": "2ae0c3beed1e7ef9e8c94752f12483a3f4d6d5c331bbf4bdf5d68aaa5eacb447",
+      "upstream_file_sha256": "a62c8cd1757df20ea7f079f69927ad788839866c4499db30f51e689ad338eff2",
+      "kind": "verbatim original source-license header excerpt"
+    },
+    {
+      "local_file": "internaldb_header.txt",
+      "upstream_file": "src/cpcmx/internaldb.f90",
+      "source_lines": [
+        1,
+        15
+      ],
+      "sha256": "2ae0c3beed1e7ef9e8c94752f12483a3f4d6d5c331bbf4bdf5d68aaa5eacb447",
+      "upstream_file_sha256": "bfc0d1997240f2d03b7cfec11b2f1b2864a86be0f591a2a8f809e40d3ad85279",
+      "kind": "verbatim original source-license header excerpt"
+    }
+  ],
+  "reviewed_source_evidence": [
+    {
+      "path": "fpm.toml",
+      "sha256": "559b651ee6d725d47c2c353e8630362be0d75ee89425bedfe11608923f1723c7"
+    },
+    {
+      "path": "meson.build",
+      "sha256": "7bddc09b6103041566ff9ad01a22da5f05749280d25b2d87a6e1517b2f242584"
+    },
+    {
+      "path": "CMakeLists.txt",
+      "sha256": "6f8ca5a780f31ade59103fb689f37e87cae55211bf3915679023dab2aecf9451"
+    },
+    {
+      "path": "subprojects/numsa.wrap",
+      "sha256": "f701da568cfabfb663e74265871db2b42b4c6a159f4e571f237c07aa5e698938"
+    },
+    {
+      "path": "src/cpcmx/data.f90",
+      "sha256": "a62c8cd1757df20ea7f079f69927ad788839866c4499db30f51e689ad338eff2"
+    },
+    {
+      "path": "src/cpcmx/internaldb.f90",
+      "sha256": "bfc0d1997240f2d03b7cfec11b2f1b2864a86be0f591a2a8f809e40d3ad85279"
+    },
+    {
+      "path": "src/cpcmx/globals.f90",
+      "sha256": "b79d504703d928b0dd7c2bb1ca9fa01a84e429e898fd95be67dc953f65e39fc6"
+    },
+    {
+      "path": "src/cpcmx/qc_calc.f90",
+      "sha256": "4b718c1c512071b07cf39e1211a756b22e20410ca430933f0e29cdd67560a46b"
+    }
+  ],
+  "separate_NOTICE_file_present": false,
+  "distribution_compatibility": {
+    "derived_material_project_license": "GPL-3.0-or-later",
+    "reference": "https://www.gnu.org/licenses/license-compatibility.en.html",
+    "scope": "Identified source material and derived parameter tables. Original source copies retain upstream terms; this does not settle unrelated historical contracts or all implementation provenance."
+  },
+  "existing_GPL_text": "The distribution includes the full GNU GPLv3 text in its root LICENSE; numsa also supplies COPYING.",
+  "license_evidence_explanation": "LICENSE contains LGPLv3. Source modules and build files explicitly state version 3 or, at the recipient option, any later version. fpm.toml identifies the project version and author.",
+  "database_license_scope": {
+    "files_scanned": 553,
+    "separate_database_license_or_notice_files": [],
+    "individual_DB_SPDX_designations_found": false,
+    "additional_condition_marker_files": [],
+    "basis": "The database is distributed in the CPCM-X source archive under its project license designation. No separate conflicting database license was located. This is project-level evidence; it is not an assertion that every DB file carries an individual SPDX header.",
+    "surface_data_role": "DB/gtb/*.cosmo files are published molecular COSMO calculation outputs. For example DB/gtb/water.cosmo identifies ridft, libxc 117 and vDZP. Their computational-program provenance does not itself mean that a TURBOMOLE executable or its source code is being redistributed.",
+    "scope_limit": "This review relies on the supplied CPCM-X distribution and its notices. It does not independently audit private agreements used by upstream authors when generating all database entries."
+  },
+  "numsa_dependency": {
+    "wrap_file": "subprojects/numsa.wrap",
+    "url": "https://github.com/grimme-lab/numsa",
+    "revision": "v0.2.0",
+    "scope": "Separate dependency source and license, not sublicensed or physically included by the wrap file alone."
+  },
+  "scientific_reference": {
+    "doi": "10.1021/acs.jpca.3c04382",
+    "source": "README.md; documentation reference, not a separately verified license grant"
+  },
+  "reviewed_readme_identity": {
+    "path": "README.md",
+    "sha256": "c1bccfc3203c57702361e1a86c2349856ba9a1f2c5a7ad3391f4090b93af0bdd",
+    "retained_as_new_markdown_file": false
+  }
+}

@@ -1,0 +1,313 @@
+{
+ "id": "om28_NiCN4",
+ "set": "organometallic",
+ "name": "tetracyanonickelate(2-)",
+ "charge": -2,
+ "uhf": 0,
+ "source": "idealized coordination template (oracle160.py)",
+ "program": {
+  "name": "xtb 6.7.1 (26dd68d) with --gxtb: g-xTB v2.0.1 (preliminary), grimme-lab/g-xtb release",
+  "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+  "date": "2026-09-27T02:35:12+00:00"
+ },
+ "input": {
+  "geometry": {
+   "symbols": [
+    "Ni",
+    "C",
+    "N",
+    "C",
+    "N",
+    "C",
+    "N",
+    "C",
+    "N"
+   ],
+   "angstrom": [
+    [
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     1.87,
+     0.0,
+     0.0
+    ],
+    [
+     3.03,
+     0.0,
+     0.0
+    ],
+    [
+     -1.87,
+     0.0,
+     0.0
+    ],
+    [
+     -3.03,
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     1.87,
+     0.0
+    ],
+    [
+     0.0,
+     3.03,
+     0.0
+    ],
+    [
+     0.0,
+     -1.87,
+     0.0
+    ],
+    [
+     0.0,
+     -3.03,
+     0.0
+    ]
+   ]
+  },
+  "command": "om28_NiCN4.input.xyz --gxtb --chrg -2 --norestart --grad --acc 0.001",
+  "seconds": 0.03,
+  "core_increment_eh": -1844.65009533,
+  "dispersion_eh": 0.00015289220176318,
+  "electronic_eh": -35.177868274241,
+  "total_eh": -1879.827810712,
+  "homo_lumo_gap_eh": 0.3685711,
+  "normal_termination": true,
+  "homo_eh_per_spin": [
+   -0.0795996
+  ],
+  "lumo_eh_per_spin": [
+   0.2889715
+  ],
+  "homo_lumo_gap_per_spin_eh": [
+   0.368571
+  ],
+  "wavefunction": "restricted",
+  "fragments_detected": 1,
+  "dipole_au": [
+   0.0,
+   0.0,
+   0.0
+  ],
+  "dipole_norm_au": 0.0,
+  "dipole_debye": 0.0,
+  "engrad_total_eh": -1879.827810712039,
+  "gradient_eh_per_bohr": [
+   [
+    -0.0,
+    -0.0,
+    0.0
+   ],
+   [
+    -0.011276941511,
+    -0.0,
+    -0.0
+   ],
+   [
+    0.014058787412,
+    0.0,
+    0.0
+   ],
+   [
+    0.011276941511,
+    0.0,
+    -0.0
+   ],
+   [
+    -0.014058787412,
+    0.0,
+    0.0
+   ],
+   [
+    -0.0,
+    -0.011276941512,
+    -0.0
+   ],
+   [
+    0.0,
+    0.014058787412,
+    0.0
+   ],
+   [
+    -0.0,
+    0.011276941512,
+    -0.0
+   ],
+   [
+    0.0,
+    -0.014058787412,
+    0.0
+   ]
+  ],
+  "charges": [
+   0.23930606,
+   -0.09435071,
+   -0.46547581,
+   -0.09435071,
+   -0.46547581,
+   -0.09435071,
+   -0.46547581,
+   -0.09435071,
+   -0.46547581
+  ]
+ },
+ "optimization": {
+  "command": "om28_NiCN4.input.xyz --gxtb --chrg -2 --norestart --opt tight",
+  "converged": true,
+  "seconds": 0.15,
+  "cycles": 5
+ },
+ "optimized": {
+  "geometry": {
+   "symbols": [
+    "Ni",
+    "C",
+    "N",
+    "C",
+    "N",
+    "C",
+    "N",
+    "C",
+    "N"
+   ],
+   "angstrom": [
+    [
+     0.0,
+     -2e-10,
+     0.0
+    ],
+    [
+     1.8609584505,
+     -1e-10,
+     0.0
+    ],
+    [
+     3.0147390894,
+     -1e-10,
+     -0.0
+    ],
+    [
+     -1.8609584505,
+     -1e-10,
+     0.0
+    ],
+    [
+     -3.0147390896,
+     -1e-10,
+     -0.0
+    ],
+    [
+     0.0,
+     1.8609584505,
+     0.0
+    ],
+    [
+     0.0,
+     3.0147390898,
+     -0.0
+    ],
+    [
+     0.0,
+     -1.8609584505,
+     -0.0
+    ],
+    [
+     0.0,
+     -3.0147390892,
+     0.0
+    ]
+   ]
+  },
+  "command": "om28_NiCN4.optimized.xyz --gxtb --chrg -2 --norestart --grad --acc 0.001",
+  "seconds": 0.06,
+  "core_increment_eh": -1844.65009533,
+  "dispersion_eh": 0.0001561995995559,
+  "electronic_eh": -35.178299987694,
+  "total_eh": -1879.8282391181,
+  "homo_lumo_gap_eh": 0.3723116,
+  "normal_termination": true,
+  "homo_eh_per_spin": [
+   -0.0779034
+  ],
+  "lumo_eh_per_spin": [
+   0.2944082
+  ],
+  "homo_lumo_gap_per_spin_eh": [
+   0.3723116
+  ],
+  "wavefunction": "restricted",
+  "fragments_detected": 1,
+  "dipole_au": [
+   0.0,
+   -0.0,
+   -0.0
+  ],
+  "dipole_norm_au": 0.0,
+  "dipole_debye": 0.0,
+  "engrad_total_eh": -1879.828239118094,
+  "gradient_eh_per_bohr": [
+   [
+    3.4e-11,
+    -1.55e-10,
+    0.0
+   ],
+   [
+    1.3572012e-05,
+    1.6e-11,
+    -0.0
+   ],
+   [
+    -1.0612754e-05,
+    -4e-12,
+    0.0
+   ],
+   [
+    -1.3571767e-05,
+    1.6e-11,
+    0.0
+   ],
+   [
+    1.0612481e-05,
+    -4e-12,
+    -0.0
+   ],
+   [
+    -3e-12,
+    1.3571323e-05,
+    0.0
+   ],
+   [
+    1e-12,
+    -1.0611985e-05,
+    -0.0
+   ],
+   [
+    -3e-12,
+    -1.3572457e-05,
+    0.0
+   ],
+   [
+    1e-12,
+    1.0613251e-05,
+    -0.0
+   ]
+  ],
+  "charges": [
+   0.24150705,
+   -0.09506111,
+   -0.46531565,
+   -0.09506111,
+   -0.46531565,
+   -0.09506111,
+   -0.46531565,
+   -0.09506111,
+   -0.46531565
+  ]
+ }
+}

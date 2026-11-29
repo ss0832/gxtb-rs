@@ -1,0 +1,130 @@
+{
+ "id": "A094_PuF6",
+ "set": "distorted",
+ "tier": "A",
+ "formula": "F6Pu",
+ "charge": 0,
+ "uhf": 2,
+ "note": "PuF6; bonds compressed 15% from a nominal reference; Pu(VI) f2 triplet",
+ "source": "validation/oracle/structures/A094_PuF6.xyz (tools/scripts/make_oracle_structures.py)",
+ "program": {
+  "name": "xtb 6.7.1 (26dd68d) with --gxtb: g-xTB v2.0.1 (preliminary)",
+  "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+  "date": "2026-09-27"
+ },
+ "input": {
+  "geometry": {
+   "symbols": [
+    "Pu",
+    "F",
+    "F",
+    "F",
+    "F",
+    "F",
+    "F"
+   ],
+   "angstrom": [
+    [
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     1.67535,
+     0.0,
+     0.0
+    ],
+    [
+     -1.67535,
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     1.67535,
+     0.0
+    ],
+    [
+     0.0,
+     -1.67535,
+     0.0
+    ],
+    [
+     0.0,
+     0.0,
+     1.67535
+    ],
+    [
+     0.0,
+     0.0,
+     -1.67535
+    ]
+   ]
+  },
+  "command": "A094_PuF6.xyz --gxtb --chrg 0 --uhf 2 --norestart --grad --acc 0.001",
+  "seconds": 0.05,
+  "core_increment_eh": -1102.6445634016,
+  "dispersion_eh": 0.00047627264028686,
+  "electronic_eh": -50.226322283385,
+  "total_eh": -1152.8704094123,
+  "homo_lumo_gap_eh": 0.4137283,
+  "normal_termination": true,
+  "wavefunction": "unrestricted",
+  "fragments_detected": 1,
+  "dipole_au": [
+   0.0,
+   -0.0,
+   0.0
+  ],
+  "dipole_norm_au": 0.0,
+  "dipole_debye": 0.0,
+  "engrad_total_eh": -1152.870409412345,
+  "gradient_eh_per_bohr": [
+   [
+    -0.0,
+    0.0,
+    -0.0
+   ],
+   [
+    -0.183944838359,
+    -0.0,
+    0.0
+   ],
+   [
+    0.183944838359,
+    0.0,
+    -0.0
+   ],
+   [
+    -0.0,
+    -0.207495327156,
+    0.0
+   ],
+   [
+    0.0,
+    0.207495327156,
+    -0.0
+   ],
+   [
+    0.0,
+    0.0,
+    -0.207495327156
+   ],
+   [
+    -0.0,
+    0.0,
+    0.207495327156
+   ]
+  ],
+  "charges": [
+   2.31902471,
+   -0.36847035,
+   -0.36847035,
+   -0.395521,
+   -0.395521,
+   -0.395521,
+   -0.395521
+  ],
+  "official_accuracy": "0.001"
+ }
+}

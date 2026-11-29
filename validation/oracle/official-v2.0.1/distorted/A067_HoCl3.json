@@ -1,0 +1,94 @@
+{
+ "id": "A067_HoCl3",
+ "set": "distorted",
+ "tier": "A",
+ "formula": "Cl3Ho",
+ "charge": 0,
+ "uhf": 4,
+ "note": "HoCl3; bonds stretched 18% from a nominal reference; Ho(III) f10 high spin",
+ "source": "validation/oracle/structures/A067_HoCl3.xyz (tools/scripts/make_oracle_structures.py)",
+ "program": {
+  "name": "xtb 6.7.1 (26dd68d) with --gxtb: g-xTB v2.0.1 (preliminary)",
+  "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+  "date": "2026-09-27"
+ },
+ "input": {
+  "geometry": {
+   "symbols": [
+    "Ho",
+    "Cl",
+    "Cl",
+    "Cl"
+   ],
+   "angstrom": [
+    [
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     2.8084,
+     0.0,
+     0.0
+    ],
+    [
+     -1.4042,
+     2.432145744,
+     0.0
+    ],
+    [
+     -1.4042,
+     -2.432145744,
+     0.0
+    ]
+   ]
+  },
+  "command": "A067_HoCl3.xyz --gxtb --chrg 0 --uhf 4 --norestart --grad --acc 0.001",
+  "seconds": 0.08,
+  "core_increment_eh": -2306.5274380332,
+  "dispersion_eh": 4.7940286781675e-06,
+  "electronic_eh": -22.196313123361,
+  "total_eh": -2328.7237463625,
+  "homo_lumo_gap_eh": 0.2119309,
+  "normal_termination": true,
+  "wavefunction": "unrestricted",
+  "fragments_detected": 1,
+  "dipole_au": [
+   -0.009791,
+   -0.000792,
+   0.0
+  ],
+  "dipole_norm_au": 0.009823,
+  "dipole_debye": 0.024967,
+  "engrad_total_eh": -2328.723746362532,
+  "gradient_eh_per_bohr": [
+   [
+    0.000303401178,
+    2.394344e-05,
+    0.0
+   ],
+   [
+    0.045823839149,
+    -1.2092164e-05,
+    0.0
+   ],
+   [
+    -0.023067179336,
+    0.039677563323,
+    -0.0
+   ],
+   [
+    -0.023060060992,
+    -0.039689414599,
+    -0.0
+   ]
+  ],
+  "charges": [
+   1.61482265,
+   -0.53788365,
+   -0.53844363,
+   -0.53849536
+  ],
+  "official_accuracy": "0.001"
+ }
+}

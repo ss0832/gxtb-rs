@@ -1,0 +1,193 @@
+{
+ "id": "nc05_hcl2",
+ "set": "noncovalent",
+ "name": "hydrogen chloride dimer",
+ "charge": 0,
+ "uhf": 0,
+ "source": "PubChem 3D monomers placed by oracle160.py",
+ "program": {
+  "name": "xtb 6.7.1 (26dd68d) with --gxtb: g-xTB v2.0.1 (preliminary), grimme-lab/g-xtb release",
+  "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+  "date": "2026-09-27T02:35:30+00:00"
+ },
+ "input": {
+  "geometry": {
+   "symbols": [
+    "Cl",
+    "H",
+    "Cl",
+    "H"
+   ],
+   "angstrom": [
+    [
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     0.6058,
+     -0.2053,
+     -1.1384
+    ],
+    [
+     1.7888279211,
+     -0.6062171875,
+     -3.3615082625
+    ],
+    [
+     2.3946279211,
+     -0.8115171875,
+     -4.4999082625
+    ]
+   ]
+  },
+  "command": "nc05_hcl2.input.xyz --gxtb --chrg 0 --norestart --grad --acc 0.001",
+  "seconds": 0.02,
+  "core_increment_eh": -909.7165580806,
+  "dispersion_eh": -2.2380072253494e-05,
+  "electronic_eh": -11.864874619405,
+  "total_eh": -921.58145508008,
+  "homo_lumo_gap_eh": 0.4597102,
+  "normal_termination": true,
+  "homo_eh_per_spin": [
+   -0.4477699
+  ],
+  "lumo_eh_per_spin": [
+   0.0119403
+  ],
+  "homo_lumo_gap_per_spin_eh": [
+   0.4597102
+  ],
+  "wavefunction": "restricted",
+  "fragments_detected": 2,
+  "dipole_au": [
+   0.476138,
+   -0.161359,
+   -0.894744
+  ],
+  "dipole_norm_au": 1.026309,
+  "dipole_debye": 2.608619,
+  "engrad_total_eh": -921.581455080077,
+  "gradient_eh_per_bohr": [
+   [
+    -0.006953983572,
+    0.002356640521,
+    0.013067703695
+   ],
+   [
+    0.006330868547,
+    -0.002145472619,
+    -0.011896765852
+   ],
+   [
+    -0.006289295077,
+    0.002131383756,
+    0.011818642317
+   ],
+   [
+    0.006912410103,
+    -0.002342551657,
+    -0.01298958016
+   ]
+  ],
+  "charges": [
+   -0.26969878,
+   0.26592652,
+   -0.26639658,
+   0.27016884
+  ]
+ },
+ "optimization": {
+  "command": "nc05_hcl2.input.xyz --gxtb --chrg 0 --norestart --opt tight",
+  "converged": true,
+  "seconds": 0.06,
+  "cycles": 7
+ },
+ "optimized": {
+  "geometry": {
+   "symbols": [
+    "Cl",
+    "H",
+    "Cl",
+    "H"
+   ],
+   "angstrom": [
+    [
+     0.0684453911,
+     -0.0231955148,
+     -0.1286204032
+    ],
+    [
+     0.662147671,
+     -0.2243956976,
+     -1.2442867333
+    ],
+    [
+     1.7327609044,
+     -0.587216601,
+     -3.2561489256
+    ],
+    [
+     2.3259018757,
+     -0.7882265616,
+     -4.3707604628
+    ]
+   ]
+  },
+  "command": "nc05_hcl2.optimized.xyz --gxtb --chrg 0 --norestart --grad --acc 0.001",
+  "seconds": 0.02,
+  "core_increment_eh": -909.7165580806,
+  "dispersion_eh": -2.4782941504402e-05,
+  "electronic_eh": -11.866049312829,
+  "total_eh": -921.58263217637,
+  "homo_lumo_gap_eh": 0.4576058,
+  "normal_termination": true,
+  "homo_eh_per_spin": [
+   -0.4468126
+  ],
+  "lumo_eh_per_spin": [
+   0.0107932
+  ],
+  "homo_lumo_gap_per_spin_eh": [
+   0.4576058
+  ],
+  "wavefunction": "restricted",
+  "fragments_detected": 2,
+  "dipole_au": [
+   0.48157,
+   -0.1632,
+   -0.904951
+  ],
+  "dipole_norm_au": 1.038018,
+  "dipole_debye": 2.638378,
+  "engrad_total_eh": -921.582632176371,
+  "gradient_eh_per_bohr": [
+   [
+    -7.777806e-06,
+    2.635812e-06,
+    1.461578e-05
+   ],
+   [
+    3.136926e-06,
+    -1.063052e-06,
+    -5.894771e-06
+   ],
+   [
+    -2.53607e-07,
+    8.5932e-08,
+    4.76548e-07
+   ],
+   [
+    4.894486e-06,
+    -1.658693e-06,
+    -9.197557e-06
+   ]
+  ],
+  "charges": [
+   -0.27365712,
+   0.26655675,
+   -0.26368546,
+   0.27078583
+  ]
+ }
+}

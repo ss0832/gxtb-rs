@@ -1,0 +1,82 @@
+{
+ "id": "A038_SrH2",
+ "set": "distorted",
+ "tier": "A",
+ "formula": "H2Sr",
+ "charge": 0,
+ "uhf": 0,
+ "note": "SrH2; bonds compressed 12% from a nominal reference; closed shell Sr(II)",
+ "source": "validation/oracle/structures/A038_SrH2.xyz (tools/scripts/make_oracle_structures.py)",
+ "program": {
+  "name": "xtb 6.7.1 (26dd68d) with --gxtb: g-xTB v2.0.1 (preliminary)",
+  "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+  "date": "2026-09-27"
+ },
+ "input": {
+  "geometry": {
+   "symbols": [
+    "Sr",
+    "H",
+    "H"
+   ],
+   "angstrom": [
+    [
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0,
+     1.892
+    ],
+    [
+     0.0,
+     0.0,
+     -1.892
+    ]
+   ]
+  },
+  "command": "A038_SrH2.xyz --gxtb --chrg 0 --norestart --grad --acc 0.001",
+  "seconds": 0.05,
+  "core_increment_eh": -30.1861723112,
+  "dispersion_eh": -7.0635330039065e-07,
+  "electronic_eh": -1.5387136278024,
+  "total_eh": -31.724886645356,
+  "homo_lumo_gap_eh": 0.103334,
+  "normal_termination": true,
+  "wavefunction": "restricted",
+  "fragments_detected": 1,
+  "dipole_au": [
+   0.0,
+   0.0,
+   -0.0
+  ],
+  "dipole_norm_au": 0.0,
+  "dipole_debye": 0.0,
+  "engrad_total_eh": -31.724886645356,
+  "gradient_eh_per_bohr": [
+   [
+    -0.0,
+    -0.0,
+    -0.0
+   ],
+   [
+    0.0,
+    0.0,
+    -0.070957176829
+   ],
+   [
+    0.0,
+    0.0,
+    0.070957176829
+   ]
+  ],
+  "charges": [
+   0.94336062,
+   -0.47168031,
+   -0.47168031
+  ],
+  "official_accuracy": "0.001"
+ }
+}

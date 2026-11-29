@@ -1,0 +1,82 @@
+{
+ "id": "A029_CuCl2",
+ "set": "distorted",
+ "tier": "A",
+ "formula": "Cl2Cu",
+ "charge": 0,
+ "uhf": 1,
+ "note": "CuCl2; bonds stretched 12% from a nominal reference; Cu(II) d9 doublet",
+ "source": "validation/oracle/structures/A029_CuCl2.xyz (tools/scripts/make_oracle_structures.py)",
+ "program": {
+  "name": "xtb 6.7.1 (26dd68d) with --gxtb: g-xTB v2.0.1 (preliminary)",
+  "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+  "date": "2026-09-27"
+ },
+ "input": {
+  "geometry": {
+   "symbols": [
+    "Cu",
+    "Cl",
+    "Cl"
+   ],
+   "angstrom": [
+    [
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0,
+     2.296
+    ],
+    [
+     0.0,
+     0.0,
+     -2.296
+    ]
+   ]
+  },
+  "command": "A029_CuCl2.xyz --gxtb --chrg 0 --uhf 1 --norestart --grad --acc 0.001",
+  "seconds": 0.04,
+  "core_increment_eh": -2545.6576908662,
+  "dispersion_eh": -5.7987462618361e-06,
+  "electronic_eh": -15.166563669,
+  "total_eh": -2560.8242603339,
+  "homo_lumo_gap_eh": 0.1498823,
+  "normal_termination": true,
+  "wavefunction": "unrestricted",
+  "fragments_detected": 1,
+  "dipole_au": [
+   0.0,
+   -0.0,
+   0.0
+  ],
+  "dipole_norm_au": 0.0,
+  "dipole_debye": 0.0,
+  "engrad_total_eh": -2560.824260333947,
+  "gradient_eh_per_bohr": [
+   [
+    -0.0,
+    0.0,
+    -0.0
+   ],
+   [
+    0.0,
+    0.0,
+    0.044541609277
+   ],
+   [
+    0.0,
+    -0.0,
+    -0.044541609277
+   ]
+  ],
+  "charges": [
+   0.72363663,
+   -0.36181832,
+   -0.36181832
+  ],
+  "official_accuracy": "0.001"
+ }
+}

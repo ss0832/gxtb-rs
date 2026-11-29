@@ -1,0 +1,82 @@
+{
+ "id": "A026_FeCl2",
+ "set": "distorted",
+ "tier": "A",
+ "formula": "Cl2Fe",
+ "charge": 0,
+ "uhf": 4,
+ "note": "FeCl2; bonds compressed 12% from a nominal reference; Fe(II) d6 high spin",
+ "source": "validation/oracle/structures/A026_FeCl2.xyz (tools/scripts/make_oracle_structures.py)",
+ "program": {
+  "name": "xtb 6.7.1 (26dd68d) with --gxtb: g-xTB v2.0.1 (preliminary)",
+  "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+  "date": "2026-09-27"
+ },
+ "input": {
+  "geometry": {
+   "symbols": [
+    "Fe",
+    "Cl",
+    "Cl"
+   ],
+   "angstrom": [
+    [
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0,
+     1.89288
+    ],
+    [
+     0.0,
+     0.0,
+     -1.89288
+    ]
+   ]
+  },
+  "command": "A026_FeCl2.xyz --gxtb --chrg 0 --uhf 4 --norestart --grad --acc 0.001",
+  "seconds": 0.05,
+  "core_increment_eh": -2170.2571504898,
+  "dispersion_eh": -7.0781621775113e-06,
+  "electronic_eh": -13.810353916203,
+  "total_eh": -2184.0675114842,
+  "homo_lumo_gap_eh": 0.2230427,
+  "normal_termination": true,
+  "wavefunction": "unrestricted",
+  "fragments_detected": 1,
+  "dipole_au": [
+   0.0,
+   -0.0,
+   -0.0
+  ],
+  "dipole_norm_au": 0.0,
+  "dipole_debye": 0.0,
+  "engrad_total_eh": -2184.067511484165,
+  "gradient_eh_per_bohr": [
+   [
+    0.0,
+    0.0,
+    0.0
+   ],
+   [
+    -0.0,
+    -0.0,
+    -0.108162218673
+   ],
+   [
+    -0.0,
+    -0.0,
+    0.108162218673
+   ]
+  ],
+  "charges": [
+   0.66694301,
+   -0.3334715,
+   -0.3334715
+  ],
+  "official_accuracy": "0.001"
+ }
+}

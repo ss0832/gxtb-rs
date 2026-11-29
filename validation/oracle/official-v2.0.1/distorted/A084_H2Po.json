@@ -1,0 +1,82 @@
+{
+ "id": "A084_H2Po",
+ "set": "distorted",
+ "tier": "A",
+ "formula": "H2Po",
+ "charge": 0,
+ "uhf": 0,
+ "note": "H2Po; bonds compressed 20% from a nominal reference; C2v closed shell",
+ "source": "validation/oracle/structures/A084_H2Po.xyz (tools/scripts/make_oracle_structures.py)",
+ "program": {
+  "name": "xtb 6.7.1 (26dd68d) with --gxtb: g-xTB v2.0.1 (preliminary)",
+  "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+  "date": "2026-09-27"
+ },
+ "input": {
+  "geometry": {
+   "symbols": [
+    "Po",
+    "H",
+    "H"
+   ],
+   "angstrom": [
+    [
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     0.9729789309,
+     0.0,
+     0.9729789309
+    ],
+    [
+     -0.9729789309,
+     0.0,
+     0.9729789309
+    ]
+   ]
+  },
+  "command": "A084_H2Po.xyz --gxtb --chrg 0 --norestart --grad --acc 0.001",
+  "seconds": 0.02,
+  "core_increment_eh": -234.5372294348,
+  "dispersion_eh": 1.1635025882952e-06,
+  "electronic_eh": -4.2284193877579,
+  "total_eh": -238.76564765906,
+  "homo_lumo_gap_eh": 0.3233034,
+  "normal_termination": true,
+  "wavefunction": "restricted",
+  "fragments_detected": 1,
+  "dipole_au": [
+   0.0,
+   -0.0,
+   0.430693
+  ],
+  "dipole_norm_au": 0.430693,
+  "dipole_debye": 1.094713,
+  "engrad_total_eh": -238.765647659055,
+  "gradient_eh_per_bohr": [
+   [
+    0.0,
+    0.0,
+    0.401882025459
+   ],
+   [
+    -0.209090005851,
+    -0.0,
+    -0.200941012729
+   ],
+   [
+    0.209090005851,
+    0.0,
+    -0.200941012729
+   ]
+  ],
+  "charges": [
+   -0.07571927,
+   0.03785964,
+   0.03785964
+  ],
+  "official_accuracy": "0.001"
+ }
+}

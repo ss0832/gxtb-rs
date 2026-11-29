@@ -1,0 +1,118 @@
+{
+ "id": "A073_TaCl5",
+ "set": "distorted",
+ "tier": "A",
+ "formula": "Cl5Ta",
+ "charge": 0,
+ "uhf": 0,
+ "note": "TaCl5; bonds stretched 18% from a nominal reference; Ta(V) d0 singlet",
+ "source": "validation/oracle/structures/A073_TaCl5.xyz (tools/scripts/make_oracle_structures.py)",
+ "program": {
+  "name": "xtb 6.7.1 (26dd68d) with --gxtb: g-xTB v2.0.1 (preliminary)",
+  "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+  "date": "2026-09-27"
+ },
+ "input": {
+  "geometry": {
+   "symbols": [
+    "Ta",
+    "Cl",
+    "Cl",
+    "Cl",
+    "Cl",
+    "Cl"
+   ],
+   "angstrom": [
+    [
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0,
+     2.79542
+    ],
+    [
+     0.0,
+     0.0,
+     -2.79542
+    ],
+    [
+     2.62786,
+     0.0,
+     0.0
+    ],
+    [
+     -1.31393,
+     2.2757935176,
+     0.0
+    ],
+    [
+     -1.31393,
+     -2.2757935176,
+     0.0
+    ]
+   ]
+  },
+  "command": "A073_TaCl5.xyz --gxtb --chrg 0 --norestart --grad --acc 0.001",
+  "seconds": 0.04,
+  "core_increment_eh": -2329.3247926513,
+  "dispersion_eh": 0.00018981687523599,
+  "electronic_eh": -28.721360451227,
+  "total_eh": -2358.0459632857,
+  "homo_lumo_gap_eh": 0.2570161,
+  "normal_termination": true,
+  "wavefunction": "restricted",
+  "fragments_detected": 2,
+  "dipole_au": [
+   0.0,
+   -0.0,
+   -0.0
+  ],
+  "dipole_norm_au": 0.0,
+  "dipole_debye": 0.0,
+  "engrad_total_eh": -2358.045963285652,
+  "gradient_eh_per_bohr": [
+   [
+    0.0,
+    0.0,
+    0.0
+   ],
+   [
+    0.0,
+    -0.0,
+    0.060769869011
+   ],
+   [
+    0.0,
+    0.0,
+    -0.060769869011
+   ],
+   [
+    0.060762056721,
+    0.0,
+    -0.0
+   ],
+   [
+    -0.030381028361,
+    0.052621484707,
+    -0.0
+   ],
+   [
+    -0.030381028361,
+    -0.052621484707,
+    -0.0
+   ]
+  ],
+  "charges": [
+   1.76717112,
+   -0.41376975,
+   -0.41376975,
+   -0.31321054,
+   -0.31321054,
+   -0.31321054
+  ],
+  "official_accuracy": "0.001"
+ }
+}

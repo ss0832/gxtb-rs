@@ -1,0 +1,106 @@
+{
+ "id": "A022_TiCl4",
+ "set": "distorted",
+ "tier": "A",
+ "formula": "Cl4Ti",
+ "charge": 0,
+ "uhf": 0,
+ "note": "TiCl4; bonds compressed 15% from a nominal reference; Ti(IV) d0 singlet",
+ "source": "validation/oracle/structures/A022_TiCl4.xyz (tools/scripts/make_oracle_structures.py)",
+ "program": {
+  "name": "xtb 6.7.1 (26dd68d) with --gxtb: g-xTB v2.0.1 (preliminary)",
+  "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+  "date": "2026-09-27"
+ },
+ "input": {
+  "geometry": {
+   "symbols": [
+    "Ti",
+    "Cl",
+    "Cl",
+    "Cl",
+    "Cl"
+   ],
+   "angstrom": [
+    [
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     1.0649225715,
+     1.0649225715,
+     1.0649225715
+    ],
+    [
+     1.0649225715,
+     -1.0649225715,
+     -1.0649225715
+    ],
+    [
+     -1.0649225715,
+     1.0649225715,
+     -1.0649225715
+    ],
+    [
+     -1.0649225715,
+     -1.0649225715,
+     1.0649225715
+    ]
+   ]
+  },
+  "command": "A022_TiCl4.xyz --gxtb --chrg 0 --norestart --grad --acc 0.001",
+  "seconds": 0.03,
+  "core_increment_eh": -2667.3669702449,
+  "dispersion_eh": 0.00032016467418607,
+  "electronic_eh": -22.853049721903,
+  "total_eh": -2690.2196998021,
+  "homo_lumo_gap_eh": 0.4183989,
+  "normal_termination": true,
+  "wavefunction": "restricted",
+  "fragments_detected": 1,
+  "dipole_au": [
+   -0.0,
+   -0.0,
+   -0.0
+  ],
+  "dipole_norm_au": 0.0,
+  "dipole_debye": 0.0,
+  "engrad_total_eh": -2690.219699802129,
+  "gradient_eh_per_bohr": [
+   [
+    -2e-12,
+    -2e-12,
+    -0.0
+   ],
+   [
+    -0.132742727502,
+    -0.132742727502,
+    -0.132742727501
+   ],
+   [
+    -0.132742727502,
+    0.132742727503,
+    0.132742727502
+   ],
+   [
+    0.132742727503,
+    -0.132742727502,
+    0.132742727502
+   ],
+   [
+    0.132742727503,
+    0.132742727503,
+    -0.132742727502
+   ]
+  ],
+  "charges": [
+   1.45925047,
+   -0.36481262,
+   -0.36481262,
+   -0.36481262,
+   -0.36481262
+  ],
+  "official_accuracy": "0.001"
+ }
+}

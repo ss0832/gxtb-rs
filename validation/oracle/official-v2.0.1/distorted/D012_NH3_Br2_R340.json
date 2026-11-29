@@ -1,0 +1,118 @@
+{
+ "id": "D012_NH3_Br2_R340",
+ "set": "distorted",
+ "tier": "D",
+ "formula": "Br2H3N",
+ "charge": 0,
+ "uhf": 0,
+ "note": "halogen bond H3N...Br-Br; N...Br 3.40 A",
+ "source": "validation/oracle/structures/D012_NH3_Br2_R340.xyz (tools/scripts/make_oracle_structures.py)",
+ "program": {
+  "name": "xtb 6.7.1 (26dd68d) with --gxtb: g-xTB v2.0.1 (preliminary)",
+  "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+  "date": "2026-09-27"
+ },
+ "input": {
+  "geometry": {
+   "symbols": [
+    "N",
+    "H",
+    "H",
+    "H",
+    "Br",
+    "Br"
+   ],
+   "angstrom": [
+    [
+     0.0,
+     0.0,
+     -0.0
+    ],
+    [
+     0.9375295737,
+     0.0,
+     -0.3810279498
+    ],
+    [
+     -0.4687647868,
+     0.8119244276,
+     -0.3810279498
+    ],
+    [
+     -0.4687647868,
+     -0.8119244276,
+     -0.3810279498
+    ],
+    [
+     0.0,
+     0.0,
+     3.4
+    ],
+    [
+     0.0,
+     0.0,
+     5.681
+    ]
+   ]
+  },
+  "command": "D012_NH3_Br2_R340.xyz --gxtb --chrg 0 --norestart --grad --acc 0.001",
+  "seconds": 0.03,
+  "core_increment_eh": -5189.3178061801,
+  "dispersion_eh": 8.3110843507307e-06,
+  "electronic_eh": -15.256166495917,
+  "total_eh": -5204.5739643649,
+  "homo_lumo_gap_eh": 0.2697437,
+  "normal_termination": true,
+  "wavefunction": "restricted",
+  "fragments_detected": 2,
+  "dipole_au": [
+   0.0,
+   0.0,
+   -1.027546
+  ],
+  "dipole_norm_au": 1.027546,
+  "dipole_debye": 2.611762,
+  "engrad_total_eh": -5204.573964364932,
+  "gradient_eh_per_bohr": [
+   [
+    -3.5e-11,
+    0.0,
+    0.001923842573
+   ],
+   [
+    -0.000649582167,
+    0.0,
+    -0.001625771578
+   ],
+   [
+    0.000324791101,
+    -0.000562554681,
+    -0.001625771564
+   ],
+   [
+    0.000324791101,
+    0.000562554681,
+    -0.001625771564
+   ],
+   [
+    -0.0,
+    0.0,
+    0.000346314093
+   ],
+   [
+    -0.0,
+    -0.0,
+    0.002607158039
+   ]
+  ],
+  "charges": [
+   -0.59642418,
+   0.20235654,
+   0.20235654,
+   0.20235654,
+   0.01906237,
+   -0.02970782
+  ],
+  "official_accuracy": "0.001"
+ }
+}

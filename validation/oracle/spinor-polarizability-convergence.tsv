@@ -1,0 +1,10 @@
+system	case	omega_hartree	reference_converged	response_converged	combined_frequency_converged	sweep_converged	response_relative_residual
+CH3_doublet	default	0.014	true	true	true	true	3.493133621012559e-12
+CH3_doublet	default	0.042	true	true	true	true	8.858772074285644e-12
+CH3_doublet	default	0.073	true	true	true	true	3.724696754645222e-12
+CH3_doublet	reference_cycle_cap_one	0.014	false	true	false	false	3.676144615354496e-12
+CH3_doublet	reference_cycle_cap_one	0.042	false	true	false	false	9.551199127558224e-12
+CH3_doublet	reference_cycle_cap_one	0.073	false	true	false	false	4.271271729203807e-12
+CH3_doublet	response_cap_eight_tolerance_1.7e-9	0.014	true	true	true	false	8.284364767244322e-10
+CH3_doublet	response_cap_eight_tolerance_1.7e-9	0.042	true	true	true	false	1.3762066481374251e-9
+CH3_doublet	response_cap_eight_tolerance_1.7e-9	0.073	true	false	false	false	2.1752635526167736e-9

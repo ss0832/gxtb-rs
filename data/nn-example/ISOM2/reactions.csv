@@ -1,0 +1,17 @@
+# system,coeff,system,coeff,...,ref_energy
+#
+# Isomerisation energy, in the manifest's energy_unit (kcal/mol).
+# `hcn,-1,hnc,1` is E(HNC) - E(HCN): a POSITIVE reference means HCN is the
+# more stable isomer.
+#
+# `hnco,-1,hocn,1` is E(HOCN) - E(HNCO): isocyanic acid is the more stable
+# isomer, so the reference is positive.
+#
+# ILLUSTRATIVE VALUES, rounded to the scale the literature reports. See the
+# note in ASSOC2/reactions.csv.
+#
+# TWO reactions per subset, deliberately: a subset with one reaction is emptied
+# by any holdout split that draws it, and a dataset that cannot be split is a
+# poor example of a dataset.
+hcn,-1,hnc,1,14.4
+hnco,-1,hocn,1,24.0

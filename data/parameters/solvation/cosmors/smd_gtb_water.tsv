@@ -1,0 +1,61 @@
+# SMD CDS surface tensions (water set)
+# Provenance: reference/cpcmx (grimme-lab/CPCM-X v1.1.0, LGPL-3.0-or-later),
+# DB/gtb/smd_h2o -- fitted against the `gtb` route of
+# src/cpcmx/qc_calc.f90:134, i.e. a TURBOMOLE ridft COSMO single point
+# (libxc 117 + 130, vDZP, RI-J, gridsize 1) seeded with the standalone
+# gtb program's P-gTB density, stopped after 2 SCF iterations and
+# 2-point extrapolated.  NOT fitted to this crate's g-xTB Mulliken
+# charges on a SWIG cavity.
+# SMD water set: no solvent-descriptor blocks, so self-contained.
+# record	key...	value
+sigma_z	br	0.64558780
+sigma_z	c	50.19810472
+sigma_z	cl	10.58550995
+sigma_z	f	-52.11453233
+sigma_z	h	173.72308250
+sigma_z	n	-5.19672493
+sigma_z	o	-30.13006711
+sigma_z	s	22.34642978
+sigma_zz	c	c	-32.12537868
+sigma_zz	h	c	-227.92600938
+sigma_zz	n	c	-10.56014731
+sigma_zz	o	c	29.70145245
+sigma_zz	o	n	109.80767505
+sigma_zz	o	p	-50.67853059
+r_zz	c	br	2.30000000
+r_zz	c	c	1.84000000
+r_zz	c	cl	2.10000000
+r_zz	c	f	1.84000000
+r_zz	c	h	1.55000000
+r_zz	c	i	2.60000000
+r_zz	c	n	1.84000000
+r_zz	c	o	1.84000000
+r_zz	c	p	2.20000000
+r_zz	c	s	2.20000000
+r_zz	h	c	1.84000000
+r_zz	h	o	1.55000000
+r_zz	n	c	1.84000000
+r_zz	o	c	1.33000000
+r_zz	o	n	1.50000000
+r_zz	o	o	1.80000000
+r_zz	o	p	2.10000000
+dr_zz	c	br	0.30000000
+dr_zz	c	c	0.30000000
+dr_zz	c	cl	0.30000000
+dr_zz	c	f	0.30000000
+dr_zz	c	h	0.30000000
+dr_zz	c	i	0.30000000
+dr_zz	c	n	0.30000000
+dr_zz	c	o	0.30000000
+dr_zz	c	p	0.30000000
+dr_zz	c	s	0.30000000
+dr_zz	h	c	0.30000000
+dr_zz	h	o	0.30000000
+dr_zz	n	c	0.30000000
+dr_zz	o	c	0.10000000
+dr_zz	o	f	0.30000000
+dr_zz	o	n	0.30000000
+dr_zz	o	o	0.30000000
+sigma_nc3	125.52639513
+r_nc3	1.12250000
+dr_nc3	0.06500000

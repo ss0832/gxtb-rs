@@ -1,0 +1,82 @@
+{
+ "id": "A052_H2Te",
+ "set": "distorted",
+ "tier": "A",
+ "formula": "H2Te",
+ "charge": 0,
+ "uhf": 0,
+ "note": "H2Te; bonds compressed 15% from a nominal reference; C2v closed shell",
+ "source": "validation/oracle/structures/A052_H2Te.xyz (tools/scripts/make_oracle_structures.py)",
+ "program": {
+  "name": "xtb 6.7.1 (26dd68d) with --gxtb: g-xTB v2.0.1 (preliminary)",
+  "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+  "date": "2026-09-27"
+ },
+ "input": {
+  "geometry": {
+   "symbols": [
+    "Te",
+    "H",
+    "H"
+   ],
+   "angstrom": [
+    [
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     0.9991310666,
+     0.0,
+     0.9939132768
+    ],
+    [
+     -0.9991310666,
+     0.0,
+     0.9939132768
+    ]
+   ]
+  },
+  "command": "A052_H2Te.xyz --gxtb --chrg 0 --norestart --grad --acc 0.001",
+  "seconds": 0.03,
+  "core_increment_eh": -264.4959993705,
+  "dispersion_eh": 1.3346467472692e-06,
+  "electronic_eh": -4.6136451454484,
+  "total_eh": -269.1096431813,
+  "homo_lumo_gap_eh": 0.3248094,
+  "normal_termination": true,
+  "wavefunction": "restricted",
+  "fragments_detected": 1,
+  "dipole_au": [
+   -0.0,
+   0.0,
+   0.54918
+  ],
+  "dipole_norm_au": 0.54918,
+  "dipole_debye": 1.395875,
+  "engrad_total_eh": -269.109643181302,
+  "gradient_eh_per_bohr": [
+   [
+    -0.0,
+    -0.0,
+    0.202231958924
+   ],
+   [
+    -0.106596719698,
+    0.0,
+    -0.101115979462
+   ],
+   [
+    0.106596719698,
+    0.0,
+    -0.101115979462
+   ]
+  ],
+  "charges": [
+   -0.20079559,
+   0.10039779,
+   0.10039779
+  ],
+  "official_accuracy": "0.001"
+ }
+}

@@ -1,0 +1,4 @@
+case	repeat	entries	bitwise_equal	max_abs_error	relative_to_max_abs_reference	worst_flat_index	provenance_equal	text_equal	gradient_run_energy_abs_error_eh
+fc3_h2_1_molecule_1	0	216	False	2.77555756156289135e-17	3.2419864712426246e-17	2	True	False	
+fc3_h2_1_molecule_1	1	216	False	2.77555756156289135e-17	3.2419864712426246e-17	2	True	False	
+fc3_h2_1_molecule_1	2	216	False	2.77555756156289135e-17	3.2419864712426246e-17	2	True	False	

@@ -1,0 +1,106 @@
+{
+ "id": "A032_GeH4",
+ "set": "distorted",
+ "tier": "A",
+ "formula": "GeH4",
+ "charge": 0,
+ "uhf": 0,
+ "note": "GeH4; bonds compressed 12% from a nominal reference; Td closed shell",
+ "source": "validation/oracle/structures/A032_GeH4.xyz (tools/scripts/make_oracle_structures.py)",
+ "program": {
+  "name": "xtb 6.7.1 (26dd68d) with --gxtb: g-xTB v2.0.1 (preliminary)",
+  "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+  "date": "2026-09-27"
+ },
+ "input": {
+  "geometry": {
+   "symbols": [
+    "Ge",
+    "H",
+    "H",
+    "H",
+    "H"
+   ],
+   "angstrom": [
+    [
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     0.7748040613,
+     0.7748040613,
+     0.7748040613
+    ],
+    [
+     0.7748040613,
+     -0.7748040613,
+     -0.7748040613
+    ],
+    [
+     -0.7748040613,
+     0.7748040613,
+     -0.7748040613
+    ],
+    [
+     -0.7748040613,
+     -0.7748040613,
+     0.7748040613
+    ]
+   ]
+  },
+  "command": "A032_GeH4.xyz --gxtb --chrg 0 --norestart --grad --acc 0.001",
+  "seconds": 0.02,
+  "core_increment_eh": -2074.5999461596,
+  "dispersion_eh": 4.2925668294432e-05,
+  "electronic_eh": -4.5973263541627,
+  "total_eh": -2079.1972295881,
+  "homo_lumo_gap_eh": 0.5123003,
+  "normal_termination": true,
+  "wavefunction": "restricted",
+  "fragments_detected": 1,
+  "dipole_au": [
+   0.0,
+   0.0,
+   0.0
+  ],
+  "dipole_norm_au": 0.0,
+  "dipole_debye": 0.0,
+  "engrad_total_eh": -2079.197229588095,
+  "gradient_eh_per_bohr": [
+   [
+    0.0,
+    0.0,
+    0.0
+   ],
+   [
+    -0.052146491373,
+    -0.052146491373,
+    -0.052146491372
+   ],
+   [
+    -0.052146491373,
+    0.052146491373,
+    0.052146491372
+   ],
+   [
+    0.052146491373,
+    -0.052146491373,
+    0.052146491372
+   ],
+   [
+    0.052146491373,
+    0.052146491373,
+    -0.052146491372
+   ]
+  ],
+  "charges": [
+   0.00893018,
+   -0.00223255,
+   -0.00223255,
+   -0.00223255,
+   -0.00223255
+  ],
+  "official_accuracy": "0.001"
+ }
+}

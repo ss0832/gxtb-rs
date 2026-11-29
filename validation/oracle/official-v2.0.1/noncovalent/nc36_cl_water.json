@@ -1,0 +1,193 @@
+{
+ "id": "nc36_cl_water",
+ "set": "noncovalent",
+ "name": "Cl- - water",
+ "charge": -1,
+ "uhf": 0,
+ "source": "PubChem 3D monomers placed by oracle160.py",
+ "program": {
+  "name": "xtb 6.7.1 (26dd68d) with --gxtb: g-xTB v2.0.1 (preliminary), grimme-lab/g-xtb release",
+  "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+  "date": "2026-09-27T02:35:36+00:00"
+ },
+ "input": {
+  "geometry": {
+   "symbols": [
+    "O",
+    "H",
+    "H",
+    "Cl"
+   ],
+   "angstrom": [
+    [
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     0.2774,
+     0.8929,
+     0.2544
+    ],
+    [
+     0.6068,
+     -0.2383,
+     -0.7169
+    ],
+    [
+     0.9072107868,
+     2.92014604,
+     0.8319914353
+    ]
+   ]
+  },
+  "command": "nc36_cl_water.input.xyz --gxtb --chrg -1 --norestart --grad --acc 0.001",
+  "seconds": 0.02,
+  "core_increment_eh": -524.285696261,
+  "dispersion_eh": -1.3428744421238e-05,
+  "electronic_eh": -12.434140841685,
+  "total_eh": -536.71985053143,
+  "homo_lumo_gap_eh": 0.6229559,
+  "normal_termination": true,
+  "homo_eh_per_spin": [
+   -0.1703923
+  ],
+  "lumo_eh_per_spin": [
+   0.4525636
+  ],
+  "homo_lumo_gap_per_spin_eh": [
+   0.6229559
+  ],
+  "wavefunction": "restricted",
+  "fragments_detected": 2,
+  "dipole_au": [
+   -1.000722,
+   -4.674678,
+   -1.762346
+  ],
+  "dipole_norm_au": 5.095088,
+  "dipole_debye": 12.950423,
+  "engrad_total_eh": -536.719850531429,
+  "gradient_eh_per_bohr": [
+   [
+    -0.000142793398,
+    0.023807979871,
+    0.013970069935
+   ],
+   [
+    -0.003632809304,
+    -0.023852265427,
+    -0.01039670672
+   ],
+   [
+    0.004414191392,
+    -0.001384887888,
+    -0.005012539094
+   ],
+   [
+    -0.00063858869,
+    0.001429173444,
+    0.001439175879
+   ]
+  ],
+  "charges": [
+   -0.70870813,
+   0.37022168,
+   0.30004344,
+   -0.96155699
+  ]
+ },
+ "optimization": {
+  "command": "nc36_cl_water.input.xyz --gxtb --chrg -1 --norestart --opt tight",
+  "converged": true,
+  "seconds": 0.05,
+  "cycles": 7
+ },
+ "optimized": {
+  "geometry": {
+   "symbols": [
+    "O",
+    "H",
+    "H",
+    "Cl"
+   ],
+   "angstrom": [
+    [
+     0.0019761223,
+     -0.0261497491,
+     -0.017078399
+    ],
+    [
+     0.1918226669,
+     0.8943434351,
+     0.3368153665
+    ],
+    [
+     0.6629706327,
+     -0.1300801443,
+     -0.7075620694
+    ],
+    [
+     0.9346413649,
+     2.8366324983,
+     0.7573165372
+    ]
+   ]
+  },
+  "command": "nc36_cl_water.optimized.xyz --gxtb --chrg -1 --norestart --grad --acc 0.001",
+  "seconds": 0.02,
+  "core_increment_eh": -524.285696261,
+  "dispersion_eh": -8.5193189867773e-06,
+  "electronic_eh": -12.435830100224,
+  "total_eh": -536.72153488054,
+  "homo_lumo_gap_eh": 0.6150751,
+  "normal_termination": true,
+  "homo_eh_per_spin": [
+   -0.1734041
+  ],
+  "lumo_eh_per_spin": [
+   0.441671
+  ],
+  "homo_lumo_gap_per_spin_eh": [
+   0.6150751
+  ],
+  "wavefunction": "restricted",
+  "fragments_detected": 2,
+  "dipole_au": [
+   -1.053714,
+   -4.353279,
+   -1.525079
+  ],
+  "dipole_norm_au": 4.731513,
+  "dipole_debye": 12.026307,
+  "engrad_total_eh": -536.721534880543,
+  "gradient_eh_per_bohr": [
+   [
+    -0.000163475192,
+    0.000113543721,
+    0.00022180974
+   ],
+   [
+    -5.031923e-05,
+    3.5854318e-05,
+    6.8799574e-05
+   ],
+   [
+    0.00022462007,
+    -0.000117346155,
+    -0.000282304973
+   ],
+   [
+    -1.0825648e-05,
+    -3.2051884e-05,
+    -8.304341e-06
+   ]
+  ],
+  "charges": [
+   -0.72250905,
+   0.36729775,
+   0.30421127,
+   -0.94899997
+  ]
+ }
+}

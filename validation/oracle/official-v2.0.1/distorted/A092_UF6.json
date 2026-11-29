@@ -1,0 +1,130 @@
+{
+ "id": "A092_UF6",
+ "set": "distorted",
+ "tier": "A",
+ "formula": "F6U",
+ "charge": 0,
+ "uhf": 0,
+ "note": "UF6; bonds compressed 12% from a nominal reference; U(VI) f0 singlet",
+ "source": "validation/oracle/structures/A092_UF6.xyz (tools/scripts/make_oracle_structures.py)",
+ "program": {
+  "name": "xtb 6.7.1 (26dd68d) with --gxtb: g-xTB v2.0.1 (preliminary)",
+  "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+  "date": "2026-09-27"
+ },
+ "input": {
+  "geometry": {
+   "symbols": [
+    "U",
+    "F",
+    "F",
+    "F",
+    "F",
+    "F",
+    "F"
+   ],
+   "angstrom": [
+    [
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     1.75648,
+     0.0,
+     0.0
+    ],
+    [
+     -1.75648,
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     1.75648,
+     0.0
+    ],
+    [
+     0.0,
+     -1.75648,
+     0.0
+    ],
+    [
+     0.0,
+     0.0,
+     1.75648
+    ],
+    [
+     0.0,
+     0.0,
+     -1.75648
+    ]
+   ]
+  },
+  "command": "A092_UF6.xyz --gxtb --chrg 0 --norestart --grad --acc 0.001",
+  "seconds": 0.05,
+  "core_increment_eh": -1026.8252071966,
+  "dispersion_eh": 0.00043679688732194,
+  "electronic_eh": -49.399122167984,
+  "total_eh": -1076.2238925677,
+  "homo_lumo_gap_eh": 0.3911424,
+  "normal_termination": true,
+  "wavefunction": "restricted",
+  "fragments_detected": 1,
+  "dipole_au": [
+   0.0,
+   0.0,
+   -0.0
+  ],
+  "dipole_norm_au": 0.0,
+  "dipole_debye": 0.0,
+  "engrad_total_eh": -1076.223892567696,
+  "gradient_eh_per_bohr": [
+   [
+    0.0,
+    0.0,
+    -0.0
+   ],
+   [
+    -0.115354609623,
+    -0.0,
+    -0.0
+   ],
+   [
+    0.115354609623,
+    -0.0,
+    0.0
+   ],
+   [
+    0.0,
+    -0.115354609626,
+    0.0
+   ],
+   [
+    0.0,
+    0.115354609626,
+    0.0
+   ],
+   [
+    -0.0,
+    0.0,
+    -0.115354609622
+   ],
+   [
+    0.0,
+    0.0,
+    0.115354609622
+   ]
+  ],
+  "charges": [
+   1.98520979,
+   -0.3308683,
+   -0.3308683,
+   -0.3308683,
+   -0.3308683,
+   -0.3308683,
+   -0.3308683
+  ],
+  "official_accuracy": "0.001"
+ }
+}

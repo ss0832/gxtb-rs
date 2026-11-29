@@ -1,0 +1,86 @@
+gamma(-0.090000; 0.030000, 0.030000, 0.030000) / a.u. [experimental]: the second hyperpolarizability at these arguments
+  omega_sigma = 0.09000000 Eh = 2.4490 eV, the sum of the three inputs BY CONSTRUCTION and re-checked in floating point; what is genuinely ASSERTED is the three PAIRING-frequency equalities that follow from it (theory section 24.3) - without them a pairing would not be one frequency-consistent object
+  first-order legs oscillate at -0.090000 +0.030000 +0.030000 +0.030000 Eh; the six second-order pairs at -0.060000 -0.060000 -0.060000 +0.060000 +0.060000 +0.060000 Eh
+  lowest RPA excitation omega_1 = 0.65806235 Eh = 17.9068 eV; the WORST object frequency sits 0.568062 Eh from it (every object was tested before any response solve)
+  tensor gamma[a][b][c][d], one 3x3 block (rows = c, columns = d) per (a, b):
+    (x, x):
+              0.185598        -0.000000        -0.000000
+             -0.000000        -0.916095         0.000000
+             -0.000000         0.000000        -0.429861
+    (x, y):
+             -0.000000        -0.916095         0.000000
+             -0.916095         0.000000        -0.000000
+              0.000000        -0.000000         0.000000
+    (x, z):
+             -0.000000         0.000000        -0.429861
+              0.000000        -0.000000         0.000000
+             -0.429861         0.000000        -0.000000
+    (y, x):
+             -0.000000        -0.908809         0.000000
+             -0.908809         0.000000        -0.000000
+              0.000000        -0.000000         0.000000
+    (y, y):
+             -0.908809         0.000000        -0.000000
+              0.000000        -3.501242         0.000000
+             -0.000000         0.000000         7.240017
+    (y, z):
+              0.000000        -0.000000         0.000000
+             -0.000000         0.000000         7.240017
+              0.000000         7.240017        -0.000000
+    (z, x):
+             -0.000000         0.000000        -0.424600
+              0.000000         0.000000         0.000000
+             -0.424600         0.000000         0.000000
+    (z, y):
+              0.000000         0.000000         0.000000
+              0.000000         0.000000         7.225554
+              0.000000         7.225554        -0.000000
+    (z, z):
+             -0.424600         0.000000         0.000000
+              0.000000         7.225554        -0.000000
+              0.000000        -0.000000         9.924343
+  max |gamma| = 9.924343e0, isotropic average = 3.678981e0 a.u., 15 response solves, worst relative solver residual 2.948e-15
+  input-leg permutation residual 8.949e-17 (the three INPUT legs permuted WITH their frequencies - the assembly imposes this structurally, so it is a GATE)
+  output-leg permutation residual 0.000e0 - the LOSSLESS overall permutation symmetry, which is just as true of the exact response but is NOT imposed by the 2n+2 assembly, so it is MEASURED rather than gated. It is testable only when an input leg carries the output's signed frequency, which of the four processes only the optical Kerr effect does; there it grows as w^2 and is an OPEN QUESTION recorded in theory 24.6, not a passing gate. An exact zero here means the arguments give nothing to compare, not that the identity was checked
+  Kleinman (full 24-permutation) residual 1.457e-3 - at finite frequency this is a DISPERSION measure, not an error: it is the amount by which the tensor depends on WHICH leg carries which frequency, and it vanishes as the arguments go static
+  provenance: Analytic
+MODEL [gamma(w)] gamma(-0.090000; 0.030000, 0.030000, 0.030000) with omega_sigma = 0.090000 Eh, the sum of the inputs by construction; what is ASSERTED is the three PAIRING-frequency equalities that follow from it, without which a pairing would not be one frequency-consistent object. The objects solved are first-order leg 0 at |w| = 0.090000, first-order leg 1 at |w| = 0.030000, first-order leg 2 at |w| = 0.030000, first-order leg 3 at |w| = 0.030000, second-order pair (0,1) at |w| = 0.060000, second-order pair (0,2) at |w| = 0.060000, second-order pair (0,3) at |w| = 0.060000, second-order pair (1,2) at |w| = 0.060000, second-order pair (1,3) at |w| = 0.060000, second-order pair (2,3) at |w| = 0.060000 (theory 24.3); every leg enters the assembly through its SIGNED response U(+-w) = Z +- w Delta^-1 Z and every pair with its odd sector (theory 24.10). Kleinman symmetry is NOT expected at finite frequency and its residual 1.457e-3 is reported as DISPERSION. The INPUT-leg permutation residual 8.949e-17 IS a gate (the assembly imposes it); the OUTPUT-leg (lossless overall permutation) residual 0.000e0 is MEASURED - the 2n+2 assembly does not impose it, so it checks the solves and the signed legs rather than the arithmetic (theory 24.10.6)
+gxtb-rs explicit energy report
+unit.energy = Eh
+unit.gradient = Eh/bohr
+atoms = 3
+charge = 0
+multiplicity = 1
+increment = -69.427417220700
+repulsion = 0.337737202925
+eht_h0 = -3.852042383923
+acp = -2.394235779917
+first_order_charge = 0.087616469031
+second_order_charge = 0.048791470599
+aes_multipole = 0.004037937714
+spin = 0.000000000000
+third_order_charge = 0.001465806302
+fourth_order_charge = 0.000138334752
+fock_mfx = -1.243562809100
+onsite_ofx = 0.000000000000
+onsite_vsh = 0.000000000000
+d4srev = -0.000042999575
+dispersion = 0.000000283326
+external_field = 0.000000000000
+total = -76.437513688565
+
+molecular multipoles (primitive Cartesian, origin = centre of mass at 0.000000 0.000000 0.097636 bohr):
+dipole_au =      -0.000000      -0.000000      -0.883613  |mu| = 0.883613 au (2.245921 D)
+dipole_com_au = X=      0.000000 Y=      0.000000 Z=     -0.883613  |mu| = 0.883613 au
+quadrupole_au = XX=     -5.587811 YY=     -3.797872 ZZ=     -4.730644 XY=      0.000000 XZ=      0.000000 YZ=      0.000000  |Q| = 8.247815 au
+octupole_au = XXX=      0.000000 YYY=      0.000000 ZZZ=     -0.065321 XXY=      0.000000 XXZ=      0.143434 XYY=      0.000000 XZZ=      0.000000 YYZ=     -1.039901 YZZ=      0.000000 XYZ=      0.000000  |O| = 1.819388 au
+hexadecapole_au = XXXX=    -17.411041 YYYY=    -21.961952 ZZZZ=    -20.483203 XXXY=      0.000000 XXXZ=      0.000000 XXYY=     -7.093284 XXZZ=     -6.453640 XYYY=      0.000000 XZZZ=      0.000000 YYYZ=      0.000000 YYZZ=     -6.177212 YZZZ=      0.000000 XXYZ=      0.000000 XYYZ=      0.000000 XYZZ=      0.000000  |H| = 44.561933 au
+
+gradient
+   1   1.5245616301e-31  -5.8779828357e-17    3.1329273821e-4
+   2   8.7834507969e-17   -5.0705457486e-3   -1.5664636911e-4
+   3  -8.7834507969e-17    5.0705457486e-3   -1.5664636911e-4
+
+homo = -0.42708852 Eh (-11.6217 eV)
+lumo = 0.31089309 Eh (8.4598 eV)
+homo_lumo_gap = 0.73798160 Eh (20.0815 eV)

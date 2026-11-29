@@ -1,0 +1,94 @@
+{
+ "id": "A070_YbCl3",
+ "set": "distorted",
+ "tier": "A",
+ "formula": "Cl3Yb",
+ "charge": 0,
+ "uhf": 1,
+ "note": "YbCl3; bonds compressed 15% from a nominal reference; Yb(III) f13 high spin",
+ "source": "validation/oracle/structures/A070_YbCl3.xyz (tools/scripts/make_oracle_structures.py)",
+ "program": {
+  "name": "xtb 6.7.1 (26dd68d) with --gxtb: g-xTB v2.0.1 (preliminary)",
+  "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+  "date": "2026-09-27"
+ },
+ "input": {
+  "geometry": {
+   "symbols": [
+    "Yb",
+    "Cl",
+    "Cl",
+    "Cl"
+   ],
+   "angstrom": [
+    [
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     1.9975,
+     0.0,
+     0.0
+    ],
+    [
+     -0.99875,
+     1.7298857441,
+     0.0
+    ],
+    [
+     -0.99875,
+     -1.7298857441,
+     0.0
+    ]
+   ]
+  },
+  "command": "A070_YbCl3.xyz --gxtb --chrg 0 --uhf 1 --norestart --grad --acc 0.001",
+  "seconds": 0.06,
+  "core_increment_eh": -2514.94105309,
+  "dispersion_eh": 7.1284345880093e-05,
+  "electronic_eh": -24.205387573472,
+  "total_eh": -2539.1463693791,
+  "homo_lumo_gap_eh": 0.3520823,
+  "normal_termination": true,
+  "wavefunction": "unrestricted",
+  "fragments_detected": 1,
+  "dipole_au": [
+   0.0,
+   -0.0,
+   -0.0
+  ],
+  "dipole_norm_au": 0.0,
+  "dipole_debye": 0.0,
+  "engrad_total_eh": -2539.146369379126,
+  "gradient_eh_per_bohr": [
+   [
+    4.8e-11,
+    -0.0,
+    -0.0
+   ],
+   [
+    -0.274775350917,
+    -0.0,
+    -0.0
+   ],
+   [
+    0.137387675434,
+    -0.23796243419,
+    0.0
+   ],
+   [
+    0.137387675434,
+    0.23796243419,
+    -0.0
+   ]
+  ],
+  "charges": [
+   1.71847729,
+   -0.57282576,
+   -0.57282576,
+   -0.57282576
+  ],
+  "official_accuracy": "0.001"
+ }
+}

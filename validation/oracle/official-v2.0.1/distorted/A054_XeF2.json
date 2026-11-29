@@ -1,0 +1,82 @@
+{
+ "id": "A054_XeF2",
+ "set": "distorted",
+ "tier": "A",
+ "formula": "F2Xe",
+ "charge": 0,
+ "uhf": 0,
+ "note": "XeF2; bonds compressed 20% from a nominal reference; D_inf_h closed shell",
+ "source": "validation/oracle/structures/A054_XeF2.xyz (tools/scripts/make_oracle_structures.py)",
+ "program": {
+  "name": "xtb 6.7.1 (26dd68d) with --gxtb: g-xTB v2.0.1 (preliminary)",
+  "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+  "date": "2026-09-27"
+ },
+ "input": {
+  "geometry": {
+   "symbols": [
+    "Xe",
+    "F",
+    "F"
+   ],
+   "angstrom": [
+    [
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0,
+     1.5816
+    ],
+    [
+     0.0,
+     0.0,
+     -1.5816
+    ]
+   ]
+  },
+  "command": "A054_XeF2.xyz --gxtb --chrg 0 --norestart --grad --acc 0.001",
+  "seconds": 0.04,
+  "core_increment_eh": -508.3718139902,
+  "dispersion_eh": -4.0350998137598e-06,
+  "electronic_eh": -20.383172714041,
+  "total_eh": -528.75499073934,
+  "homo_lumo_gap_eh": 0.5571742,
+  "normal_termination": true,
+  "wavefunction": "restricted",
+  "fragments_detected": 1,
+  "dipole_au": [
+   -0.0,
+   0.0,
+   0.0
+  ],
+  "dipole_norm_au": 0.0,
+  "dipole_debye": 0.0,
+  "engrad_total_eh": -528.75499073934,
+  "gradient_eh_per_bohr": [
+   [
+    0.0,
+    0.0,
+    0.0
+   ],
+   [
+    -0.0,
+    0.0,
+    -0.378060756973
+   ],
+   [
+    -0.0,
+    -0.0,
+    0.378060756973
+   ]
+  ],
+  "charges": [
+   0.88804974,
+   -0.44402487,
+   -0.44402487
+  ],
+  "official_accuracy": "0.001"
+ }
+}

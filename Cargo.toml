@@ -1,0 +1,185 @@
+[package]
+name = "gxtb-rs"
+version = "0.5.1"
+edition = "2024"
+autoexamples = false
+authors = ["ss0832 <highlighty876@gmail.com>"]
+license = "GPL-3.0-or-later"
+description = "Independent Rust implementation of the g-xTB tight-binding method (unofficial)"
+repository = "https://github.com/ss0832/Rust-g-xTB"
+readme = "README.md"
+keywords = ["chemistry", "quantum-chemistry", "tight-binding", "semiempirical", "xtb"]
+categories = ["science", "simulation"]
+# Uses Rust 2024 edition features and let-else/let-chains as stabilized there.
+# 1.87, not the edition floor 1.85: `usize::is_multiple_of` (used in the k-SCF
+# and basis validation) stabilized in 1.87, so 1.85/1.86 do not compile this.
+rust-version = "1.87"
+# Distribution policy: omit dot-prefixed directories at every depth.
+exclude = ["**/.*/**", "**/__pycache__/**", "**/*.pyc"]
+
+[lib]
+name = "gxtb_rs"
+path = "src/lib.rs"
+crate-type = ["rlib", "cdylib"]
+
+[[bin]]
+name = "gxtb-rs"
+path = "src/main.rs"
+
+[[bin]]
+# Training and evaluation, included in every standard installation.
+# Renamed from `nn_train` in this change; the
+# old name is gone, not aliased, so a script that used it fails loudly instead
+# of running a command that no longer takes the same arguments.
+name = "gxtb-rs-train"
+path = "src/bin/gxtb_rs_train.rs"
+
+[[example]]
+# Developer program; lives in `tools/` with the rest of them.
+name = "forces_check"
+path = "tools/forces_check.rs"
+
+[[example]]
+# Developer program; lives with the oracle data it regenerates.
+name = "oracle_run"
+path = "validation/oracle/scripts/oracle_run.rs"
+
+[[example]]
+# Developer program; lives in `tools/` with the rest of them.
+name = "scaling_probe"
+path = "tools/scaling_probe.rs"
+
+[[example]]
+# Developer program; lives in `tools/` with the rest of them.
+name = "sn2_ts"
+path = "tools/sn2_ts.rs"
+
+[[example]]
+# Developer program; lives in `tools/` with the rest of them.
+name = "stress_bisect"
+path = "tools/stress_bisect.rs"
+
+[features]
+default = []
+# Python extension module (PyO3 + numpy). Build with
+# `maturin develop --release --features python`.
+python = ["dep:pyo3", "dep:numpy"]
+# Retained as an empty compatibility flag for older build commands.
+# Training, dataset parsing and both CLIs are always compiled.
+train = []
+
+[dependencies]
+faer = "0.24"
+# The SIMD layer faer itself dispatches on (already in the lock file through
+# faer): the network's depthwise channel sweeps use it for run-time selected
+# vector instructions without `unsafe` (src/nn/simd.rs).
+pulp = "0.22"
+rayon = "1.10"
+pyo3 = { version = "0.23", features = ["extension-module", "abi3-py39"], optional = true }
+numpy = { version = "0.23", optional = true }
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+
+[build-dependencies]
+serde_json = "1"
+sha2 = "0.10"
+
+[dev-dependencies]
+# Already a normal dependency; declared again here so the INTEGRATION tests can
+# build a pool of a chosen size. `tests/thread_determinism.rs` runs the same
+# periodic pipeline under several pool sizes and asserts bit-identity, which is
+# only expressible with `ThreadPoolBuilder`, and an integration test does not
+# link the library's own dependencies.
+rayon = "1.10"
+# Same reason. `tests/spin_orbit_angular.rs` measures the Wigner rotation built by
+# `spin::angular` against the PRODUCTION overlap integrals — the one gate that
+# ties the angular momentum operator to the crate's own AO convention — and
+# that matrix is complex.
+faer = "0.24"
+
+# Keep optimized source installations within a small build-memory budget.
+# More codegen units reduce the size of each LLVM optimization module.
+# Use one Cargo job as well; pip sets it through pyproject.toml.
+[profile.release]
+opt-level = 3
+codegen-units = 64
+lto = false
+debug = 0
+incremental = false
+
+[lints.rust]
+# `unsafe` is forbidden for EVERY target of this package (library, both
+# binaries, examples, integration tests): cargo passes this table to rustc
+# as `-F unsafe_code`, and `forbid` cannot be relaxed from inside the source
+# -- an `#[allow(unsafe_code)]` anywhere is a hard error. The crate-root
+# `#![forbid(unsafe_code)]` in src/lib.rs only ever covered the library and
+# could itself be edited away; this line is the policy, and
+# tests/unsafe_policy.rs pins it. Dependencies compile with their own
+# settings (faer/rayon/pyo3/numpy contain unsafe by necessity); auditing
+# them is a separate tool's job (cargo geiger / cargo deny).
+unsafe_code = "forbid"
+
+[lints.clippy]
+# Numeric-kernel style choices, allowed by design:
+# - explicit index loops keep the accumulation order visible and auditable in
+#   the tensor contractions (rewriting to iterators risks silent reordering in
+#   review even when the emitted code is identical);
+# - physics kernels legitimately take many scalar parameters;
+# - float literals keep full reference precision as documentation even when
+#   the nearest double has fewer digits.
+needless_range_loop = "allow"
+too_many_arguments = "allow"
+excessive_precision = "allow"
+type_complexity = "allow"
+# `options.scf.verbose = ...` style nested-field setup on a ~40-field options
+# struct has no struct-update equivalent and reads better than rebuilding the
+# whole literal.
+field_reassign_with_default = "allow"
+# `!(x > 0.0)`-style input-validation guards are deliberate NaN traps: the
+# negated comparison is TRUE for NaN, so a NaN radius/step/dielectric is
+# rejected, where the lint's "clearer" `x <= 0.0` would silently accept it.
+neg_cmp_op_on_partial_ord = "allow"
+# New public sections are appended at a module's end, after its long-standing
+# test module; relocating hundreds of lines to satisfy this lint would swamp
+# review diffs in files whose numerics are gated on bit parity.
+items_after_test_module = "allow"
+
+[[example]]
+name = "anharmonic_benchmark048"
+path = "tools/examples/anharmonic_benchmark048.rs"
+
+[[example]]
+name = "diagnose_hessian_symmetry"
+path = "tools/examples/diagnose_hessian_symmetry.rs"
+
+[[example]]
+name = "diagnose_lif_kopt"
+path = "tools/examples/diagnose_lif_kopt.rs"
+
+[[example]]
+name = "diagnose_offgrid_gap"
+path = "tools/examples/diagnose_offgrid_gap.rs"
+
+[[example]]
+name = "diagnose_orthogonal_interpolation"
+path = "tools/examples/diagnose_orthogonal_interpolation.rs"
+
+[[example]]
+name = "diagnose_periodic_hessian"
+path = "tools/examples/diagnose_periodic_hessian.rs"
+
+[[example]]
+name = "diagnose_wannier_resolution"
+path = "tools/examples/diagnose_wannier_resolution.rs"
+
+[[example]]
+name = "floquet_model"
+path = "tools/examples/floquet_model.rs"
+
+[[example]]
+name = "floquet_scc_response"
+path = "tools/examples/floquet_scc_response.rs"
+
+[[example]]
+name = "ionic_semicore"
+path = "tools/examples/ionic_semicore.rs"

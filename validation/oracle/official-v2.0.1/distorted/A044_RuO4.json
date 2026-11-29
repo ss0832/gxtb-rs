@@ -1,0 +1,106 @@
+{
+ "id": "A044_RuO4",
+ "set": "distorted",
+ "tier": "A",
+ "formula": "O4Ru",
+ "charge": 0,
+ "uhf": 0,
+ "note": "RuO4; bonds compressed 12% from a nominal reference; Ru(VIII) d0 singlet",
+ "source": "validation/oracle/structures/A044_RuO4.xyz (tools/scripts/make_oracle_structures.py)",
+ "program": {
+  "name": "xtb 6.7.1 (26dd68d) with --gxtb: g-xTB v2.0.1 (preliminary)",
+  "binary_sha256": "1b4e30b68ed4e88b4075f60d97f4756ee440fe92d3294cc20826d53f8121cd26",
+  "date": "2026-09-27"
+ },
+ "input": {
+  "geometry": {
+   "symbols": [
+    "Ru",
+    "O",
+    "O",
+    "O",
+    "O"
+   ],
+   "angstrom": [
+    [
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     0.8667644121,
+     0.8667644121,
+     0.8667644121
+    ],
+    [
+     0.8667644121,
+     -0.8667644121,
+     -0.8667644121
+    ],
+    [
+     -0.8667644121,
+     0.8667644121,
+     -0.8667644121
+    ],
+    [
+     -0.8667644121,
+     -0.8667644121,
+     0.8667644121
+    ]
+   ]
+  },
+  "command": "A044_RuO4.xyz --gxtb --chrg 0 --norestart --grad --acc 0.001",
+  "seconds": 0.06,
+  "core_increment_eh": -369.1427155417,
+  "dispersion_eh": 0.00015856942600413,
+  "electronic_eh": -26.33771803544,
+  "total_eh": -395.48027500771,
+  "homo_lumo_gap_eh": 0.3729812,
+  "normal_termination": true,
+  "wavefunction": "restricted",
+  "fragments_detected": 1,
+  "dipole_au": [
+   -0.0,
+   0.0,
+   0.0
+  ],
+  "dipole_norm_au": 0.0,
+  "dipole_debye": 0.0,
+  "engrad_total_eh": -395.480275007714,
+  "gradient_eh_per_bohr": [
+   [
+    -6e-12,
+    0.0,
+    1e-12
+   ],
+   [
+    -0.159596522408,
+    -0.159596522409,
+    -0.159596522409
+   ],
+   [
+    -0.159596522408,
+    0.159596522408,
+    0.159596522409
+   ],
+   [
+    0.159596522411,
+    -0.15959652241,
+    0.159596522411
+   ],
+   [
+    0.159596522412,
+    0.15959652241,
+    -0.159596522411
+   ]
+  ],
+  "charges": [
+   2.26069245,
+   -0.56517311,
+   -0.56517311,
+   -0.56517311,
+   -0.56517311
+  ],
+  "official_accuracy": "0.001"
+ }
+}
