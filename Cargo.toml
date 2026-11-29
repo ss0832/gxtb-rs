@@ -1,6 +1,6 @@
 [package]
 name = "gxtb-rs"
-version = "0.5.1"
+version = "0.5.2"
 edition = "2024"
 autoexamples = false
 authors = ["ss0832 <highlighty876@gmail.com>"]

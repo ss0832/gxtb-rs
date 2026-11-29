@@ -6,6 +6,11 @@ caveat in the README applies to every release.
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-11-29
+
+- Include the required Cargo build module when creating a Git repository from
+  the source release. Generated files under build directories remain ignored.
+
 ## [0.5.1] - 2026-11-29
 
 - Convert ASE mechanical and electronic results at the API boundary. Energies,
