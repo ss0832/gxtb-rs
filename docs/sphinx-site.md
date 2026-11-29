@@ -1,39 +1,72 @@
 # Build the documentation site
 
-Use Python 3.11 or newer and a Rust toolchain supported by the package.
-The site reads the repository's Markdown guides and imports the compiled
-Python extension and ASE calculator. Its generated reference combines live
-CLI help with the source signatures and result types. Rustdoc is built from
-the public library and included in the HTML.
+The site can be generated without installing gxtb-rs or compiling the Rust
+library. Use Python 3.11 or newer, Sphinx and MyST. The version displayed by
+the site comes from `Cargo.toml` in the current checkout.
 
-From the project root, create an isolated environment and install the
-documentation tools and the local package with its ASE extra.
+The existing reference generator reads Python source files and type stubs
+with the standard-library `ast` module. It regenerates the Python and ASE
+reference sections and reuses the recorded command-line help in
+`docs/reference.md`. Neither the native extension nor ASE is imported.
+The committed `docs/reference.md` must retain its CLI section markers.
+
+## Local build
+
+From the repository root, create an isolated documentation environment:
 
 ```sh
 python -m venv .venv
 . .venv/bin/activate
-python -m pip install -r docs/sphinx/requirements.txt '.[ase]'
-RUSTDOCFLAGS="-D warnings" cargo doc --locked --lib --no-deps --target-dir target/site-rust
-python -m sphinx -W -n --keep-going -b html docs target/site
+python -m pip install -r docs/sphinx/requirements.txt
+python tools/scripts/gen_reference_docs.py
+python -m sphinx -T -W -n --keep-going -b html docs target/site
 ```
 
-On Windows, activate with `.venv\Scripts\Activate.ps1` in PowerShell and set
-`$env:RUSTDOCFLAGS = '-D warnings'` before the Cargo command. Open
-`target/site/index.html` after a successful build.
-To preview the site with its search assets over HTTP, run
+On Windows PowerShell, activate the environment with
+`.venv\Scripts\Activate.ps1` instead of `. .venv/bin/activate`. The remaining
+Python commands are the same.
+
+Open `target/site/index.html` after a successful build. To preview the site
+with its search assets over HTTP, run
 `python -m http.server --bind 127.0.0.1 --directory target/site` and visit
 `http://127.0.0.1:8000/`.
+
+The source-only API generation updates `docs/reference.md` in the checkout.
+Run `python tools/scripts/gen_reference_docs.py --check` to check that the
+committed reference is current. This check does not validate whether the
+recorded CLI help matches a newly compiled binary.
 
 ## Read the Docs
 
 Connect the repository to Read the Docs and select the branch or tag to
-build. The version 2 configuration selects Python and Rust, installs the
-checkout with ASE, and builds Rustdoc before Sphinx. Site builds use the
-checkout under documentation, so the setup works before publication to
-PyPI. The repository must be accessible to the Read the Docs project.
+build. The version 2 configuration installs only the documentation
+requirements, regenerates the API reference in `pre_build`, and builds the
+HTML with Sphinx. Sphinx warnings remain fatal.
+
+No Rust toolchain, Cargo build, Rustdoc, Maturin, NumPy, ASE or installation
+of gxtb-rs is required for the website. The repository must be accessible to
+the Read the Docs project. The generated API reference is included in the
+site, but live autodoc introspection and bundled Rustdoc HTML are not used.
+
+## Refresh the CLI help or build Rustdoc separately
+
+When CLI options change, a developer with a matching compiled binary can
+refresh the recorded help outside the website build:
+
+```sh
+gxtb-rs --help-all > help.txt
+python tools/scripts/gen_reference_docs.py --cli-help help.txt
+```
+
+Review and commit the updated `docs/reference.md`. The website reuses that
+snapshot without running the binary.
+
+Developers who need the full Rust API documentation may build it separately
+with `cargo doc --locked --lib --no-deps`. This is not a site-build step.
+
+References:
 
 - [Read the Docs configuration version 2](https://docs.readthedocs.com/platform/stable/config-file/v2.html)
-- [Sphinx autodoc](https://www.sphinx-doc.org/en/master/usage/extensions/autodoc.html)
+- [Read the Docs build customization](https://docs.readthedocs.com/platform/stable/build-customization.html)
 - [MyST cross-references](https://myst-parser.readthedocs.io/en/latest/syntax/cross-referencing.html)
 - [Cargo doc](https://doc.rust-lang.org/cargo/commands/cargo-doc.html)
-
