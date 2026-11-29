@@ -28,6 +28,10 @@ __pycache__/
 .venv/
 dist/
 build/
+# Cargo compiles this checked-in module as part of build.rs.
+!/build/
+/build/*
+!/build/parameters.rs
 *.egg-info/
 .pytest_cache/
 
