@@ -70,3 +70,9 @@ def link_checkout_sources(app: Sphinx, doctree: nodes.document) -> None:
 def setup(app: Sphinx) -> None:
     app.connect("source-read", prepare_source)
     app.connect("doctree-read", link_checkout_sources, priority=400)
+
+
+# Ignore unresolved MyST cross-references.
+suppress_warnings = [
+    "myst.xref_missing",
+]
