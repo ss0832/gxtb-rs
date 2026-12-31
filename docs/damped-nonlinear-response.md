@@ -45,7 +45,7 @@ below the first excitation. A nonstatic lossless calculation uses a
 collisionless fixed-occupation limit even when a signed sum vanishes.
 An entirely static request takes the isothermal derivative. The same
 order dependence follows from the switched-field density equation in Section II.B of
-[Mandal et al., Quantum Geometry Induced Third Order Nonlinear Transport Responses](https://arxiv.org/html/2310.19092v3#S2.SS2).
+[Mandal et al., Phys. Rev. B 110, 195131 (2024)](https://doi.org/10.1103/PhysRevB.110.195131), [preprint, section II](https://arxiv.org/html/2310.19092v3#S2.SS2).
 
 ## Equations and diagnostics
 
@@ -141,12 +141,13 @@ The experimental iterated q-vSZP basis has a separate fixed-point response.
 metric, respectively. Requests on that basis receive a diagnostic naming
 the needed response order.
 
-Post-SCF CPCM-X supports undamped static α, β and γ for an integer-occupied
-collinear conductor reference. The field Taylor coefficients of the
-converged conductor charges determine the additive restoring derivatives.
-The static α and β also support thermal occupations.
-Finite frequencies and damping require a time-dependent prescription for
-that restoring free energy. [Solvation model and derivatives](solvation.md#4-derivatives--the-order-actually-reached).
+Post-SCF CPCM-X adds its restoring free energy to α, β and γ of a collinear
+conductor reference at integer or thermal occupation. Without a frequency or
+width the field Taylor coefficients of the converged conductor charges give the
+derivatives of the static free energy. With one, the added term is the
+derivative of the time-averaged restoring free energy over the driven conductor
+density, evaluated through one more static response leg. Both agree as the
+frequency and the width vanish at integer occupation. [Solvation model and derivatives](solvation.md#4-derivatives--the-order-actually-reached).
 
 The continuum models follow the charge-response constructions of G. Sigalov, P. Scheffel and A. Onufriev, *J. Chem. Phys.* **122**, 094511 (2005), and M. Cossi, N. Rega, G. Scalmani and V. Barone, *J. Comput. Chem.* **24**, 669–681 (2003). The conclusion about higher field derivatives follows from the quadratic charge functional in this implementation at fixed geometry and dielectric constant. The displaced-field checks differentiate independently converged first hyperpolarizabilities. [Sigalov et al.](https://doi.org/10.1063/1.1857811) · [Cossi et al.](https://doi.org/10.1002/jcc.10189).
 

@@ -29,7 +29,7 @@ class ElasticMethods:
         2n+1 tensor (design §7 (strain response)): six Voigt strain CPHF solves, no finite
         difference in the value, with the measured 'interchange_asymmetry'
         beside it. ``finite_difference=True`` -- and any configuration the
-        analytic route refuses by name (open shell, an external field,
+        analytic route refuses by name (an external field,
         solvation, a finite etemp, the iterated basis) -- takes the central
         difference of the analytic stress instead, with 'route_reason' saying
         which. ``relax_ions=True`` gives the relaxed-ion tensor. Periodic
@@ -49,7 +49,7 @@ class ElasticMethods:
             finite_difference=bool(finite_difference),
             **extra,
             **self._response_conditions(**response_controls),
-            **self._scf_conditions(periodic=True),
+            **self._scf_conditions(periodic=True, allow_nn=True),
         ))
 
 
@@ -86,7 +86,7 @@ class ElasticMethods:
             uhf=self.uhf,
             params=self.params,
             **extra,
-            **self._scf_conditions(periodic=True),
+            **self._scf_conditions(periodic=True, allow_nn=True),
         ))
 
 
@@ -118,7 +118,7 @@ class ElasticMethods:
             uhf=self.uhf,
             params=self.params,
             **extra,
-            **self._scf_conditions(periodic=True),
+            **self._scf_conditions(periodic=True, allow_nn=True),
         ))
 
 
@@ -160,7 +160,7 @@ class ElasticMethods:
             uhf=self.uhf,
             params=self.params,
             **self._response_conditions(**response_controls),
-            **self._scf_conditions(periodic=True),
+            **self._scf_conditions(periodic=True, allow_nn=True),
         ))
 
 
@@ -213,7 +213,7 @@ class ElasticMethods:
             uhf=self.uhf,
             params=self.params,
             **extra,
-            **self._scf_conditions(periodic=True),
+            **self._scf_conditions(periodic=True, allow_nn=True),
         ))
 
 
@@ -245,6 +245,8 @@ class ElasticMethods:
         ``electrostriction_replication`` adds ``result["field_derivative"]``
         at fixed Cartesian electric field, including electrostriction, volume
         and signed polarization transport contributions.
+
+        ``inner_step`` and ``outer_step`` are strains (no unit).
         """
         numbers, positions, cell = self._periodic_arrays(atoms, "get_piezo_higher")
         grid = self._grid_for("get_piezo_higher", replication, self.phonon_replication)
@@ -273,7 +275,7 @@ class ElasticMethods:
             uhf=self.uhf,
             params=self.params,
             **extra,
-            **self._scf_conditions(periodic=True),
+            **self._scf_conditions(periodic=True, allow_nn=True),
         ))
 
 
@@ -297,7 +299,8 @@ class ElasticMethods:
         Read ``volume_diagnostics`` for each child solver's convergence,
         warnings and refusal reason. Only stable, converged volumes enter a
         fit. ``refused_volumes`` contains the imaginary frequencies, and
-        ``refused_temperatures`` explains unsuccessful minima. Requires 3D PBC.
+        ``refused_temperatures`` explains unsuccessful minima. ``temperatures``
+        are in kelvin. Requires 3D PBC.
         """
         numbers, positions, cell = self._periodic_arrays(atoms, "get_quasi_harmonic")
         grid = self.phonon_replication if replication is None else replication
@@ -317,7 +320,7 @@ class ElasticMethods:
             uhf=self.uhf,
             params=self.params,
             **extra,
-            **self._scf_conditions(periodic=True),
+            **self._scf_conditions(periodic=True, allow_nn=True),
         ))
 
 
@@ -365,7 +368,7 @@ class ElasticMethods:
             params=self.params,
             **extra,
             **self._response_conditions(**response_controls),
-            **self._scf_conditions(periodic=True),
+            **self._scf_conditions(periodic=True, allow_nn=True),
         ))
 
 
@@ -393,7 +396,7 @@ class ElasticMethods:
             charge=self.charge,
             uhf=self.uhf,
             params=self.params,
-            **self._scf_conditions(periodic=True),
+            **self._scf_conditions(periodic=True, allow_nn=True),
         ))
 
 
@@ -459,5 +462,5 @@ class ElasticMethods:
             uhf=self.uhf,
             params=self.params,
             **extra,
-            **self._scf_conditions(periodic=True),
+            **self._scf_conditions(periodic=True, allow_nn=True),
         ))

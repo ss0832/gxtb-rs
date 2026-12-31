@@ -43,27 +43,41 @@
 pub mod apt;
 pub mod assembly_2np1;
 pub mod assembly_2np2;
+pub mod axial_null;
+pub mod orientation_rules;
+pub mod pi_orientation;
+pub mod soft_reference;
 pub(crate) mod basis_charge_response;
 pub mod conventions;
 pub mod cubic_force;
 pub mod davidson;
+pub mod degenerate_shell;
+pub mod saddle_reference;
+pub(crate) mod mesh_reference;
 pub mod derivatives;
 pub mod diagnostic;
+pub mod diffuse;
 pub mod dipole;
 pub mod dynamic_beta;
 pub mod dynamic_hyperpolarizability;
 pub(crate) mod dynamic_open_shell;
 pub mod dynamic_polarizability;
+pub(crate) mod excited_geometry;
 pub mod excited_hessian;
 pub mod excited_optimize;
+pub(crate) mod fifth_kernel;
 pub(crate) mod fourth_kernel;
+pub mod generalized_stability;
 pub mod geometry_density;
 pub mod gradient;
+pub mod herzberg_teller;
 pub mod hyper_raman;
 pub mod hyperpolarizability;
 pub(crate) mod kernel;
 pub(crate) mod kernel_geometry;
 pub mod kernel_jet;
+pub(crate) mod metric_davidson;
+pub mod lanczos_spectrum;
 pub mod mrsf;
 pub mod observables;
 pub mod orbital_response;
@@ -73,6 +87,7 @@ pub mod perturbation;
 pub mod polarizability;
 pub mod quartic_force;
 pub mod quartic_force_uhf;
+pub mod slot_spec;
 pub mod raman;
 pub(crate) mod rpa;
 pub mod scalar;
@@ -80,11 +95,14 @@ pub mod second_hyperpolarizability;
 pub mod second_order;
 pub mod solver;
 pub mod solver_config;
+pub mod solvent_smoothness;
 pub mod spinor_polarizability;
 pub mod stability;
 pub mod strain_frame;
 pub mod strain_frozen;
 pub mod strain_response;
+pub(crate) mod strain_response_uhf;
+pub(crate) mod cubic_force_uhf_mixed;
 pub mod taylor_fock;
 pub mod taylor_nuclear;
 pub mod taylor_response;
@@ -93,6 +111,7 @@ pub mod td_response;
 pub use crate::dfpt::{generalized, thermodynamic};
 pub mod tda;
 pub(crate) mod third_derivative;
+pub(crate) mod time_odd_exchange;
 
 use crate::calculator::GxtbCalculator;
 use crate::error::{GxtbError, Result};
@@ -121,6 +140,7 @@ pub use hyperpolarizability::{
     BetaOptions, BetaRoute, DEFAULT_FIELD_STEP, Hyperpolarizability, analytic_beta_applies,
     analytic_hyperpolarizability, field_difference_hyperpolarizability, static_hyperpolarizability,
 };
+pub use lanczos_spectrum::{LanczosSpectrum, LanczosSpectrumOptions, lanczos_spectrum};
 pub use observables::{HfIndexPolicy, ObservableSpec, PerturbationKind};
 pub use parallel_transport::ParallelTransport;
 pub use polarizability::{Polarizability, static_polarizability, static_polarizability_from_state};
@@ -137,6 +157,9 @@ pub use second_order::{
     second_order_pair_response_at_frequency,
 };
 pub use solver_config::ResponseSolverConfig;
+pub use generalized_stability::{
+    GeneralizedReference, follow_external_instability, rotated_spinor_density,
+};
 pub use stability::{
     DescentStep, StabilityAnalysis, StabilityChannel, StabilityExcitation, StabilityOptions,
     StabilityReport, StabilityVerdict, StabilizeOptions, StabilizeReport, stability,
@@ -150,6 +173,12 @@ pub use taylor_response::{
 
 /// Hartree → electronvolt.
 pub const HARTREE_TO_EV: f64 = 27.211386245988;
+/// Sent with every excitation of [`TdOptions::include_antisym_exchange`].
+pub const TIME_ODD_EXCHANGE_WARNING: &str = "WARNING [excitations] RESULT LIKELY WRONG: the \
+    parameters of g-xTB were fitted without the exchange of the antisymmetric transition density \
+    in excitations, and the energies and strengths with it have not been compared with reference \
+    data";
+
 /// `λ(nm) = NM_PER_HARTREE / ω(Eh)`.
 pub const NM_PER_HARTREE: f64 = 45.56335252907;
 
@@ -182,10 +211,13 @@ pub struct TdOptions {
     pub tolerance: f64,
     /// Davidson iteration cap.
     pub max_iterations: usize,
-    /// Research flag (THEORY.md §2): swap the direct exchange to the
-    /// trace-pairing kernel `K₁` acting on the FULL transition density.
-    /// Default `false` = the TD-DFTB-consistent zero-antisymmetric-exchange
-    /// convention.
+    /// Let the exchange act on the antisymmetric part of the transition
+    /// density too, in the index order of the g-xTB exchange (THEORY.md §2):
+    /// `A` then holds the whole electron–hole attraction and `A − B` is no
+    /// longer diagonal. TDA and RPA, closed and open shell. The accuracy of
+    /// the resulting energies has not been assessed, and each run warns that they
+    /// are likely wrong. Default `false`, the
+    /// TD-DFTB convention of zero antisymmetric exchange.
     pub include_antisym_exchange: bool,
 }
 
@@ -219,7 +251,7 @@ impl TdaEngineOptions {
             n_states: options.n_states,
             tolerance: options.tolerance,
             max_iterations: options.max_iterations,
-            max_subspace: (8 * options.n_states.max(4)).max(48),
+            max_subspace: options.n_states.max(4).saturating_mul(8).max(48),
             block_buffer: 3,
             include_antisym_exchange: options.include_antisym_exchange,
         }
@@ -266,9 +298,12 @@ pub struct TdState {
     pub dominant: Vec<TdTransition>,
     /// Full amplitude vector in the THEORY.md §1 flat layout
     /// (`k = i_pos·n_virt + a_pos`; open shell: α block then β block) —
-    /// consumed by downstream analyses. TDA: `X`. RPA: `X+Y` (recover
-    /// `X−Y = ω·Δε⁻¹·(X+Y)` elementwise; `(A−B)` is diagonal by convention).
+    /// consumed by downstream analyses. TDA: `X`. RPA: `X+Y`.
     pub amplitudes: Vec<f64>,
+    /// The vector that contracts with anti-Hermitian operators, in the layout
+    /// of [`Self::amplitudes`]. TDA: `X`. RPA: `X−Y = ω·(A−B)⁻¹·(X+Y)`, with
+    /// `⟨X+Y|X−Y⟩ = 1`.
+    pub velocity_amplitudes: Vec<f64>,
 }
 
 impl TdState {
@@ -315,7 +350,7 @@ pub fn excitations(
     scf_options: &GeneratedScfOptions,
     td: &TdOptions,
 ) -> Result<TdResult> {
-    let mut options = scf_options.clone();
+    let mut options = crate::nn::path::fitted(scf_options, molecule)?;
     options.include_derivative_buffers = false;
     let mut generated = calculator.generate_scf_state(molecule, options.clone())?;
     excitations_from_state(&mut generated, &options, td)
@@ -356,6 +391,9 @@ fn excitations_from_state_impl(
     // space is spanned by aufbau occupied-virtual pairs, so a smeared
     // reference would diagonalise the wrong occupation structure.
     refuse_smeared_reference(&generated.electronic_state, "the TD excitation spectrum")?;
+    if td.include_antisym_exchange {
+        crate::diagnostics::warning_sink::emit(TIME_ODD_EXCHANGE_WARNING);
+    }
     if generated.electronic_state.alpha_density.is_some() {
         return excitations_from_state_unrestricted(generated, options, td, transitions);
     }
@@ -442,7 +480,7 @@ fn excitations_from_state_impl(
     // (position operator) is ILL-DEFINED, so cells report the VELOCITY gauge
     // only (periodic/THEORY.md §6; the velocity operator ⟨μ|∇|ν⟩ is the
     // lattice-periodic, gauge-safe transition operator) — the length-gauge
-    // moments are zeroed rather than filled with home-only garbage.
+    // moments are zeroed rather than filled with home-only values.
     let velocity_ao = dipole::ao_velocity_matrices(&generated.scc_potential)?;
     let mut dipole_ov = Vec::with_capacity(3);
     let mut velocity_ov = Vec::with_capacity(3);
@@ -521,6 +559,7 @@ fn excitations_from_state_impl(
             oscillator_strength_velocity,
             dominant: entries,
             amplitudes: property_flat.clone(),
+            velocity_amplitudes: velocity_flat.clone(),
         });
     }
     Ok(TdResult {
@@ -552,11 +591,6 @@ fn excitations_from_state_unrestricted(
              open-shell UHF-TDA returns M_s-conserving spin-orbital excitations \
              (leave spin at the Singlet default)"
                 .to_string(),
-        ));
-    }
-    if td.include_antisym_exchange {
-        return Err(GxtbError::InvalidInput(
-            "excitations: include_antisym_exchange is a closed-shell research flag".to_string(),
         ));
     }
     let (alpha_fock, beta_fock, overlap, na, nb, base_alpha, base_beta) = {
@@ -731,6 +765,7 @@ fn excitations_from_state_unrestricted(
             },
             dominant: entries,
             amplitudes: property_flat.clone(),
+            velocity_amplitudes: velocity_flat.clone(),
         });
     }
     Ok(TdResult {

@@ -60,7 +60,7 @@ fn gate(mut request: SolvationRequest, h: f64) {
     // CPCM-X restoring correction's hinges are narrower than the default
     // 2e-4 step resolves (measured: the analytic d3/d4 agree with
     // the h/2 difference to 1e-6 while the h difference sits across a kink,
-    // so the Richardson extrapolation is garbage there), hence the smaller
+    // so the Richardson extrapolation does not hold there), hence the smaller
     // step for the CPCM-X modes.
     let at = |dx| analytic_hessian(&calculator, &molecule(dx), &scf).unwrap()[(3, 3)];
     let (minus, center, plus) = (at(-h), at(0.0), at(h));

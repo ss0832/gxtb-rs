@@ -12,13 +12,12 @@ used as a second source check of every shared explicit value.
 transformation and any local storage padding. DFT-D4 supplies the previously
 missing `eeqbcq/eeqbch` tables. No old extracted values are used as conversion
 inputs or fallbacks, and no original array remains omitted.
-The complete coverage and numerical comparison are recorded in
-`validation/parameters/v0.4.9-comparison.json` and
+The complete coverage and numerical comparison are summarized in
 `docs/axtb-parameter-migration.md`. The data checks do not substitute for
 the still-pending Rust calculation tests.
 
-The historical `axtb-0.2.0-comparison.json` describes the earlier axtb-only
-stage (142 arrays, nine omissions); it is not the final 0.4.9 coverage.
+The earlier axtb-only stage (142 arrays, nine omissions) is not the final
+0.4.9 coverage.
 Independent binary analysis and numerical validation remain part of the
 development history. This notice identifies the current source of the
 specified distributed tables; it does not claim a clean-room history or a
@@ -169,17 +168,48 @@ historical cause has not been established. The values are not adjusted to
 reproduce the old extraction. The default g-xTB reference charges and its
 model-specific coordination-number tables remain sourced from axtb.
 
-## multicharge inspected, not imported
+## multicharge
 
-The supplied `multicharge-0.6.0.zip` was also inspected. Its EEQ-BC 2025
-implementation and elemental fitting coefficients have Apache-2.0 notices,
-but it contains neither the `eeqbcq/eeqbch` D4 reference tables nor
-the complete reference-system geometry/index recipe needed to reproduce
-them. The two tables were subsequently located in DFT-D4 4.3.1 and are
-included from that source. No multicharge code or parameter values are
-imported directly from the supplied multicharge archive by this change.
-The archive identity and inspection scope are recorded in
-`validation/parameters/multicharge-0.6.0-inspection.json`.
+multicharge ([source](https://github.com/grimme-lab/multicharge), Apache-2.0,
+copyright 2021-2026 Sebastian Ehlert) is related to this project in two ways.
+
+**Code.** The molecular EEQ-BC model in `src/formula/eeqbc.rs` follows
+`src/multicharge/model/eeqbc.f90` and `src/multicharge/param.f90` in naming,
+comments, order of operations and the actinide electronegativity overrides.
+It is treated as a modified version of that source. The file header lists the
+changes.
+
+**Values.** The public v0.6.0 tag (commit
+`576f499b49eb57f8c2dc1ba6f7017800f1e332d9`) was compared with the local tables:
+
+| Local table | multicharge table | Result |
+| --- | --- | --- |
+| `src/formula/charge.rs`: `D4_EN_CHI`, `D4_EN_GAM`, `D4_EN_KCN`, `D4_EN_ALP` | `eeq_chi`, `eeq_eta`, `eeq_kcnchi`, `eeq_rad` | bit-identical for Z = 1-86 (344 values) |
+| `charge.tsv`: `eeqbc_avg_cn`; `element.tsv`: `pa_cn_average` | `eeqbc_avg_cn` | bit-identical (103 values in each) |
+| `charge.tsv`: the other EEQ-BC element coefficients | `chi`, `eta`, `rad`, `kcnchi`, `kqchi`, `cap`, `cov_radii` | no equal value |
+
+The four EEQ 2019 arrays also occur, bit-identical, in xtb 6.7.1
+(`src/disp/encharges.f90`, LGPL-3.0-or-later) and in axtb 0.2.0. Their names
+and the form of the coordination-number term match xtb, which suggests xtb as
+the direct source; the import route was not recorded. The current TSV tables
+are generated from axtb, whose specification says that it read the EEQ-BC
+arrays from multicharge symbols in the g-xTB 2.0.1 program.
+
+The numerical comparison is stored in
+`validation/parameters/multicharge-0.6.0-comparison.json` and can be repeated
+with a checkout of the public tag:
+
+```sh
+python3 -B tools/scripts/audit_multicharge_source.py --source /path/to/multicharge
+```
+
+A supplied `multicharge-0.6.0.zip` was inspected during the 0.4.9 import. That
+archive and its inspection record are not available, so it has not been
+compared with the public tag. multicharge does not contain the
+`eeqbcq/eeqbch` D4 reference tables, which come from DFT-D4 4.3.1.
+
+`third_party/licenses/multicharge-0.6.0/` holds the license text and a source
+record.
 
 ## Solvation sources reviewed in the English-only 0.4.10 rebuild
 
@@ -303,3 +333,8 @@ documents in the source distribution and the Python wheel's license metadata. Th
 script and source manifests provide the reproducible route from the pinned
 source data to the generated TSV files; they do not require an axtb/xtb/DFT-D4
 calculation engine or the original g-xTB binary at runtime.
+
+The crates.io package leaves out `third_party/vendor/`, `tools/`, `tests/` and `validation/` to
+stay under the registry's size limit. It keeps this notice, the license texts and the generated
+TSV files. The omitted sources and conversion scripts are in the Python source distribution and
+in the [repository](https://github.com/ss0832/gxtb-rs).

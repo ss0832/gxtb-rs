@@ -9,12 +9,16 @@
 //! An indirect gap is computed over sampled band edges without clamping.
 //! DOS broadening below sampled level spacings reveals those discrete levels.
 //! The returned messages describe sampling and numerical diagnostics.
+//! An open-shell state is reported per spin channel, each with its own Fermi
+//! level: the alpha channel in the report itself, the beta one in
+//! [`BandsDosReport::beta`], one state per band in each density of states.
 
 use std::path::Path;
 
+use crate::dfpt::ground_state::{BlochGroundState, ReferenceChannel};
 use crate::error::{GxtbError, Result};
 use crate::features::ReportLog;
-use crate::integrals::GeneratedScfState;
+use crate::integrals::{GeneratedScfState, KscfBands};
 use crate::molecule::Molecule;
 use crate::periodic::{DensityOfStates, Lattice};
 
@@ -67,6 +71,8 @@ pub struct BandPathData {
 }
 
 /// Band structure and/or DOS of a converged k-point run, with the narration.
+/// Of an open-shell run the fields are those of the alpha channel, and
+/// [`Self::beta`] holds the same report for the beta channel.
 #[derive(Clone, Debug)]
 pub struct BandsDosReport {
     /// The k grid that was sampled.
@@ -103,6 +109,10 @@ pub struct BandsDosReport {
     pub band_path: Option<BandPathData>,
     /// The broadened density of states, when requested.
     pub dos: Option<DensityOfStates>,
+    /// The beta channel of an open-shell run; `None` for a closed shell. Its
+    /// `messages` and `warnings` are empty: the lines of both channels are in
+    /// this report's.
+    pub beta: Option<Box<BandsDosReport>>,
     /// Every line the CLI prints for this report, in order.
     pub messages: Vec<String>,
     /// The subset of `messages` that crossed a threshold.
@@ -146,6 +156,52 @@ pub fn bands_and_dos(
 
     let mut log = ReportLog::new();
     log.say(String::new());
+    let mut channel = |bands: &KscfBands, channel: ReferenceChannel| {
+        channel_report(generated, molecule, primitive_cell, grid, options, bands, channel, &mut log)
+    };
+    let mut report = match generated.kpoint_bands_beta.as_ref() {
+        None => channel(bands, ReferenceChannel::Restricted)?,
+        Some(beta) => {
+            let mut alpha = channel(bands, ReferenceChannel::Alpha)?;
+            alpha.beta = Some(Box::new(channel(beta, ReferenceChannel::Beta)?));
+            alpha
+        }
+    };
+    (report.messages, report.warnings) = log.into_parts();
+    Ok(report)
+}
+
+/// Write one channel's table; the beta table follows the alpha one in the same
+/// file, two blank lines apart.
+fn save_table(destination: &Path, channel: ReferenceChannel, text: &str) -> Result<()> {
+    use std::io::Write;
+    match channel {
+        ReferenceChannel::Restricted => std::fs::write(destination, text)?,
+        ReferenceChannel::Alpha => std::fs::write(destination, format!("# spin alpha\n{text}"))?,
+        ReferenceChannel::Beta => std::fs::OpenOptions::new()
+            .append(true)
+            .open(destination)?
+            .write_all(format!("\n\n# spin beta\n{text}").as_bytes())?,
+    }
+    Ok(())
+}
+
+/// The report of one spin channel (or of a closed shell); its lines go to
+/// `log`.
+#[allow(clippy::too_many_arguments)]
+fn channel_report(
+    generated: &GeneratedScfState,
+    molecule: &Molecule,
+    primitive_cell: Option<&Lattice>,
+    grid: [usize; 3],
+    options: &BandsDosOptions<'_>,
+    bands: &KscfBands,
+    channel: ReferenceChannel,
+    log: &mut ReportLog,
+) -> Result<BandsDosReport> {
+    if channel != ReferenceChannel::Restricted {
+        log.say(format!("spin channel: {}", channel.label()));
+    }
     log.say(format!(
         "k sampling: {}x{}x{} ({} points), E_F = {:.6} Eh ({:.4} eV)",
         grid[0],
@@ -219,9 +275,11 @@ pub fn bands_and_dos(
         })?;
         let vertices = crate::periodic::parse_k_path(spec)?;
         let path = crate::periodic::sample_k_path(cell, &vertices, options.points_per_segment)?;
-        let ground = crate::dfpt::ground_state::BlochGroundState::from_supercell_state(
-            generated, molecule, grid,
-        )?;
+        let ground = if channel == ReferenceChannel::Restricted {
+            BlochGroundState::from_supercell_state(generated, molecule, grid)?
+        } else {
+            BlochGroundState::from_supercell_state_for_spin(generated, molecule, grid, channel)?
+        };
         let centres =
             crate::dfpt::field::primitive_ao_positions(generated, molecule, ground.nao_primitive)?;
         let images = crate::dfpt::dk_sternheimer::BlochImages::of_unaliased_metric(
@@ -268,7 +326,7 @@ pub fn bands_and_dos(
                 }
                 text.push('\n');
             }
-            std::fs::write(destination, text)?;
+            save_table(destination, channel, &text)?;
             log.say(format!(
                 "band structure written to {}",
                 destination.display()
@@ -291,7 +349,7 @@ pub fn bands_and_dos(
         let dos = crate::periodic::density_of_states(
             &bands.band_energies,
             &weights,
-            2.0,
+            channel.f_max(),
             bands.fermi_level,
             options.dos_points,
             broadening,
@@ -312,7 +370,7 @@ pub fn bands_and_dos(
             for (energy, value) in dos.energies.iter().zip(dos.values.iter()) {
                 text.push_str(&format!("{energy:.10} {value:.10}\n"));
             }
-            std::fs::write(destination, text)?;
+            save_table(destination, channel, &text)?;
             log.say(format!(
                 "density of states written to {}",
                 destination.display()
@@ -321,7 +379,6 @@ pub fn bands_and_dos(
         density_of_states = Some(dos);
     }
 
-    let (messages, warnings) = log.into_parts();
     Ok(BandsDosReport {
         kpoint_grid: grid,
         fermi_level: bands.fermi_level,
@@ -338,8 +395,9 @@ pub fn bands_and_dos(
         scf_band_energies: bands.band_energies.clone(),
         band_path,
         dos: density_of_states,
-        messages,
-        warnings,
+        beta: None,
+        messages: Vec::new(),
+        warnings: Vec::new(),
     })
 }
 

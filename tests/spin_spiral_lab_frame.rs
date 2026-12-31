@@ -452,7 +452,7 @@ fn the_commensurate_spiral_dispersion_is_reported() {
 // because a commensurate spiral is a saddle outside its own symmetry sector,
 // so the missing piece is a SYMMETRY-PROJECTED spinor SCF."
 //
-// Two traps shape the gates below, and this project has already been bitten by
+// Two traps shape the gates below, and this project has already been affected by
 // both in other stages.
 //
 // (a) A NON-COLLINEAR routine that quietly reuses a collinear object agrees

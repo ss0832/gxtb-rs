@@ -9,6 +9,7 @@ from typing import TypedDict
 
 import numpy as np
 import pytest
+from _ase_native import in_atomic_units
 from gxtb_rs import gxtb_native
 from gxtb_rs import gxtb_rs as raw
 
@@ -71,14 +72,17 @@ def test_mcd_rpa_native_and_ase_match_pyo3():
         scf_residual_tol=SETTINGS["scf_residual_tol"],
     )
     with pytest.warns(UserWarning, match=MODEL):
-        expected = _lines(raw.mcd(NUMBERS, POSITIONS, params=PARAMS, **SETTINGS))
+        reference = raw.mcd(NUMBERS, POSITIONS, params=PARAMS, **SETTINGS)
+    expected = _lines(reference)
     with pytest.warns(UserWarning, match=MODEL):
         native = _lines(gxtb_native.mcd(NUMBERS, POSITIONS, params=PARAMS, **SETTINGS))
     atoms = ase.Atoms(numbers=NUMBERS, positions=POSITIONS * Bohr)
     with pytest.warns(UserWarning, match=MODEL):
-        from_ase = _lines(calculator.get_mcd(atoms, n_states=4, method="rpa"))
+        from_ase = calculator.get_mcd(atoms, n_states=4, method="rpa")
     np.testing.assert_equal(native, expected)
-    np.testing.assert_allclose(from_ase, expected, rtol=1e-9, atol=1e-11)
+    np.testing.assert_allclose(
+        _lines(in_atomic_units(from_ase, reference)), expected, rtol=1e-9, atol=1e-11
+    )
 
 
 @pytest.mark.skipif(
@@ -174,7 +178,9 @@ def test_collinear_mcd_public_surfaces(method, tmp_path):
     expected = _collinear_lines(raw_result)
     np.testing.assert_equal(_collinear_lines(native), expected)
     np.testing.assert_allclose(
-        _collinear_lines(from_ase), expected, rtol=1e-9, atol=1e-11
+        _collinear_lines(in_atomic_units(from_ase, raw_result)),
+        expected,
+        rtol=1e-9, atol=1e-11
     )
     if (binary := os.environ.get("GXTB_RS_BIN")) is not None:
         xyz = tmp_path / "nh2.xyz"

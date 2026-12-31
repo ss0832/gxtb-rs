@@ -24,7 +24,8 @@ pub use analytic::{DiagnosticGeometry, TaylorCoefficient, TaylorDirection};
 mod polarization;
 #[path = "diagnostic_magnetic.rs"]
 mod magnetic;
-pub(crate) use magnetic::magnetic_gamma_scf;
+pub use magnetic::FluxNumerators;
+pub(crate) use magnetic::{MagneticScfRequest, magnetic_gamma_scf};
 
 type ComplexMatrix = Vec<Vec<[f64; 2]>>;
 
@@ -35,11 +36,16 @@ type ComplexMatrix = Vec<Vec<[f64; 2]>>;
 pub enum DiagnosticRequest {
     MagneticGammaScf {
         geometry: DiagnosticGeometry,
-        flux_numerator: i64,
+        flux_numerator: FluxNumerators,
         flux_denominator: usize,
+        #[serde(default = "first_plane")]
         plane: [usize; 2],
+        #[serde(default = "gamma_grid")]
+        mesh: [usize; 3],
         #[serde(default)]
         include_acp: bool,
+        #[serde(default)]
+        include_multipoles: bool,
     },
     ConverseNmr {
         geometry: DiagnosticGeometry,
@@ -317,6 +323,8 @@ pub enum DiagnosticResult {
         flux_numerator: i64,
         flux_denominator: usize,
         plane: [usize; 2],
+        lattice_transform: [[i64; 3]; 3],
+        momentum_mesh: [usize; 3],
         magnetic_replication: [usize; 3],
         primitive_plane_area_bohr2: f64,
         magnetic_field_atomic_units: [f64; 3],
@@ -336,6 +344,7 @@ pub enum DiagnosticResult {
         zero_field_metric_difference: f64,
         zero_field_core_difference_hartree: f64,
         acp_included: bool,
+        multipoles_included: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         zero_field_acp_projector_difference: Option<f64>,
         warnings: Vec<String>,
@@ -435,11 +444,20 @@ pub fn response_diagnostic(request: DiagnosticRequest) -> Result<DiagnosticResul
             flux_numerator,
             flux_denominator,
             plane,
+            mesh,
             include_acp,
+            include_multipoles,
         } => {
             let (calc, molecule, mut scf) = geometry.setup()?;
             scf.include_acp = include_acp;
-            magnetic_gamma_scf(&calc, &molecule, scf, flux_numerator, flux_denominator, plane)
+            let request = MagneticScfRequest {
+                numerators: flux_numerator,
+                denominator: flux_denominator,
+                plane,
+                mesh,
+                include_multipoles,
+            };
+            magnetic_gamma_scf(&calc, &molecule, scf, &request)
         }
         DiagnosticRequest::ConverseNmr {
             geometry,
@@ -683,6 +701,10 @@ pub fn response_diagnostic_toml(request: &str) -> Result<DiagnosticResult> {
 
 fn invalid(message: &str) -> GxtbError {
     GxtbError::InvalidInput(format!("response diagnostic: {message}"))
+}
+
+fn first_plane() -> [usize; 2] {
+    [0, 1]
 }
 
 fn gamma_grid() -> [usize; 3] {

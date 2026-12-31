@@ -74,13 +74,17 @@ impl FloquetSpectrum {
     }
 }
 
-/// A restricted, integer-filled molecular independent-particle reference.
+/// An integer-filled molecular independent-particle reference: a restricted
+/// closed shell (two electrons per occupied orbital) or one spin channel of an
+/// unrestricted determinant (one electron per occupied spin orbital).
 pub struct FrozenFloquetModel {
     energies: Vec<f64>,
     occupied: usize,
     coupling: [Matrix; 3],
     /// S*C maps MO residuals into the original generalized AO equation.
     metric_orbitals: Matrix,
+    /// Electrons per occupied orbital: 2 for a closed shell, 1 for a spin channel.
+    occupancy: f64,
 }
 
 fn invalid(message: &str) -> GxtbError {
@@ -112,16 +116,81 @@ impl FrozenFloquetModel {
                 ));
             }
         }
+        Self::diagonalize(overlap, fock, field_operators, electrons / 2, 2.0)
+    }
+
+    /// One spin channel of an unrestricted determinant: `electrons` singly
+    /// occupied spin orbitals of the spin Fock operator. Field operators are
+    /// +dF/dE, which for the external field is the same for both spins.
+    pub fn from_spin_channel(
+        overlap: &Matrix,
+        fock: &Matrix,
+        field_operators: &[Matrix; 3],
+        electrons: usize,
+    ) -> Result<Self> {
+        let n = overlap.nrows();
+        if electrons == 0 || electrons >= n {
+            return Err(invalid(
+                "a spin channel with an occupied and a virtual orbital is required",
+            ));
+        }
+        Self::validate_matrices(overlap, fock, field_operators)?;
+        Self::diagonalize(overlap, fock, field_operators, electrons, 1.0)
+    }
+
+    fn validate_matrices(
+        overlap: &Matrix,
+        fock: &Matrix,
+        field_operators: &[Matrix; 3],
+    ) -> Result<()> {
+        let n = overlap.nrows();
+        for op in [overlap, fock].into_iter().chain(field_operators) {
+            if op.nrows() != n
+                || op.ncols() != n
+                || !op.is_symmetric(1e-11)
+                || op.data().iter().any(|x| !x.is_finite())
+            {
+                return Err(invalid(
+                    "the AO matrices must be finite and symmetric with matching dimensions",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn diagonalize(
+        overlap: &Matrix,
+        fock: &Matrix,
+        field_operators: &[Matrix; 3],
+        occupied: usize,
+        occupancy: f64,
+    ) -> Result<Self> {
         let eig = generalized_symmetric_eigen(fock, overlap)?;
         let ct = eig.vectors.transpose();
         let transform = |op: &Matrix| ct.mul(op)?.mul(&eig.vectors);
         let [x, y, z] = field_operators;
         Ok(Self {
             energies: eig.values,
-            occupied: electrons / 2,
+            occupied,
             coupling: [transform(x)?, transform(y)?, transform(z)?],
             metric_orbitals: overlap.mul(&eig.vectors)?,
+            occupancy,
         })
+    }
+
+    /// Electrons per occupied orbital (2 restricted, 1 for a spin channel).
+    pub fn occupancy(&self) -> f64 {
+        self.occupancy
+    }
+
+    /// Field-free orbital energies of the reference.
+    pub fn field_free_energies(&self) -> &[f64] {
+        &self.energies
+    }
+
+    /// Number of occupied (spin) orbitals.
+    pub fn occupied_count(&self) -> usize {
+        self.occupied
     }
 
     /// Extract the actual electric-field perturbation and check the ground-state filling.
@@ -373,7 +442,7 @@ impl FrozenFloquetModel {
                     for a in 0..occ {
                         for i in 0..n {
                             for j in 0..n {
-                                *value -= 2.
+                                *value -= self.occupancy
                                     * amplitudes[(b * n + i, a)]
                                     * op[(i, j)]
                                     * amplitudes[((b + k) * n + j, a)];
@@ -388,7 +457,7 @@ impl FrozenFloquetModel {
         }
         let rectified_dipole = std::array::from_fn(|axis| {
             harmonics_real[0][axis]
-                + 2. * (0..occ).map(|i| self.coupling[axis][(i, i)]).sum::<f64>()
+                + self.occupancy * (0..occ).map(|i| self.coupling[axis][(i, i)]).sum::<f64>()
         });
         // The periodic parts of distinct physical states must remain orthonormal at each time.
         let samples = 8 * opts.cutoff + 1;
@@ -427,7 +496,8 @@ impl FrozenFloquetModel {
                     }
                 }
             }
-            max_charge_error = max_charge_error.max((2. * trace - 2. * occ as f64).abs());
+            max_charge_error = max_charge_error
+                .max((self.occupancy * trace - self.occupancy * occ as f64).abs());
         }
         let quasienergies = all_quasienergies[..occ].to_vec();
         Ok(FloquetSpectrum {
@@ -440,7 +510,7 @@ impl FrozenFloquetModel {
             all_quasienergies,
             field_free_energies: self.energies.clone(),
             photon_indices: photons,
-            virtual_population: 2.
+            virtual_population: self.occupancy
                 * orbital
                     .iter()
                     .map(|row| row[occ..].iter().sum::<f64>())
@@ -454,7 +524,7 @@ impl FrozenFloquetModel {
             boundary_weight,
             max_charge_error,
             min_continuation_overlap: min_overlap,
-            electron_count: 2 * occ,
+            electron_count: (self.occupancy as usize) * occ,
         })
     }
 }
@@ -517,4 +587,199 @@ fn matched_columns(overlap: &Matrix) -> Vec<usize> {
         }
     }
     columns
+}
+
+/// Frozen Floquet response of an unrestricted (open-shell) molecular
+/// determinant. Each spin channel is an independent frozen Sambe problem with
+/// its own spin Fock operator and one electron per occupied spin orbital; the
+/// external length-gauge coupling `+dF/dE` is spin independent. Observables
+/// add over the channels. A closed-shell unrestricted reference reproduces
+/// the restricted model.
+pub struct UnrestrictedFloquetModel {
+    /// Alpha then beta. A channel without electrons is `None`.
+    channels: [Option<FrozenFloquetModel>; 2],
+}
+
+/// Spin-resolved frozen Floquet spectrum and its spin-summed observables.
+#[derive(Clone, Debug)]
+pub struct UnrestrictedFloquetSpectrum {
+    pub alpha: Option<FloquetSpectrum>,
+    pub beta: Option<FloquetSpectrum>,
+    /// Spin-summed electronic dipole coefficients for exp(+i*l*omega*t).
+    pub harmonics_real: Vec<[f64; 3]>,
+    pub harmonics_imag: Vec<[f64; 3]>,
+    pub rectified_dipole: [f64; 3],
+    pub virtual_population: f64,
+    pub electron_count: usize,
+}
+
+impl UnrestrictedFloquetSpectrum {
+    pub fn converged(&self) -> bool {
+        [&self.alpha, &self.beta]
+            .into_iter()
+            .flatten()
+            .all(FloquetSpectrum::converged)
+    }
+
+    fn combine(alpha: Option<FloquetSpectrum>, beta: Option<FloquetSpectrum>) -> Result<Self> {
+        let parts: Vec<&FloquetSpectrum> = [&alpha, &beta].into_iter().flatten().collect();
+        let first = parts
+            .first()
+            .ok_or_else(|| invalid("an unrestricted reference needs at least one electron"))?;
+        let orders = first.harmonics_real.len();
+        let mut real = vec![[0.0; 3]; orders];
+        let mut imag = vec![[0.0; 3]; orders];
+        let mut rectified = [0.0; 3];
+        let mut virtual_population = 0.0;
+        let mut electrons = 0;
+        for part in &parts {
+            for k in 0..orders {
+                for axis in 0..3 {
+                    real[k][axis] += part.harmonics_real[k][axis];
+                    imag[k][axis] += part.harmonics_imag[k][axis];
+                }
+            }
+            for axis in 0..3 {
+                rectified[axis] += part.rectified_dipole[axis];
+            }
+            virtual_population += part.virtual_population;
+            electrons += part.electron_count;
+        }
+        Ok(Self {
+            alpha,
+            beta,
+            harmonics_real: real,
+            harmonics_imag: imag,
+            rectified_dipole: rectified,
+            virtual_population,
+            electron_count: electrons,
+        })
+    }
+}
+
+impl UnrestrictedFloquetModel {
+    /// Build both spin channels from AO matrices. `electrons = [Nα, Nβ]`.
+    pub fn from_ao(
+        overlap: &Matrix,
+        focks: [&Matrix; 2],
+        field_operators: &[Matrix; 3],
+        electrons: [usize; 2],
+    ) -> Result<Self> {
+        let channel = |spin: usize| -> Result<Option<FrozenFloquetModel>> {
+            if electrons[spin] == 0 {
+                return Ok(None);
+            }
+            FrozenFloquetModel::from_spin_channel(
+                overlap,
+                focks[spin],
+                field_operators,
+                electrons[spin],
+            )
+            .map(Some)
+        };
+        let channels = [channel(0)?, channel(1)?];
+        if channels.iter().all(Option::is_none) {
+            return Err(invalid("an unrestricted reference needs at least one electron"));
+        }
+        Ok(Self { channels })
+    }
+
+    /// Extract the spin Fock operators and the field operator of a converged
+    /// zero-temperature unrestricted molecular state and check that each spin
+    /// density is the spectral projector of its own Fock operator.
+    pub fn from_state(
+        calculator: &GxtbCalculator,
+        molecule: &Molecule,
+        options: &GeneratedScfOptions,
+        state: &GeneratedScfState,
+    ) -> Result<Self> {
+        let Some(unrestricted) = state.unrestricted_scf.as_ref() else {
+            return Err(invalid(
+                "an unrestricted SCF reference is required; use the restricted model for closed shells",
+            ));
+        };
+        if molecule.cell().is_some()
+            || state.scf.dc.is_some()
+            || unrestricted.dc.is_some()
+            || options.resolved_electronic_kt() != 0.0
+        {
+            return Err(invalid(
+                "a molecular unrestricted determinant with zero electronic temperature is required",
+            ));
+        }
+        if !state.scf.converged || !state.scc_converged || !unrestricted.converged {
+            return Err(invalid("a converged SCF and SCC reference is required"));
+        }
+        let context = ResponseContext {
+            calculator,
+            molecule,
+            options,
+            state,
+            density: &state.scf.density,
+        };
+        let operator = |i| match ElectricField::new(i).first_order(&context)?.fock {
+            AoBlocks::Molecular(m) => Ok(m),
+            _ => Err(invalid("expected a molecular electric-field operator")),
+        };
+        let operators = [operator(0)?, operator(1)?, operator(2)?];
+        let count = |density: &Matrix| -> Result<usize> {
+            let electrons = density.trace_product(&state.overlap)?;
+            if !electrons.is_finite() || (electrons - electrons.round()).abs() > 1e-7 {
+                return Err(invalid("each spin density must have integer trace"));
+            }
+            Ok(electrons.round() as usize)
+        };
+        let electrons = [
+            count(&unrestricted.alpha_density)?,
+            count(&unrestricted.beta_density)?,
+        ];
+        let model = Self::from_ao(
+            &state.overlap,
+            [&unrestricted.alpha_fock, &unrestricted.beta_fock],
+            &operators,
+            electrons,
+        )?;
+        for (channel, density) in model
+            .channels
+            .iter()
+            .zip([&unrestricted.alpha_density, &unrestricted.beta_density])
+        {
+            let Some(channel) = channel else { continue };
+            let sc = &channel.metric_orbitals;
+            let density_mo = sc.transpose().mul(density)?.mul(sc)?;
+            for i in 0..density_mo.nrows() {
+                for j in 0..density_mo.ncols() {
+                    let target = if i == j && i < channel.occupied { 1.0 } else { 0.0 };
+                    if (density_mo[(i, j)] - target).abs() > 2e-6 {
+                        return Err(invalid(
+                            "a spin density differs from the aufbau projector of its Fock operator",
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(model)
+    }
+
+    /// The alpha and beta channel models (`None` for an empty channel).
+    pub fn channels(&self) -> [Option<&FrozenFloquetModel>; 2] {
+        [self.channels[0].as_ref(), self.channels[1].as_ref()]
+    }
+
+    /// Monochromatic drive: both channels follow their occupied branches.
+    pub fn solve(&self, options: &FloquetOptions) -> Result<UnrestrictedFloquetSpectrum> {
+        let solve = |c: &Option<FrozenFloquetModel>| c.as_ref().map(|m| m.solve(options)).transpose();
+        UnrestrictedFloquetSpectrum::combine(solve(&self.channels[0])?, solve(&self.channels[1])?)
+    }
+
+    /// Commensurate multicolor drive with an optional static bias.
+    pub fn solve_periodic(
+        &self,
+        options: &multitone::PeriodicDriveOptions,
+    ) -> Result<UnrestrictedFloquetSpectrum> {
+        let solve = |c: &Option<FrozenFloquetModel>| {
+            c.as_ref().map(|m| m.solve_periodic(options)).transpose()
+        };
+        UnrestrictedFloquetSpectrum::combine(solve(&self.channels[0])?, solve(&self.channels[1])?)
+    }
 }

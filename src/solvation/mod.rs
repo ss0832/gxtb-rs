@@ -73,9 +73,7 @@
 //! * both CPCM-X modes dispatch to `cpcmx_post::mixed_nuclear_derivatives`,
 //!   the analytic Taylor polarization of the restoring free energy, because
 //!   the restoring term is NOT quadratic in the charges and the polynomial
-//!   kernel would silently omit its third and fourth density derivatives
-//!   (`quadratic_jet::require_polynomial_kernel` refuses that route by
-//!   name).
+//!   kernel would silently omit its third and fourth density derivatives.
 //!
 //! Orders 1 and 2 are analytic for every row: the ALPB `F_R` chain since
 //! the generic solvation value paths and the CPCM / CPCM-X ones since the Jet-valued CPCM-X charges follow-up, so no
@@ -103,6 +101,7 @@ mod elements;
 pub mod cpcm;
 pub mod cpcmx;
 pub(crate) mod cpcmx_post;
+pub(crate) mod restoring_strength;
 pub mod gb;
 pub mod lebedev;
 pub mod model;
@@ -223,7 +222,7 @@ pub enum SolvationMethod {
 /// force chain and the CPSCF kernel serve both models through one code path.
 /// The enum exists because the states genuinely differ beyond that contract
 /// (Born radii and surface areas for ALPB, cavity diagnostics for CPCM), and
-/// pretending one struct fits both would leave fields that lie.
+/// using one struct for both would leave fields that do not apply.
 #[derive(Clone, Debug)]
 pub enum SolvationState {
     Alpb(AlpbState),

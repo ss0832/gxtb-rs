@@ -49,6 +49,143 @@ pub struct IonicEnergyGradient {
     pub excitation_gradient: Vec<f64>,
     /// Largest relative residual of the parent and ion coupled SCF responses.
     pub max_response_residual: f64,
+    /// Projected-overlap directions below `metric_cutoff`, held out of the
+    /// attachment space. The gradient differentiates this fixed-rank surface.
+    pub discarded_metric_directions: usize,
+    /// Smallest ratio between a retained (discarded) projected-overlap
+    /// eigenvalue and the cutoff (and its inverse). Values near one mean a
+    /// small displacement can change the retained rank. Infinite when no
+    /// direction is discarded.
+    pub metric_cutoff_margin: f64,
+}
+
+/// Constraint covectors `S Q V_D` of the projected-overlap directions held out
+/// below the metric cutoff, with their first nuclear derivative. With
+/// `M = Qᵀ S Q`, `Q = 1 − O Oᵀ S` and eigenpairs `M v = λ v`, the retained
+/// attachment space is the S-orthogonal complement of `O` and of `Q V_D`
+/// (retained and discarded eigenvectors of `M` give S-orthogonal functions).
+/// Only the retained components of `dv_d` survive contraction with a
+/// retained root `c`, `dv_d → Σ_k v_k (v_kᵀ dM v_d) / (λ_d − λ_k)`: discarded
+/// partners are S-orthogonal to `c`, and the exact null space of `M` is
+/// annihilated by `Q`. The denominators are bounded by the cutoff gap.
+struct DiscardedDirections {
+    eigen: crate::scf::EigenDecomposition,
+    kept: Vec<usize>,
+    discarded: Vec<usize>,
+    margin: f64,
+}
+
+fn discarded_directions(
+    s: &Matrix,
+    occupied: &Matrix,
+    cutoff: f64,
+    expected: usize,
+) -> Result<DiscardedDirections> {
+    let n = s.nrows();
+    let q = projector(s, occupied)?;
+    // The same matrix and eigensolver as `calculate_attachment`.
+    let eigen = crate::virtual_orbitals::symmetric_eigen(&crate::virtual_orbitals::congruence(s, &q)?)?;
+    let max = eigen.values.last().copied().unwrap_or_default();
+    let threshold = max.max(1.0) * cutoff.max(f64::EPSILON * n as f64);
+    let mut kept = Vec::new();
+    let mut discarded = Vec::new();
+    for (k, &value) in eigen.values.iter().enumerate().skip(occupied.ncols()) {
+        if value > threshold {
+            kept.push(k);
+        } else {
+            discarded.push(k);
+        }
+    }
+    if discarded.len() != expected {
+        return Err(invalid(
+            "the transported projected-overlap rank differs from the attachment calculation",
+        ));
+    }
+    let mut margin = f64::INFINITY;
+    if !discarded.is_empty() {
+        for &k in &kept {
+            margin = margin.min(eigen.values[k] / threshold);
+        }
+        for &d in &discarded {
+            let value = eigen.values[d].max(f64::MIN_POSITIVE);
+            margin = margin.min(threshold / value);
+        }
+    }
+    Ok(DiscardedDirections {
+        eigen,
+        kept,
+        discarded,
+        margin,
+    })
+}
+
+fn projector(s: &Matrix, occupied: &Matrix) -> Result<Matrix> {
+    let mut q = Matrix::identity(s.nrows());
+    q.add_scaled_assign(&occupied.mul(&occupied.transpose().mul(s)?)?, -1.0)?;
+    Ok(q)
+}
+
+impl DiscardedDirections {
+    fn constraints(
+        &self,
+        s: &Matrix,
+        ds: &Matrix,
+        occupied: &Matrix,
+        doccupied: &Matrix,
+    ) -> Result<(Matrix, Matrix)> {
+        let n = s.nrows();
+        let q = projector(s, occupied)?;
+        // dQ = −(dO Oᵀ S + O dOᵀ S + O Oᵀ dS).
+        let mut dq = doccupied.mul(&occupied.transpose().mul(s)?)?;
+        dq.add_assign(&occupied.mul(&doccupied.transpose().mul(s)?)?)?;
+        dq.add_assign(&occupied.mul(&occupied.transpose().mul(ds)?)?)?;
+        let dq = dq.scaled(-1.0);
+        let mut dmetric = dq.transpose().mul(&s.mul(&q)?)?;
+        dmetric.add_assign(&q.transpose().mul(&ds.mul(&q)?)?)?;
+        dmetric.add_assign(&q.transpose().mul(&s.mul(&dq)?)?)?;
+        dmetric.symmetrize();
+        let vectors = &self.eigen.vectors;
+        let values = &self.eigen.values;
+        let nd = self.discarded.len();
+        let mut v = Matrix::zeros(n, nd);
+        let mut dv = Matrix::zeros(n, nd);
+        for (col, &d) in self.discarded.iter().enumerate() {
+            for i in 0..n {
+                v[(i, col)] = vectors[(i, d)];
+            }
+            for &k in &self.kept {
+                let coupling = (0..n)
+                    .map(|i| {
+                        vectors[(i, k)]
+                            * (0..n).map(|j| dmetric[(i, j)] * vectors[(j, d)]).sum::<f64>()
+                    })
+                    .sum::<f64>()
+                    / (values[d] - values[k]);
+                for i in 0..n {
+                    dv[(i, col)] += coupling * vectors[(i, k)];
+                }
+            }
+        }
+        let sq = s.mul(&q)?;
+        let g = sq.mul(&v)?;
+        let mut dg = ds.mul(&q)?.mul(&v)?;
+        dg.add_assign(&s.mul(&dq)?.mul(&v)?)?;
+        dg.add_assign(&sq.mul(&dv)?)?;
+        Ok((g, dg))
+    }
+}
+
+fn append_columns(left: &Matrix, right: &Matrix) -> Matrix {
+    let mut out = Matrix::zeros(left.nrows(), left.ncols() + right.ncols());
+    for i in 0..left.nrows() {
+        for j in 0..left.ncols() {
+            out[(i, j)] = left[(i, j)];
+        }
+        for j in 0..right.ncols() {
+            out[(i, left.ncols() + j)] = right[(i, j)];
+        }
+    }
+    out
 }
 
 pub(super) fn embed_rows(c: &Matrix, n: usize) -> Matrix {
@@ -189,6 +326,7 @@ pub(super) fn prepare_ionic_root(
     scf: &GeneratedScfOptions,
     options: &IonicVirtualOptions,
     root: IonicRoot,
+    allow_discarded: bool,
 ) -> Result<PreparedIonicRoot> {
     let with_parent = matches!(root, IonicRoot::ParentOrthogonal(_));
     let mut opts = scf.clone();
@@ -197,10 +335,10 @@ pub(super) fn prepare_ionic_root(
     let (orbitals, parent_ref, retained) =
         calculate_attachment(calculator, molecule, &opts, options, with_parent, true)?;
     let retained = retained.expect("attachment reference requested");
-    if orbitals.discarded_metric_directions != 0 {
+    if orbitals.discarded_metric_directions != 0 && !allow_discarded {
         return Err(GxtbError::NotImplemented {
-            feature: "nuclear attachment derivatives with discarded overlap directions".into(),
-            stage: "transport of the overlap-rank cutoff subspace".into(),
+            feature: "nuclear attachment Hessians with discarded overlap directions".into(),
+            stage: "second-order transport of the overlap-rank cutoff subspace".into(),
         });
     }
     let (index, energies, coefficients) = match root {
@@ -283,7 +421,7 @@ pub fn ionic_energy_gradient(
         mut retained,
         energy,
         coefficient: c,
-    } = prepare_ionic_root(calculator, molecule, scf, options, root)?;
+    } = prepare_ionic_root(calculator, molecule, scf, options, root, true)?;
     let (ion_response, ion_residual) = density_columns(
         calculator,
         &retained.ion_molecule,
@@ -319,6 +457,12 @@ pub fn ionic_energy_gradient(
 
     let mut attachment_gradient = Vec::with_capacity(coords.len());
     let spin = retained.spin;
+    let held_out = discarded_directions(
+        s,
+        &ion_frames[spin],
+        options.metric_cutoff,
+        orbitals.discarded_metric_directions,
+    )?;
     let occupied_ion = ion_frames.iter().any(|frame| frame.ncols() != 0);
     for (i, &coordinate) in coords.iter().enumerate() {
         let motion = shell_responses(&retained.ion, ion_basis, &ion_owners, coordinate)?;
@@ -347,6 +491,11 @@ pub fn ionic_energy_gradient(
         let dfock =
             geometry.relaxed_expectation(&total, &dtotal, &ion_frames[spin], &dion[spin], &c)?;
         let (mut g, mut dg) = product_response(s, ds, &ion_frames[spin], &dion[spin])?;
+        if !held_out.discarded.is_empty() {
+            let (gd, dgd) = held_out.constraints(s, ds, &ion_frames[spin], &dion[spin])?;
+            g = append_columns(&g, &gd);
+            dg = append_columns(&dg, &dgd);
+        }
         if let (Some(reference), Some((parent_aos, owners, metric, cross))) =
             (&parent_ref, &parent_geometry)
         {
@@ -430,5 +579,7 @@ pub fn ionic_energy_gradient(
         final_gradient,
         excitation_gradient,
         max_response_residual: ion_residual.max(parent_residual),
+        discarded_metric_directions: orbitals.discarded_metric_directions,
+        metric_cutoff_margin: held_out.margin,
     })
 }

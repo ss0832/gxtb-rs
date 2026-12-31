@@ -223,6 +223,7 @@ fn periodic_quartic_force_constants_with_coverage(
     }
     let supercell = crate::phonon::supercell::build_supercell(primitive, replication)?;
     let molecule = &supercell.molecule;
+    let scf_options = &crate::nn::path::fitted(scf_options, molecule)?;
     let nat_prim = primitive.len();
     let home = 3 * nat_prim;
     let dof_super = 3 * molecule.len();
@@ -477,6 +478,7 @@ fn periodic_quartic_force_constants_analytic_with_coverage(
     }
     let supercell = crate::phonon::supercell::build_supercell(primitive, replication)?;
     let molecule = &supercell.molecule;
+    let scf_options = &crate::nn::path::fitted(scf_options, molecule)?;
     let nat_prim = primitive.len();
     let home = 3 * nat_prim;
     let dof_super = 3 * molecule.len();
@@ -1459,7 +1461,7 @@ mod tests {
     /// The export is self-describing and thresholds correctly. Built from a
     /// synthetic tensor so the gate is standing rather than a calibration
     /// run — the header is the part a reader depends on, and it must not be
-    /// able to rot behind an `#[ignore]`.
+    /// able to go out of date behind an `#[ignore]`.
     #[test]
     fn the_export_states_its_conventions_and_applies_its_threshold() {
         let dof = 6;

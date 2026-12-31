@@ -1,0 +1,12 @@
+[package]
+name = "gxtb-kani-orientation"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "GPL-3.0-or-later"
+description = "Kani proofs of src/response/orientation_rules.rs"
+
+[workspace]
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }

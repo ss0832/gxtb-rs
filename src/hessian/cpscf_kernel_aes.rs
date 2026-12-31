@@ -199,12 +199,7 @@ fn linearized_aes_potential(
         .map(|atom| atom.position)
         .collect();
     Ok(match potential.molecule.cell() {
-        Some(cell) => crate::formula::aes_atomic_multipole_energy_potential_periodic(
-            &positions,
-            delta_multipoles,
-            cell,
-            true,
-        )?,
+        Some(cell) => potential.periodic_aes_potential(cell, delta_multipoles, true)?,
         None => crate::formula::aes_atomic_multipole_energy_potential_fock(
             &positions,
             delta_multipoles,
@@ -457,12 +452,7 @@ mod tests {
             .map(|atom| atom.position)
             .collect();
         let aes_potential = match potential.molecule.cell() {
-            Some(cell) => crate::formula::aes_atomic_multipole_energy_potential_periodic(
-                &positions,
-                &multipoles,
-                cell,
-                true,
-            )?,
+            Some(cell) => potential.periodic_aes_potential(cell, &multipoles, true)?,
             None => {
                 crate::formula::aes_atomic_multipole_energy_potential_fock(&positions, &multipoles)
             }

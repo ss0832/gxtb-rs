@@ -58,6 +58,8 @@ pub fn periodic_analytic_stress(
     molecule: &Molecule,
     options: &GeneratedScfOptions,
 ) -> Result<[[f64; 3]; 3]> {
+    let retargeted = crate::nn::path::retarget(options, molecule)?;
+    let options = retargeted.as_ref().unwrap_or(options);
     let generated = calculator.generate_scf_state(molecule, options.clone())?;
     super::require_converged_probe(&generated, "analytic periodic stress")?;
     periodic_analytic_stress_from_state(calculator, molecule, options, &generated)
@@ -71,9 +73,24 @@ pub(crate) fn periodic_analytic_stress_from_state(
     options: &GeneratedScfOptions,
     generated: &crate::integrals::GeneratedScfState,
 ) -> Result<[[f64; 3]; 3]> {
+    if options.nn_path().is_some() {
+        return crate::nn::following::stress_from_state(calculator, molecule, options, generated);
+    }
     let cell = molecule.cell().ok_or_else(|| {
         GxtbError::InvalidInput("periodic_analytic_stress requires a periodic cell".to_string())
     })?;
+    // Every leg below reads the parameters the state was converged with, the
+    // NN-xTB shifts included. What they give is the stress at FIXED shifts;
+    // the shifts' own strain response is the caller's
+    // (`nn::consistent_periodic_calculate`).
+    if options.nn_shifts != generated.electronic_state.nn_shifts {
+        return Err(GxtbError::InvalidInput(
+            "the analytic periodic stress needs the state converged with the NN-xTB parameter \
+             shifts its options carry"
+                .to_string(),
+        ));
+    }
+    let shifts = options.nn_shift_view();
     let volume = cell.volume();
     let parameters = &calculator.parameters;
     let nat = molecule.len();
@@ -101,7 +118,9 @@ pub(crate) fn periodic_analytic_stress_from_state(
                 .to_string(),
         ));
     }
-    let cn = crate::coordination::gxtb_erf_coordination_numbers(parameters, molecule)?;
+    let cn = crate::coordination::gxtb_erf_coordination_numbers_with_shifts(
+        parameters, molecule, shifts,
+    )?;
     let basis_cn = if options.use_mctc_erf_coordination_for_qvszp_basis_cn {
         qvszp_mctc_erf_coordination_numbers(parameters, molecule)?
     } else if options.use_global_coordination_for_qvszp_basis_cn {
@@ -114,7 +133,8 @@ pub(crate) fn periodic_analytic_stress_from_state(
             options.qvszp_basis_cn_pair_cutoff,
         )?
     };
-    let eeq_charges = eeqbc2025_basis_charges(parameters, molecule)?;
+    let eeq_charges =
+        crate::integrals::eeqbc2025_basis_charges_with_shifts(parameters, molecule, shifts)?;
     let shells = build_shell_basis(
         parameters,
         molecule,
@@ -125,12 +145,12 @@ pub(crate) fn periodic_analytic_stress_from_state(
     )?;
 
     // --- Strain-derivative foundations. ---
-    let view = parameters.gxtb();
+    let view = parameters.gxtb_with_shifts(shifts);
     let mut rcov_gxtb = Vec::with_capacity(nat);
     let mut rcov_qvszp = Vec::with_capacity(nat);
-    for atom in molecule.atoms() {
+    for (index, atom) in molecule.atoms().iter().enumerate() {
         let z = atom.atomic_number;
-        rcov_gxtb.push(view.cn_rcov(z)?);
+        rcov_gxtb.push(view.cn_rcov_for_atom(z, index)?);
         rcov_qvszp.push(view.qvszp_cov_radius(z)?);
     }
     let dcn_gxtb =
@@ -153,7 +173,9 @@ pub(crate) fn periodic_analytic_stress_from_state(
             )
         },
     )?;
-    let eeq_input = eeqbc2025_basis_input(parameters, molecule)?;
+    let eeq_input = crate::integrals::eeqbc2025_basis_input_with_shifts(
+        parameters, molecule, shifts,
+    )?;
     let dq_eeq = crate::formula::eeqbc2025_charge_strain_derivatives_periodic(&eeq_input)?;
 
     // --- Accumulate the virial W_αβ = V·σ_αβ. ---
@@ -560,7 +582,8 @@ pub(crate) fn periodic_analytic_stress_from_state(
         let elements: Vec<RepulsionElement> = molecule
             .atoms()
             .iter()
-            .map(|a| RepulsionElement::from_store(parameters, a.atomic_number))
+            .enumerate()
+            .map(|(index, a)| RepulsionElement::from_view(&view, a.atomic_number, index))
             .collect::<Result<_>>()?;
         let pair_from_store;
         let pair = if let Some(p) = calculator.options.repulsion_pair.as_ref() {
@@ -656,7 +679,7 @@ pub(crate) fn periodic_analytic_stress_from_state(
         })?;
 
         // (1) SCF-pairwise 2-body: direct virial + CN chain (at frozen charge).
-        let d4_pair_cutoff = 60.0;
+        let d4_pair_cutoff = crate::formula::D4_SCF_PAIR_CUTOFF;
         let d4_images =
             lattice_translations_within(cell, d4_pair_cutoff, pair_margin(cell, molecule.atoms()))?;
         add_virial(
@@ -673,7 +696,7 @@ pub(crate) fn periodic_analytic_stress_from_state(
         );
 
         // Charge-response leg of the SCF-pairwise (depends on the atom charges;
-        // `scf_contribution` rebuilds the same 60-bohr image sum internally).
+        // `scf_contribution` rebuilds the same image sum internally).
         let d4_scf = d4_bundle.scf_contribution(molecule, &d4_charges, &d4_cn.values)?;
         if let (Some(_shell_charges), Some(shell_atoms)) =
             (&state.charge_shell_charges, &state.charge_shell_atoms)
@@ -686,7 +709,7 @@ pub(crate) fn periodic_analytic_stress_from_state(
         // (2) ATM 3-body: NEUTRAL charges; the nuclear frozen-Fock derivatives matrices + r4r2 radii are
         // reconstructed exactly as the energy path inside the
         // `DispersionGradients::atm_stress_images` hook.
-        let triple_cutoff = 25.0;
+        let triple_cutoff = crate::formula::D4_ATM_TRIPLE_CUTOFF;
         let atm_images =
             lattice_translations_within(cell, triple_cutoff, pair_margin(cell, molecule.atoms()))?;
         add_virial(
@@ -711,9 +734,10 @@ pub(crate) fn periodic_analytic_stress_from_state(
     // ★REVISED note at the end of this block for its history.
     if let Some(multipoles) = &state.aes_atomic_multipoles {
         let positions: Vec<[f64; 3]> = molecule.atoms().iter().map(|a| a.position).collect();
-        let aes = crate::formula::aes_atomic_multipole_energy_potential_periodic(
-            &positions, multipoles, cell, false,
-        )?;
+        let (aes, scale_adjoint) =
+            crate::formula::multipole::aes_energy_potential_scale_adjoint_periodic(
+                &positions, multipoles, cell,
+            )?;
 
         // (1) interaction (SR + LR, frozen moments).
         add_virial(
@@ -746,9 +770,6 @@ pub(crate) fn periodic_analytic_stress_from_state(
         // CN-dependent scale `0.5·dipole_scale/√CN`, so `∂E/∂scale · d(scale)/dε`
         // with the CN-chain factor matching `build_aes_atomic_multipoles_with_derivatives`.
         let aes_params = build_aes_multipole_parameters(molecule, &view)?;
-        let scale_adjoint = crate::formula::aes_atomic_multipole_dipole_scale_adjoint_periodic(
-            &positions, multipoles, cell,
-        )?;
         let mut scale_virial = [[0.0; 3]; 3];
         for target in 0..nat {
             let denom = (cn.values[target] + 1.0e-12).sqrt();
@@ -819,6 +840,22 @@ pub(crate) fn periodic_analytic_stress_from_state(
                 &db,
             )?;
             add_components(&mut virial, &response.gradient_components);
+        }
+    }
+
+    // The NN density correction at fixed network features: its potentials act
+    // on the same Mulliken populations.
+    let density_correction = match shifts_density(generated) {
+        Some(head) => {
+            let (charges, moments) = crate::nn::train::atomic_populations(generated)?;
+            Some(head.evaluate(&charges, &moments)?)
+        }
+        None => None,
+    };
+    if let (Some(correction), Some(shell_atoms)) = (&density_correction, &state.charge_shell_atoms)
+    {
+        for (acc, &a) in charge_potential.iter_mut().zip(shell_atoms) {
+            *acc += correction.charge_potential[a];
         }
     }
 
@@ -900,7 +937,14 @@ pub(crate) fn periodic_analytic_stress_from_state(
                 spin_density[(i, j)] = alpha[(i, j)] - beta[(i, j)];
             }
         }
-        let v_spin = crate::formula::spin_potential(moments, coupling, moments.len());
+        let mut v_spin = crate::formula::spin_potential(moments, coupling, moments.len());
+        if let (Some(correction), Some(shell_atoms)) =
+            (&density_correction, &state.charge_shell_atoms)
+        {
+            for (v, &a) in v_spin.iter_mut().zip(shell_atoms) {
+                *v += correction.spin_potential[a];
+            }
+        }
         let overlap = periodic_charge_response_overlap_stress(
             molecule,
             cell,
@@ -931,6 +975,108 @@ pub(crate) fn periodic_analytic_stress_from_state(
         }
     }
     Ok(stress)
+}
+
+/// The density head of the NN model a state was converged with.
+fn shifts_density(
+    generated: &crate::integrals::GeneratedScfState,
+) -> Option<&std::sync::Arc<crate::nn::DensityFunctional>> {
+    generated.electronic_state.nn_shifts.as_ref()?.density()
+}
+
+/// The nine strain derivatives (`3α + β`) of the tables the unified exchange
+/// and the shell magnetization read, in the AO layout of the state.
+pub(crate) struct ExchangeStrainTables {
+    /// `dS_Γ/dε`: distances and the q-vSZP coefficient chains.
+    pub(crate) overlap: Vec<Matrix>,
+    /// `dγ/dε` of the exchange kernel.
+    pub(crate) gamma: Vec<Matrix>,
+    /// `dκ/dε` of the bond-order kernel.
+    pub(crate) bocorr: Vec<Matrix>,
+}
+
+/// Build [`ExchangeStrainTables`] at `molecule`'s geometry — the tables the
+/// exchange and spin sectors of [`periodic_analytic_stress_from_state`]
+/// contract, for functionals that contract them with other adjoints (the
+/// two-component exchange).
+///
+/// # Errors
+/// A molecule without a cell; anything the table builders return.
+pub(crate) fn exchange_strain_tables(
+    calculator: &GxtbCalculator,
+    molecule: &Molecule,
+    options: &GeneratedScfOptions,
+) -> Result<ExchangeStrainTables> {
+    let cell = molecule.cell().ok_or_else(|| {
+        GxtbError::InvalidInput("the exchange strain tables need a periodic cell".to_string())
+    })?;
+    let parameters = &calculator.parameters;
+    let view = parameters.gxtb();
+    let cn = crate::coordination::gxtb_erf_coordination_numbers(parameters, molecule)?;
+    let basis_cn = if options.use_mctc_erf_coordination_for_qvszp_basis_cn {
+        qvszp_mctc_erf_coordination_numbers(parameters, molecule)?
+    } else if options.use_global_coordination_for_qvszp_basis_cn {
+        cn.clone()
+    } else {
+        qvszp_basis_coordination_numbers(
+            parameters,
+            molecule,
+            options.coordination_steepness,
+            options.qvszp_basis_cn_pair_cutoff,
+        )?
+    };
+    let eeq_charges = eeqbc2025_basis_charges(parameters, molecule)?;
+    let shells = build_shell_basis(
+        parameters,
+        molecule,
+        &basis_cn.values,
+        &cn.values,
+        &eeq_charges,
+        options,
+    )?;
+    let rcov = molecule
+        .atoms()
+        .iter()
+        .map(|atom| view.qvszp_cov_radius(atom.atomic_number))
+        .collect::<Result<Vec<_>>>()?;
+    let dcn = periodic_coordination_strain_derivatives(
+        cell,
+        molecule,
+        QVSZP_BASIS_CN_PERIODIC_CUTOFF,
+        |i, j, r| {
+            let rc = rcov[i] + rcov[j];
+            (
+                qvszp_mctc_erf_coordination_count(r, rc),
+                qvszp_mctc_erf_coordination_radial_derivative(r, rc),
+            )
+        },
+    )?;
+    let eeq_input = eeqbc2025_basis_input(parameters, molecule)?;
+    let dq = crate::formula::eeqbc2025_charge_strain_derivatives_periodic(&eeq_input)?;
+    let cutoff = periodic_band_cutoff(&shells);
+    let ao_shell = build_ao_shell_map(&shells);
+    let mut overlap = periodic_raw_overlap_strain_derivatives(molecule, cell, &shells, cutoff)?;
+    let basis = periodic_raw_overlap_basis_strain_derivatives(
+        molecule,
+        cell,
+        &shells,
+        options,
+        cutoff,
+        &dcn,
+        Some(&dq),
+    )?;
+    for (total, chain) in overlap.iter_mut().zip(&basis) {
+        total.add_assign(chain)?;
+    }
+    Ok(ExchangeStrainTables {
+        overlap: overlap.into_iter().collect(),
+        gamma: periodic_mfx_gamma_strain_derivatives(&view, molecule, &shells, &ao_shell)?
+            .into_iter()
+            .collect(),
+        bocorr: periodic_bocorr_kernel_strain_derivatives(&view, molecule, &shells, &ao_shell)?
+            .into_iter()
+            .collect(),
+    })
 }
 
 /// Periodic stress with automatic method selection: the fast single-SCF analytic

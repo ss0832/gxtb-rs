@@ -44,25 +44,40 @@
 //! ([`crate::optimizer::LbfgsIteration`]) with the excited-state columns
 //! added.
 //!
+//! # Periodic cells
+//!
+//! The atoms relax in the FIXED input cell. The transition overlaps are taken
+//! per cell: the AO overlap between two geometries is the Γ sum
+//! `Σ_T ⟨μ(R)|ν(R' + T)⟩`, the periodic counterpart of the rectangular
+//! overlap, under which a normalized Γ transition has unit norm. A k mesh is
+//! its Born–von Kármán supercell, whose atoms relax independently: the SCF
+//! runs at Γ of that supercell, because the k-split solver needs every
+//! replica at its lattice position.
+//!
 //! # Refusals
 //!
-//! A PERIODIC cell (the excited-state gradient is molecular), and whatever
-//! [`super::excited_state_gradient`] itself refuses — the antisym-exchange
-//! research flag (the open-shell RPA sector is computed).
-//! Those are surfaced
-//! BEFORE the optimization starts, on the input geometry, so a refusal costs
-//! one SCF rather than a trajectory.
+//! Whatever [`super::excited_state_gradient`] itself refuses — the
+//! antisym-exchange research flag. It is surfaced BEFORE the optimization
+//! starts, on the input geometry, so a refusal costs one SCF rather than a
+//! trajectory.
 
 use crate::calculator::GxtbCalculator;
 use crate::error::{GxtbError, Result};
 use crate::features::ReportLog;
 use crate::formula::{overlap_cgto, spherical_overlap_from_cartesian};
-use crate::integrals::{GeneratedScfOptions, GeneratedScfState, ShellBasis};
+use crate::integrals::{
+    AES_SCREEN_LN_TOL, GeneratedScfOptions, GeneratedScfState, ShellBasis, aes_moment_image_cutoff,
+    shell_pair_overlap_negligible,
+};
 use crate::matrix::Matrix;
 use crate::molecule::Molecule;
 use crate::optimizer::{
     GeometryOptimizationResult, LbfgsIteration, LbfgsOptions, optimize_molecule_with_observer,
 };
+
+use crate::periodic::neighbors::pair_margin_positions;
+use crate::periodic::{Lattice, lattice_translations_within};
+use rayon::prelude::*;
 
 use super::TdOptions;
 use super::gradient::solve_excited_state_gradient;
@@ -165,53 +180,94 @@ type TransitionDensity = Vec<Matrix>;
 #[derive(Clone)]
 struct TrackedTransition {
     shells: Vec<ShellBasis>,
+    /// The fixed cell of a periodic run.
+    cell: Option<Lattice>,
     normalized: TransitionDensity,
 }
 
 impl TrackedTransition {
     fn new(generated: &GeneratedScfState, density: TransitionDensity) -> Result<Self> {
         let shells = &generated.scc_potential.shells;
-        let overlap = rectangular_overlap(shells, shells)?;
+        let cell = generated.scc_potential.molecule.cell();
+        let overlap = rectangular_overlap(shells, shells, cell)?;
         Ok(Self {
             shells: shells.clone(),
+            cell: cell.cloned(),
             normalized: normalize_transition(density, &overlap)?,
         })
     }
 }
 
-/// A physical bra/ket overlap can join different contracted AO bases.
-fn rectangular_overlap(left: &[ShellBasis], right: &[ShellBasis]) -> Result<Matrix> {
+/// The AO overlap between two geometries, whose contracted AO bases may
+/// differ: `⟨μ|ν⟩` on a molecule and the Γ sum `Σ_T ⟨μ|ν + T⟩` on a cell.
+fn rectangular_overlap(
+    left: &[ShellBasis],
+    right: &[ShellBasis],
+    cell: Option<&Lattice>,
+) -> Result<Matrix> {
     let count = |shells: &[ShellBasis]| {
         shells
             .last()
             .map_or(0, |shell| shell.ao_offset + shell.ao_count)
     };
-    let mut overlap = Matrix::zeros(count(left), count(right));
+    let translations: Vec<[f64; 3]> = match cell {
+        None => vec![[0.0; 3]],
+        Some(cell) => {
+            let cutoff = aes_moment_image_cutoff(left).max(aes_moment_image_cutoff(right));
+            let centers: Vec<[f64; 3]> = left.iter().chain(right).map(|s| s.center).collect();
+            lattice_translations_within(cell, cutoff, pair_margin_positions(cell, &centers))?
+                .iter()
+                .map(|image| image.translation)
+                .collect()
+        }
+    };
     let left_functions: Vec<_> = left
         .iter()
         .map(|shell| shell.cartesian_functions(&shell.coefficients))
         .collect();
-    let right_functions: Vec<_> = right
-        .iter()
-        .map(|shell| shell.cartesian_functions(&shell.coefficients))
-        .collect();
-    for (left, lf) in left.iter().zip(&left_functions) {
-        for (right, rf) in right.iter().zip(&right_functions) {
-            let mut cartesian = Matrix::zeros(lf.len(), rf.len());
-            for (i, bra) in lf.iter().enumerate() {
-                for (j, ket) in rf.iter().enumerate() {
-                    cartesian[(i, j)] = overlap_cgto(bra, ket)?;
+    let pair_block = |l: usize, r: usize| -> Result<Matrix> {
+        let mut cartesian = Matrix::zeros(
+            left_functions[l].len(),
+            right[r].cartesian_functions(&right[r].coefficients).len(),
+        );
+        let mut shifted = right[r].clone();
+        for translation in &translations {
+            for axis in 0..3 {
+                shifted.center[axis] = right[r].center[axis] + translation[axis];
+            }
+            let r2: f64 = (0..3)
+                .map(|axis| (left[l].center[axis] - shifted.center[axis]).powi(2))
+                .sum();
+            if cell.is_some()
+                && shell_pair_overlap_negligible(&left[l], &shifted, r2, AES_SCREEN_LN_TOL)
+            {
+                continue;
+            }
+            let right_functions = shifted.cartesian_functions(&shifted.coefficients);
+            for (i, bra) in left_functions[l].iter().enumerate() {
+                for (j, ket) in right_functions.iter().enumerate() {
+                    cartesian[(i, j)] += overlap_cgto(bra, ket)?;
                 }
             }
-            let block = spherical_overlap_from_cartesian(
-                &cartesian,
-                left.angular_momentum,
-                right.angular_momentum,
-            )?;
-            for i in 0..block.nrows() {
-                for j in 0..block.ncols() {
-                    overlap[(left.ao_offset + i, right.ao_offset + j)] = block[(i, j)];
-                }
+        }
+        spherical_overlap_from_cartesian(
+            &cartesian,
+            left[l].angular_momentum,
+            right[r].angular_momentum,
+        )
+    };
+    let pairs: Vec<(usize, usize)> = (0..left.len())
+        .flat_map(|l| (0..right.len()).map(move |r| (l, r)))
+        .collect();
+    let blocks: Vec<Matrix> = pairs
+        .par_iter()
+        .map(|&(l, r)| pair_block(l, r))
+        .collect::<Result<_>>()?;
+    let mut overlap = Matrix::zeros(count(left), count(right));
+    for (&(l, r), block) in pairs.iter().zip(&blocks) {
+        for i in 0..block.nrows() {
+            for j in 0..block.ncols() {
+                overlap[(left[l].ao_offset + i, right[r].ao_offset + j)] = block[(i, j)];
             }
         }
     }
@@ -284,8 +340,9 @@ fn match_transitions(
     preferred: usize,
 ) -> Result<RootMatch> {
     let shells = &generated.scc_potential.shells;
-    let metric = rectangular_overlap(shells, shells)?;
-    let cross = rectangular_overlap(&previous.shells, shells)?;
+    let cell = previous.cell.as_ref();
+    let metric = rectangular_overlap(shells, shells, cell)?;
+    let cross = rectangular_overlap(&previous.shells, shells, cell)?;
     let reverse = cross.transpose();
     let mut best = None;
     for (root, density) in candidates.into_iter().enumerate() {
@@ -300,7 +357,7 @@ fn match_transitions(
     let (root, overlap_previous, normalized) = best.ok_or_else(|| {
         GxtbError::InvalidInput("excited-state tracking: the TD spectrum is empty".into())
     })?;
-    let cross_initial = rectangular_overlap(&initial.shells, shells)?;
+    let cross_initial = rectangular_overlap(&initial.shells, shells, cell)?;
     let overlap_initial = overlap_score(
         &initial.normalized,
         &normalized,
@@ -311,6 +368,7 @@ fn match_transitions(
         root,
         transition: TrackedTransition {
             shells: shells.clone(),
+            cell: previous.cell.clone(),
             normalized,
         },
         overlap_previous,
@@ -319,17 +377,7 @@ fn match_transitions(
 }
 
 /// The refusals that can be answered from the input alone, before any SCF.
-fn check_supported(molecule: &Molecule, options: &ExcitedStateOptimizationOptions) -> Result<()> {
-    if molecule.cell().is_some() {
-        return Err(GxtbError::NotImplemented {
-            feature: "excited-state geometry optimization of a PERIODIC cell (the analytic \
-                      excited-state gradient is molecular: its transition density and \
-                      Z-vector are built on the molecular TD response)"
-                .to_string(),
-            stage: "periodic excited states (design §10): the periodic excited-state gradient"
-                .to_string(),
-        });
-    }
+fn check_supported(options: &ExcitedStateOptimizationOptions) -> Result<()> {
     if options.td.n_states <= options.state_index {
         return Err(GxtbError::InvalidInput(format!(
             "excited-state optimization: root {} was requested but only {} state(s) are \
@@ -350,10 +398,11 @@ fn check_supported(molecule: &Molecule, options: &ExcitedStateOptimizationOption
 /// Optimize the geometry of one excited state (module docs).
 ///
 /// One SCF, TD spectrum and selected-root Z-vector are used for each
-/// optimizer evaluation, including when the selected root changes index.
+/// optimizer evaluation, including when the selected root changes index. A
+/// periodic cell is held fixed; with a k mesh `molecule` is its supercell.
 ///
 /// # Errors
-/// A periodic cell (periodic excited states), a root above `td.n_states`, a tracking
+/// A root above `td.n_states`, a tracking
 /// threshold outside `0..=1`; whatever
 /// [`super::excited_state_gradient`] refuses (surfaced on the FIRST geometry,
 /// before the trajectory); a lost root when
@@ -415,7 +464,10 @@ where
         &mut GeometryObserver<'_>,
     ) -> Result<GeometryOptimizationResult>,
 {
-    check_supported(molecule, options)?;
+    check_supported(options)?;
+    let mut scf_options = scf_options.clone();
+    scf_options.kpoint_grid = None;
+    let scf_options = &scf_options;
     let mut log = ReportLog::new();
 
     // The reference state, at the INPUT geometry. This call also surfaces
@@ -860,6 +912,52 @@ mod tracking_tests {
         {
             assert!((a - b).abs() < 1.0e-11);
         }
+    }
+
+    /// The metric of the periodic tracking is the overlap matrix the SCF
+    /// solved with, and an atom moved by a lattice vector is the same atom.
+    #[test]
+    fn the_cell_overlap_is_the_scf_metric_and_does_not_see_a_lattice_translation() {
+        use crate::molecule::Atom;
+        use crate::parameters::ParameterStore;
+
+        let cell = Lattice::new([[6.4, 0.0, 0.0], [0.5, 6.1, 0.0], [0.2, -0.4, 5.8]]).unwrap();
+        let state = |shift: [f64; 3]| {
+            let hydrogen = [1.45 + shift[0], 1.10 + shift[1], -0.20 + shift[2]];
+            let atoms = [
+                (8, [0.03, 0.05, 0.10]),
+                (1, hydrogen),
+                (1, [-1.52, 1.04, 0.17]),
+            ]
+            .map(|(atomic_number, position)| Atom {
+                atomic_number,
+                position,
+            });
+            let molecule = Molecule::new(atoms.to_vec(), 0)
+                .unwrap()
+                .with_cell(cell.clone());
+            GxtbCalculator::new(ParameterStore::from_path("data/parameters").unwrap())
+                .generate_scf_state(&molecule, GeneratedScfOptions::default())
+                .unwrap()
+        };
+        let deviation = |a: &Matrix, b: &Matrix| {
+            a.data()
+                .iter()
+                .zip(b.data())
+                .fold(0.0_f64, |m, (x, y)| m.max((x - y).abs()))
+        };
+        let home = state([0.0; 3]);
+        let shells = &home.scc_potential.shells;
+        let metric = rectangular_overlap(shells, shells, Some(&cell)).unwrap();
+        let mut scf = home.electronic_state.overlap.clone().expect("SCF overlap");
+        for i in 0..scf.nrows() {
+            scf[(i, i)] -= GeneratedScfOptions::default().overlap_diagonal_shift;
+        }
+        assert!(deviation(&metric, &scf) < 1.0e-12, "{:e}", deviation(&metric, &scf));
+
+        let moved = state([12.8, 0.0, 0.0]);
+        let cross = rectangular_overlap(shells, &moved.scc_potential.shells, Some(&cell)).unwrap();
+        assert!(deviation(&metric, &cross) < 1.0e-10, "{:e}", deviation(&metric, &cross));
     }
 
     #[test]

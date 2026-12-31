@@ -42,7 +42,7 @@ use crate::formula::{
 use crate::hessian::energy_response::{add_descriptor_kernel_hessian, add_geometry_kernel_hessian};
 use crate::hessian::overlap::RawOverlapHessianContext;
 use crate::hessian::terms::{
-    SiteCurvature, add_chain_rule_first_parts, add_chain_rule_second, add_scalar_chain_rule_hessian,
+    SiteChain, SiteCurvature, add_chain_rule_first_parts, add_chain_rule_second, add_scalar_chain_rule_hessian,
 };
 use crate::matrix::Matrix;
 
@@ -288,7 +288,6 @@ pub(crate) fn repulsion_frozen_density_hessian_with_curvature(
     cutoff: f64,
 ) -> Result<Matrix> {
     let nat = positions.len();
-    let ndof = 3 * nat;
     for (name, len) in [
         ("elements", elements.len()),
         ("charges", charges.len()),
@@ -306,7 +305,7 @@ pub(crate) fn repulsion_frozen_density_hessian_with_curvature(
             });
         }
     }
-    let mut hessian = Matrix::zeros(ndof, ndof);
+    let mut chain = SiteChain::new(nat, 2 * nat);
     for i in 0..nat {
         for j in (i + 1)..nat {
             let rvec = [
@@ -328,22 +327,10 @@ pub(crate) fn repulsion_frozen_density_hessian_with_curvature(
                 coordination_numbers[j],
                 pair,
             );
-            accumulate_pair_rqcn_hessian_image_with_curvature(
-                &mut hessian,
-                positions,
-                i,
-                j,
-                [0.0; 3],
-                pair_hess.gradient,
-                pair_hess.hessian,
-                dq_dr,
-                &mut charge,
-                dcn_dr,
-                d2cn_dr,
-            )?;
+            chain.add_pair([i, j], rvec, 1.0, &pair_hess.gradient, &pair_hess.hessian);
         }
     }
-    Ok(hessian)
+    chain.finish_pairs(dq_dr, &mut charge, dcn_dr, d2cn_dr)
 }
 
 /// Per-pair inputs for the D4 two-body frozen-density Hessian. `c6` is the pair

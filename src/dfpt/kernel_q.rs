@@ -94,7 +94,7 @@
 //!
 //! # Deferrals (typed)
 //!
-//! Open-shell k stacks (the periodic open-shell response), incommensurate q / Route A (incommensurate q), the metallic
+//! Incommensurate q / Route A (incommensurate q), the metallic
 //! occupation response (`kT > 0`, fractional filling), the ALPB kernel under
 //! PBC (the generic solvation value paths), and the per-q solve / `D(q)` assembly (the periodic open-shell response) which consume this
 //! kernel. The unified solver's `delta_density` / `operator_apply` still gate
@@ -135,7 +135,7 @@ use crate::response::solver::{
 };
 use crate::scf::{add_shell_potential_to_ao, mulliken_shell_charges};
 
-use super::ground_state::BlochGroundState;
+use super::ground_state::{BlochGroundState, ReferenceChannel};
 use super::phased::{PhasedHomeRow, PhasedLayout, Torus};
 
 /// Largest relative q-symmetry defect `max|b − q_partner(b)| / max|b|` of a
@@ -144,6 +144,10 @@ use super::phased::{PhasedHomeRow, PhasedLayout, Torus};
 /// solves); a violation means the caller left the Hermitian-perturbation
 /// sector, where the production kernels are not defined.
 pub const Q_SYMMETRY_TOLERANCE: f64 = 1.0e-8;
+
+/// Round-off (relative to the perturbation behind a density image) that its
+/// q-symmetry defect may show, however small the image has become.
+const Q_SYMMETRY_NOISE: f64 = 1.0e-14;
 
 /// Largest relative deviation the probe-extracted charge Hessian may show
 /// against the production charge + D4 kernel on a random symmetric supercell
@@ -180,6 +184,8 @@ pub struct SectorSummary {
     pub exchange_lambda: bool,
     /// The OFX level-shift (VSH) channel.
     pub exchange_vsh: bool,
+    /// The spin-polarization channel of an open shell.
+    pub spin: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -268,15 +274,19 @@ struct ExchangeSector {
     angular: Vec<usize>,
     lambda_channel: bool,
     vsh: bool,
-    gamma: GammaExchange,
+    /// One set of buffers at `P` for a closed shell; one per spin at `2 P_σ`
+    /// for an open shell, where the exchange of channel `σ` is that of the
+    /// closed-shell functional at twice its density.
+    gamma: Vec<GammaExchange>,
 }
 
 // ---------------------------------------------------------------------------
 // The kernel
 // ---------------------------------------------------------------------------
 
-/// The Route B q-phased kernel of one converged closed-shell BvK state at one
-/// commensurate `q`.
+/// The Route B q-phased kernel of one converged BvK state at one
+/// commensurate `q`: closed shell, or collinear open shell with the two spin
+/// channels coupled ([`Self::apply_spin_home_rows`]).
 pub struct RouteBKernel {
     layout: PhasedLayout,
     nshell: usize,
@@ -292,6 +302,11 @@ pub struct RouteBKernel {
     charge: ChargeSector,
     aes: Option<AesSector>,
     exchange: Option<ExchangeSector>,
+    /// Whether the reference is a collinear open shell.
+    spin_resolved: bool,
+    /// The spin-polarization coupling `W_q(s,t) = Σ_T e^{+iq·T} W(T)`, which
+    /// acts on the shell magnetizations.
+    spin: Option<ChargeSector>,
     summary: SectorSummary,
     covariance_defect: f64,
     self_check_defect: f64,
@@ -313,13 +328,14 @@ impl std::fmt::Debug for RouteBKernel {
 }
 
 impl RouteBKernel {
-    /// Build the kernel of the converged CLOSED-SHELL supercell state
+    /// Build the kernel of the converged supercell state
     /// `generated` (the SCF ran on `molecule`, the BvK replication
     /// `replication` of a primitive cell) at fractional `q_fractional`
     /// (primitive reciprocal units), on the stage-1 Bloch ground state
-    /// `ground` of the same state.
+    /// `ground` of the same state (either spin channel of an open shell: only
+    /// its grid and overlap are read).
     ///
-    /// Refuses, with a typed error: an open-shell state (the periodic open-shell response), a smeared
+    /// Refuses, with a typed error: a smeared
     /// filling (the occupation response), an ALPB-solvated potential (the generic solvation value paths),
     /// an incommensurate `q` (Route A, incommensurate q), and a supercell whose AO layout
     /// is not the cell-major replication the phases assume.
@@ -331,20 +347,7 @@ impl RouteBKernel {
         ground: &BlochGroundState,
         q_fractional: [f64; 3],
     ) -> Result<Self> {
-        if generated.electronic_state.alpha_density.is_some() {
-            return Err(GxtbError::NotImplemented {
-                // TEXT ONLY (a review): the per-spin KPair
-                // blocks this used to name as missing landed with periodic open-shell response in
-                // `dfpt::field_unrestricted`. What is missing here is only
-                // this module's own object, the q-phased kernel for the two
-                // coupled channels.
-                feature: "the q-phased response kernel of an OPEN-SHELL k stack. The per-spin \
-                          KPair blocks EXIST (dfpt::field_unrestricted); what is missing is the \
-                          coupled per-spin kernel itself"
-                    .to_string(),
-                stage: "periodic open-shell response (design §0.3 open-shell policy)".to_string(),
-            });
-        }
+        let spin_resolved = generated.electronic_state.alpha_density.is_some();
         // metallic DFPT (theory §17.6) WITHDREW the finite-temperature refusal that
         // stood here, and it is worth recording why it could be withdrawn
         // without touching one line of this kernel. `K_q` is the second
@@ -373,6 +376,9 @@ impl RouteBKernel {
                 options.resolved_electronic_kt()
             )));
         }
+        generated
+            .scc_potential
+            .refuse_density_head("the finite-q response kernel")?;
         if options.solvation.is_some() || generated.scc_potential.solvation_state().is_some() {
             return Err(GxtbError::NotImplemented {
                 feature: "the ALPB solvation kernel inside the q-phased response kernel under \
@@ -508,12 +514,36 @@ impl RouteBKernel {
 
         // ----- exchange sector (the production kernel adds it under OFX only).
         let exchange = if options.include_ofx {
-            let (sector, defect) =
-                ExchangeSector::build(potential, density_super, &layout, torus, nshell, nat, nao)?;
+            let doubled = match (&state.alpha_density, &state.beta_density) {
+                (Some(alpha), Some(beta)) => vec![alpha.scaled(2.0), beta.scaled(2.0)],
+                _ => Vec::new(),
+            };
+            let channels: Vec<&Matrix> = if doubled.is_empty() {
+                vec![density_super]
+            } else {
+                doubled.iter().collect()
+            };
+            let (sector, defect) = ExchangeSector::build(
+                potential, density_super, &channels, &layout, torus, nshell, nat, nao,
+            )?;
             covariance_defect = covariance_defect.max(defect);
             Some(sector)
         } else {
             None
+        };
+
+        // ----- spin polarization (an open shell only).
+        let spin = match potential.spin_coupling.as_ref().filter(|_| spin_resolved) {
+            Some(coupling) => {
+                let raw = Matrix::from_vec(nshell_super, nshell_super, coupling.clone())?;
+                let mut coupling = raw.scaled(0.5);
+                coupling.add_scaled_assign(&raw.transpose(), 0.5)?;
+                covariance_defect = covariance_defect.max(block_circulant_defect(
+                    &coupling, torus, nshell, "the spin-polarization coupling",
+                )?);
+                Some(ChargeSector::fold(&coupling, &layout, nshell)?)
+            }
+            None => None,
         };
 
         let summary = SectorSummary {
@@ -523,6 +553,7 @@ impl RouteBKernel {
             exchange_direct: exchange.is_some(),
             exchange_lambda: exchange.as_ref().is_some_and(|x| x.lambda_channel),
             exchange_vsh: exchange.as_ref().is_some_and(|x| x.vsh),
+            spin: spin.is_some(),
         };
         Ok(Self {
             layout,
@@ -539,6 +570,8 @@ impl RouteBKernel {
             charge,
             aes,
             exchange,
+            spin_resolved,
+            spin,
             summary,
             covariance_defect,
             self_check_defect,
@@ -598,20 +631,55 @@ impl RouteBKernel {
         self.self_check_defect
     }
 
+    /// Whether the kernel couples two spin channels.
+    pub fn spin_resolved(&self) -> bool {
+        self.spin_resolved
+    }
+
     /// `K_q` on the solver's k stack: `density` holds one `(k+q, k)` block per
     /// grid point WITH the Brillouin-zone weight inside (the convention of
     /// `response::solver::delta_density` / [`QPairSystem::delta_density`]);
-    /// the result holds the unweighted `δF_q(k)`.
+    /// the result holds the unweighted `δF_q(k)`. An open shell stacks the
+    /// alpha grid and then the beta grid, in and out.
     pub fn apply(&self, density: &Density<c64>) -> Result<Density<c64>> {
+        self.apply_from(density, 0.0)
+    }
+
+    /// [`Self::apply`] on a density image derived from a perturbation of
+    /// magnitude `reference`. The symmetry defect of the input is round-off of
+    /// that magnitude ([`Q_SYMMETRY_NOISE`]), which stays where it is while the
+    /// residuals of a converging solve shrink towards it.
+    pub(super) fn apply_from(&self, density: &Density<c64>, reference: f64) -> Result<Density<c64>> {
         if density.spin.len() != 1 {
             return Err(GxtbError::InvalidInput(format!(
-                "the q-phased kernel is closed-shell: {} spin channels",
+                "the q-phased kernel takes one k stack, not {} (an open shell stacks its two \
+                 channels along k)",
                 density.spin.len()
             )));
         }
         let blocks = density.k_blocks(0)?;
+        if self.spin_resolved {
+            let grid = self.kpoints.len();
+            if blocks.len() != 2 * grid {
+                return Err(GxtbError::DimensionMismatch {
+                    context: "open-shell q-phased kernel input".to_string(),
+                    expected: format!("{} blocks (alpha grid, beta grid)", 2 * grid),
+                    actual: format!("{}", blocks.len()),
+                });
+            }
+            let row = |part: &[Mat<c64>]| {
+                PhasedHomeRow::from_bloch_stack(&self.layout, part, &self.kpoints)
+            };
+            let image =
+                self.spin_image(&row(&blocks[..grid])?, &row(&blocks[grid..])?, reference)?;
+            let out: Vec<Mat<c64>> = image
+                .iter()
+                .flat_map(|channel| self.kpoints.iter().map(|&k| channel.fold(k)))
+                .collect();
+            return Ok(Density::k_stacked(out));
+        }
         let b = PhasedHomeRow::from_bloch_stack(&self.layout, blocks, &self.kpoints)?;
-        let image = self.apply_home_row(&b)?;
+        let image = self.total_image(&b, reference)?;
         let out: Vec<Mat<c64>> = self.kpoints.iter().map(|&k| image.fold(k)).collect();
         Ok(Density::k_stacked(out))
     }
@@ -620,35 +688,17 @@ impl RouteBKernel {
     /// response `δF(T)` out. Refuses an input outside the q-symmetric sector
     /// (module docs).
     pub fn apply_home_row(&self, b: &PhasedHomeRow) -> Result<PhasedHomeRow> {
-        if b.cells() != self.layout.cells() || b.nao() != self.layout.nao() {
-            return Err(GxtbError::DimensionMismatch {
-                context: "q-phased kernel input".to_string(),
-                expected: format!("{} blocks of {}", self.layout.cells(), self.layout.nao()),
-                actual: format!("{} blocks of {}", b.cells(), b.nao()),
-            });
-        }
-        if b.layout().q_cartesian() != self.layout.q_cartesian() {
-            return Err(GxtbError::InvalidInput(format!(
-                "the density image carries q = {:?}, the kernel q = {:?}",
-                b.layout().q_fractional(),
-                self.layout.q_fractional()
-            )));
-        }
-        if b.has_non_finite() {
+        self.total_image(b, 0.0)
+    }
+
+    fn total_image(&self, b: &PhasedHomeRow, reference: f64) -> Result<PhasedHomeRow> {
+        if self.spin_resolved {
             return Err(GxtbError::InvalidInput(
-                "non-finite density image handed to the q-phased kernel".to_string(),
+                "this q-phased kernel belongs to an open shell: it takes both spin densities"
+                    .to_string(),
             ));
         }
-        let (defect, scale) = b.q_symmetry_defect();
-        let relative = defect / scale.max(f64::MIN_POSITIVE);
-        if !(relative <= Q_SYMMETRY_TOLERANCE) {
-            return Err(GxtbError::InvalidInput(format!(
-                "the density image is not q-symmetric (relative defect {relative:.3e}, scale \
-                 {scale:.3e}): the q-phased kernel is defined on the Hermitian-perturbation \
-                 sector b(−T)ᵀ = e^{{−iq·T}} b(T), and no perturbation of this framework \
-                 produces an anti-Hermitian q ≠ 0 response (design §2.2/§15)"
-            )));
-        }
+        self.check_input(b, b.q_symmetry_defect().1, reference)?;
 
         // Mulliken shell-charge descriptor: δq = −δpop.
         let population = b.dual_population(&self.overlap, &self.ao_shell, self.nshell)?;
@@ -671,6 +721,118 @@ impl RouteBKernel {
             ));
         }
         Ok(total)
+    }
+
+    /// `K_q` of an open shell in real space: `(δP_α, δP_β)` in,
+    /// `(δF_α, δF_β)` out. The charge, multipole and D4 channels act on the
+    /// sum; the spin polarization `±W_q δm` on the shell magnetizations of the
+    /// difference; the exchange of channel `σ` on `2 δP_σ` at the buffers of
+    /// `2 P_σ`, with a level-shift potential that both channels share.
+    pub fn apply_spin_home_rows(
+        &self,
+        alpha: &PhasedHomeRow,
+        beta: &PhasedHomeRow,
+    ) -> Result<[PhasedHomeRow; 2]> {
+        self.spin_image(alpha, beta, 0.0)
+    }
+
+    fn spin_image(
+        &self,
+        alpha: &PhasedHomeRow,
+        beta: &PhasedHomeRow,
+        reference: f64,
+    ) -> Result<[PhasedHomeRow; 2]> {
+        if !self.spin_resolved {
+            return Err(GxtbError::InvalidInput(
+                "this q-phased kernel belongs to a closed shell: it takes the total density"
+                    .to_string(),
+            ));
+        }
+        let one = c64::new(1.0, 0.0);
+        let mut total = alpha.clone();
+        total.add_scaled_assign(beta, one)?;
+        let mut difference = alpha.clone();
+        difference.add_scaled_assign(beta, -one)?;
+        // The symmetry test is relative, and a channel (or the sum) can vanish
+        // by symmetry: all are measured against the larger channel.
+        let scale = alpha.q_symmetry_defect().1.max(beta.q_symmetry_defect().1);
+        for b in [alpha, beta, &total] {
+            self.check_input(b, scale, reference)?;
+        }
+        let shell_response = |b: &PhasedHomeRow| {
+            b.dual_population(&self.overlap, &self.ao_shell, self.nshell)
+        };
+        let dq: Vec<c64> = shell_response(&total)?.iter().map(|p| -*p).collect();
+        let mut common =
+            self.charge
+                .apply(&self.layout, &self.overlap, &self.ao_shell, &dq)?;
+        if let Some(aes) = &self.aes {
+            common.add_scaled_assign(&self.apply_aes(aes, &total, &dq)?, one)?;
+        }
+        let mut image = [common.clone(), common];
+        if let Some(spin) = &self.spin {
+            let potential = spin.potential(&shell_response(&difference)?);
+            // The population sign of the map (`+1`), unlike the charge sector.
+            let map = PhasedHomeRow::shell_potential_map(
+                &self.layout, &self.overlap, &self.ao_shell, &potential, 1.0,
+            )?;
+            image[0].add_scaled_assign(&map, one)?;
+            image[1].add_scaled_assign(&map, -one)?;
+        }
+        if let Some(exchange) = &self.exchange {
+            for (channel, b) in [alpha, beta].into_iter().enumerate() {
+                let mut doubled = b.clone();
+                doubled.scale_assign(c64::new(2.0, 0.0));
+                let [direct, lambda, vsh] =
+                    self.exchange_channels(exchange, &exchange.gamma[channel], &doubled, &dq)?;
+                image[channel].add_scaled_assign(&direct, one)?;
+                image[channel].add_scaled_assign(&lambda, one)?;
+                for target in &mut image {
+                    target.add_scaled_assign(&vsh, c64::new(0.5, 0.0))?;
+                }
+            }
+        }
+        if image.iter().any(PhasedHomeRow::has_non_finite) {
+            return Err(GxtbError::InvalidInput(
+                "the open-shell q-phased kernel produced a non-finite Fock response".to_string(),
+            ));
+        }
+        Ok(image)
+    }
+
+    /// Refuse a density image outside the domain of the kernel, its symmetry
+    /// defect measured against `scale` and the round-off of `reference`.
+    fn check_input(&self, b: &PhasedHomeRow, scale: f64, reference: f64) -> Result<()> {
+        if b.cells() != self.layout.cells() || b.nao() != self.layout.nao() {
+            return Err(GxtbError::DimensionMismatch {
+                context: "q-phased kernel input".to_string(),
+                expected: format!("{} blocks of {}", self.layout.cells(), self.layout.nao()),
+                actual: format!("{} blocks of {}", b.cells(), b.nao()),
+            });
+        }
+        if b.layout().q_cartesian() != self.layout.q_cartesian() {
+            return Err(GxtbError::InvalidInput(format!(
+                "the density image carries q = {:?}, the kernel q = {:?}",
+                b.layout().q_fractional(),
+                self.layout.q_fractional()
+            )));
+        }
+        if b.has_non_finite() {
+            return Err(GxtbError::InvalidInput(
+                "non-finite density image handed to the q-phased kernel".to_string(),
+            ));
+        }
+        let (defect, _) = b.q_symmetry_defect();
+        let relative = defect / scale.max(f64::MIN_POSITIVE);
+        if !(relative <= Q_SYMMETRY_TOLERANCE || defect <= Q_SYMMETRY_NOISE * reference) {
+            return Err(GxtbError::InvalidInput(format!(
+                "the density image is not q-symmetric (relative defect {relative:.3e}, scale \
+                 {scale:.3e}): the q-phased kernel is defined on the Hermitian-perturbation \
+                 sector b(−T)ᵀ = e^{{−iq·T}} b(T), and no perturbation of this framework \
+                 produces an anti-Hermitian q ≠ 0 response (design §2.2/§15)"
+            )));
+        }
+        Ok(())
     }
 
     // ----- Bloch-space products (design §3.1) -------------------------------
@@ -986,7 +1148,7 @@ impl RouteBKernel {
         b: &PhasedHomeRow,
         dq: &[c64],
     ) -> Result<PhasedHomeRow> {
-        let [direct, lambda, vsh] = self.exchange_channels(ex, b, dq)?;
+        let [direct, lambda, vsh] = self.exchange_channels(ex, &ex.gamma[0], b, dq)?;
         let mut total = direct;
         total.add_scaled_assign(&lambda, c64::new(1.0, 0.0))?;
         total.add_scaled_assign(&vsh, c64::new(1.0, 0.0))?;
@@ -998,6 +1160,7 @@ impl RouteBKernel {
     fn exchange_channels(
         &self,
         ex: &ExchangeSector,
+        gamma: &GammaExchange,
         b: &PhasedHomeRow,
         dq: &[c64],
     ) -> Result<[PhasedHomeRow; 3]> {
@@ -1012,9 +1175,9 @@ impl RouteBKernel {
         // on the converged Γ buffers — an onsite local complex shift.
         let lambda = if ex.lambda_channel {
             let delta = ex.delta_onsite(dq, self.nshell);
-            let gamma_p = self.gamma_family(&ex.gamma.p);
-            let gamma_t1 = self.gamma_family(&ex.gamma.t1);
-            let gamma_k1 = self.gamma_family(&ex.gamma.k1);
+            let gamma_p = self.gamma_family(&gamma.p);
+            let gamma_t1 = self.gamma_family(&gamma.t1);
+            let gamma_k1 = self.gamma_family(&gamma.k1);
             let (p2, kbase, p3) =
                 self.stage_passes(ex, &gamma_p, &gamma_t1, &gamma_k1, false, &delta)?;
             self.stage_finalize(&p2, &kbase, &p3)?
@@ -1024,7 +1187,7 @@ impl RouteBKernel {
 
         // VSH level-shift channel: the λ-adjoint bilinear form Λ(P,δP) + Λ(δP,P).
         let vsh = if ex.vsh {
-            self.vsh_channel(ex, b, &t1, &k1)?
+            self.vsh_channel(ex, gamma, b, &t1, &k1)?
         } else {
             PhasedHomeRow::zeros(&self.layout)
         };
@@ -1227,6 +1390,7 @@ impl RouteBKernel {
     fn vsh_channel(
         &self,
         ex: &ExchangeSector,
+        gamma: &GammaExchange,
         b: &PhasedHomeRow,
         t1: &PhasedHomeRow,
         k1: &PhasedHomeRow,
@@ -1250,9 +1414,9 @@ impl RouteBKernel {
         let mut ri_im = vec![0.0; nshell];
         // Matrix passes: (forward, seed) = (Γ, δ) and (δ, Γ).
         let passes: [(&Matrix, &PhasedHomeRow, &PhasedHomeRow, &Matrix); 3] = [
-            (&ex.gamma.t1, t1, &p2_adj, &ex.gamma.p2_adj),
-            (&ex.gamma.k1, k1, kbase_adj, &ex.gamma.kbase_adj),
-            (&ex.gamma.p, b, &p3_adj, &ex.gamma.p3_adj),
+            (&gamma.t1, t1, &p2_adj, &gamma.p2_adj),
+            (&gamma.k1, k1, kbase_adj, &gamma.kbase_adj),
+            (&gamma.p, b, &p3_adj, &gamma.p3_adj),
         ];
         for (gamma_forward, delta_forward, delta_seed, gamma_seed) in passes {
             self.lambda_adjoint_bilinear(
@@ -1284,9 +1448,9 @@ impl RouteBKernel {
             |m: &Matrix, factor: f64| -> Vec<f64> { (0..n).map(|i| factor * m[(i, i)]).collect() };
         let zero_vec = vec![0.0; n];
         let symv_passes: [(&Matrix, f64, &PhasedHomeRow, &PhasedHomeRow, f64, &Matrix); 3] = [
-            (&ex.gamma.t1, 1.0, t1, &p2_adj, 0.5, &ex.gamma.p2_adj),
-            (&ex.gamma.k1, 2.0, k1, kbase_adj, 0.25, &ex.gamma.kbase_adj),
-            (&ex.gamma.p, 1.0, b, &p3_adj, 0.5, &ex.gamma.p3_adj),
+            (&gamma.t1, 1.0, t1, &p2_adj, 0.5, &gamma.p2_adj),
+            (&gamma.k1, 2.0, k1, kbase_adj, 0.25, &gamma.kbase_adj),
+            (&gamma.p, 1.0, b, &p3_adj, 0.5, &gamma.p3_adj),
         ];
         for (gamma_forward, multiplier, delta_forward, delta_seed, seed_factor, gamma_seed) in
             symv_passes
@@ -1617,6 +1781,7 @@ impl ExchangeSector {
     fn build(
         potential: &crate::integrals::GeneratedSccPotential,
         density_super: &Matrix,
+        channels: &[&Matrix],
         layout: &PhasedLayout,
         torus: Torus,
         nshell: usize,
@@ -1704,15 +1869,8 @@ impl ExchangeSector {
         let lambda_channel = !crate::diagnostics::flag("DIAG_UHF_OFX_TOTAL");
         let vsh = !crate::diagnostics::env_flag("DIAG_UNIFIED_NO_VSH");
 
-        // Γ buffers on the supercell, home block.
+        // Γ buffers on the supercell, home block, for each exchange density.
         let s = &potential.overlap;
-        let t1 = s.mul(density_super)?;
-        let k1 = t1.mul(s)?.scaled(0.5);
-        let mut stage_adj = density_super.transpose();
-        stage_adj.add_assign(density_super)?;
-        let stage_adj = stage_adj.scaled(-1.0 / 16.0);
-        let p2_adj = stage_adj.mul(s)?;
-        let p3_adj = s.mul(&p2_adj)?.scaled(0.5);
         let home = |m: &Matrix| -> Matrix {
             let mut out = Matrix::zeros(nao, nao);
             for i in 0..nao {
@@ -1722,14 +1880,26 @@ impl ExchangeSector {
             }
             out
         };
-        let gamma = GammaExchange {
-            p: home(density_super),
-            t1: home(&t1),
-            k1: home(&k1),
-            p2_adj: home(&p2_adj),
-            kbase_adj: home(&stage_adj),
-            p3_adj: home(&p3_adj),
-        };
+        let gamma = channels
+            .iter()
+            .map(|&density| {
+                let t1 = s.mul(density)?;
+                let k1 = t1.mul(s)?.scaled(0.5);
+                let mut stage_adj = density.transpose();
+                stage_adj.add_assign(density)?;
+                let stage_adj = stage_adj.scaled(-1.0 / 16.0);
+                let p2_adj = stage_adj.mul(s)?;
+                let p3_adj = s.mul(&p2_adj)?.scaled(0.5);
+                Ok(GammaExchange {
+                    p: home(density),
+                    t1: home(&t1),
+                    k1: home(&k1),
+                    p2_adj: home(&p2_adj),
+                    kbase_adj: home(&stage_adj),
+                    p3_adj: home(&p3_adj),
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
         Ok((
             Self {
                 g,
@@ -2063,8 +2233,8 @@ fn mul_adjoint(a: &Mat<c64>, b: &Mat<c64>) -> Result<Mat<c64>> {
 // The (k+q, k) band-pair system
 // ---------------------------------------------------------------------------
 
-/// The `(k+q, k)` response system of a closed-shell Bloch ground state at a
-/// commensurate `q`: one [`KPair`] per grid point with `left = C(k+q)`,
+/// The `(k+q, k)` response system of a Bloch ground state (closed shell, or
+/// both channels of an open shell in one list) at a commensurate `q`: one [`KPair`] per grid point with `left = C(k+q)`,
 /// `right = C(k)`, the density image over BOTH amplitude blocks (trap 1) and
 /// the operator application the per-q solve (the periodic open-shell response) will iterate. The unified
 /// solver's own `delta_density` / `operator_apply` refuse `Bloch { q }`
@@ -2097,9 +2267,64 @@ pub struct QPairSystem {
 impl QPairSystem {
     /// Build from the stage-1 ground state; runs the degeneracy screen.
     pub fn build(ground: &BlochGroundState, q_fractional: [f64; 3]) -> Result<Self> {
+        if ground.channel != ReferenceChannel::Restricted {
+            return Err(GxtbError::InvalidInput(format!(
+                "the {} channel alone does not make a response system: the kernel couples both \
+                 (QPairSystem::build_open_shell)",
+                ground.channel.label()
+            )));
+        }
+        let (pairs, k_plus_q) = Self::channel_pairs(ground, q_fractional)?;
+        Self::assemble(ground, q_fractional, pairs, k_plus_q, SpinLayout::Restricted)
+    }
+
+    /// The system of a collinear open shell at integer filling, from its two
+    /// spin channels: the alpha grid and then the beta grid in one list
+    /// ([`SpinLayout::SpinStacked`]), with [`Self::kpoints`] and
+    /// [`Self::k_plus_q`] running over both.
+    pub fn build_open_shell(
+        alpha: &BlochGroundState,
+        beta: &BlochGroundState,
+        q_fractional: [f64; 3],
+    ) -> Result<Self> {
+        if alpha.channel != ReferenceChannel::Alpha || beta.channel != ReferenceChannel::Beta {
+            return Err(GxtbError::InvalidInput(format!(
+                "an open-shell response system needs the alpha and the beta channel, got {} and {}",
+                alpha.channel.label(),
+                beta.channel.label()
+            )));
+        }
+        if alpha.replication != beta.replication {
+            return Err(GxtbError::InvalidInput(format!(
+                "the two spin channels carry different meshes ({:?} and {:?})",
+                alpha.replication, beta.replication
+            )));
+        }
+        if alpha.smearing().is_some() || beta.smearing().is_some() {
+            // `δN = 0` holds for each channel on its own, with its own `δμ`;
+            // the occupation response of this system carries one.
+            return Err(GxtbError::NotImplemented {
+                feature: "the per-q response of a smeared open shell (the folded supercell \
+                          response of dfpt::dynmat_q serves it)"
+                    .to_string(),
+                stage: "periodic open-shell response".to_string(),
+            });
+        }
+        let (mut pairs, mut k_plus_q) = Self::channel_pairs(alpha, q_fractional)?;
+        let (beta_pairs, beta_partners) = Self::channel_pairs(beta, q_fractional)?;
+        let grid = pairs.len();
+        pairs.extend(beta_pairs);
+        k_plus_q.extend(beta_partners.into_iter().map(|k| k + grid));
+        Self::assemble(alpha, q_fractional, pairs, k_plus_q, SpinLayout::SpinStacked)
+    }
+
+    /// The `(k+q, k)` pairs of one channel and the grid index of each `k+q`.
+    fn channel_pairs(
+        ground: &BlochGroundState,
+        q_fractional: [f64; 3],
+    ) -> Result<(Vec<KPair<c64>>, Vec<usize>)> {
         ground.refuse_small_denominators(q_fractional)?;
         let weight = ground.kpoint_weight();
-        let q_cartesian = ground.cartesian_q(q_fractional);
         let mut pairs = Vec::with_capacity(ground.kpoints().len());
         let mut k_plus_q = Vec::with_capacity(ground.kpoints().len());
         // metallic DFPT (theory §17): a state that carries a Fermi–Dirac filling
@@ -2122,7 +2347,7 @@ impl QPairSystem {
                     eigen.vectors.clone(),
                     eigen.values.clone(),
                     occupations,
-                    SpinLayout::Restricted.f_max(),
+                    ground.f_max(),
                 ),
             }
         };
@@ -2135,9 +2360,20 @@ impl QPairSystem {
                 weight,
             });
         }
+        Ok((pairs, k_plus_q))
+    }
+
+    fn assemble(
+        ground: &BlochGroundState,
+        q_fractional: [f64; 3],
+        pairs: Vec<KPair<c64>>,
+        k_plus_q: Vec<usize>,
+        layout: SpinLayout,
+    ) -> Result<Self> {
+        let q_cartesian = ground.cartesian_q(q_fractional);
         let system = ResponseSystem::new(
             vec![pairs],
-            SpinLayout::Restricted,
+            layout,
             KCoupling::Bloch { q: q_cartesian },
             OperatorParity::Hermitian,
             SolverPolicy::default(),
@@ -2165,6 +2401,8 @@ impl QPairSystem {
                 .kpoints()
                 .iter()
                 .map(|&k| ground.cartesian_q(k))
+                .cycle()
+                .take(k_plus_q.len())
                 .collect(),
             k_plus_q,
             q_fractional,
@@ -2197,7 +2435,7 @@ impl QPairSystem {
     pub fn system(&self) -> &ResponseSystem<c64> {
         &self.system
     }
-    /// Cartesian grid points, cell-major.
+    /// Cartesian grid points, cell-major (the grid twice for an open shell).
     pub fn kpoints(&self) -> &[[f64; 3]] {
         &self.kpoints
     }
@@ -3663,7 +3901,7 @@ mod tests {
             .unwrap();
         vsh_reference.add_scaled_assign(&vsh(&dp), -1.0).unwrap();
         let [mine_direct, mine_lambda, mine_vsh] = kq
-            .exchange_channels(kq.exchange.as_ref().unwrap(), &b, &dq)
+            .exchange_channels(kq.exchange.as_ref().unwrap(), &kq.exchange.as_ref().unwrap().gamma[0], &b, &dq)
             .unwrap();
         report("x-direct", &mine_direct, &home(&direct_reference));
         report("x-lambda", &mine_lambda, &home(&lambda_reference));

@@ -159,6 +159,11 @@ impl DcSolver {
         })
     }
 
+    /// The AO blocks and pair weights, one per subsystem.
+    pub(crate) fn blocks(&self) -> &[SubsystemBlocks] {
+        &self.blocks
+    }
+
     /// Number of subsystems the solver diagonalizes per step.
     pub fn subsystem_count(&self) -> usize {
         self.blocks.len()
@@ -486,9 +491,8 @@ impl DcSolver {
         density.symmetrize();
         energy_weighted.symmetrize();
 
-        if let Ok(mut history) = self.charge_history.lock() {
-            history.push(mulliken_charges(&density, overlap, &self.ao_atom));
-        }
+        let charges = mulliken_charges(&density, overlap, &self.ao_atom);
+        self.charge_history().push(charges);
 
         let mut pooled_orbital_energies: Vec<f64> = spectra
             .iter()
@@ -513,8 +517,13 @@ impl DcSolver {
     /// The period of a detected charge limit cycle, if the charges settled into
     /// one instead of converging.
     pub fn limit_cycle(&self) -> Option<usize> {
-        let history = self.charge_history.lock().ok()?;
-        detect_limit_cycle(&history)
+        detect_limit_cycle(&self.charge_history())
+    }
+
+    /// The charges of the steps so far. A push is whole or absent, so a panic
+    /// of another holder leaves them usable.
+    fn charge_history(&self) -> std::sync::MutexGuard<'_, Vec<Vec<f64>>> {
+        self.charge_history.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 
@@ -529,6 +538,13 @@ pub(crate) struct DcDensityDerivative {
     central_weights: Vec<Matrix>,
     max_occupation: f64,
     rule: crate::integrals::density_derivative::FillingRule,
+}
+
+impl DcDensityDerivative {
+    /// The subsystem eigenpairs of the step.
+    pub(crate) fn solutions(&self) -> &[crate::scf::EigenDecomposition] {
+        &self.solutions
+    }
 }
 
 fn extract_block(matrix: &Matrix, aos: &[usize]) -> Matrix {
@@ -770,5 +786,38 @@ mod tests {
             (electrons - 2.0).abs() < 1.0e-12,
             "Tr(P S) = {electrons:.12}, expected 2"
         );
+    }
+
+    /// The charges of the steps stay readable, and grow, after a panic of a
+    /// holder of their lock.
+    #[test]
+    fn a_limit_cycle_is_still_seen_after_a_panic_under_the_history_lock() {
+        use crate::dc::partition::{PartitionKind, PartitionOptions, partition};
+        use crate::molecule::{Atom, Molecule};
+        let hydrogen = Atom {
+            atomic_number: 1,
+            position: [0.0; 3],
+        };
+        let options = PartitionOptions {
+            central_radius: 1.0,
+            buffer_radius: 3.0,
+            kind: PartitionKind::Hard,
+        };
+        let blocks = partition(&Molecule::new(vec![hydrogen], 0).unwrap(), &options).unwrap();
+        let solver = DcSolver::new(&blocks, &[0], 0.0).unwrap();
+        let panicked = std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    let _held = solver.charge_history.lock().unwrap();
+                    panic!("a holder of the charge history");
+                })
+                .join()
+        });
+        assert!(panicked.is_err() && solver.charge_history.is_poisoned());
+        for step in 0..8 {
+            assert_eq!(solver.limit_cycle(), None, "after {step} steps");
+            solver.charge_history().push(vec![if step % 2 == 0 { 0.1 } else { -0.1 }]);
+        }
+        assert_eq!(solver.limit_cycle(), Some(2));
     }
 }

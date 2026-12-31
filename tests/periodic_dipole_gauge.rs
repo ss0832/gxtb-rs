@@ -24,7 +24,7 @@
 //! and reports the velocity gauge, `--multipole-gradient` refuses a cell by
 //! name, and `gxtb_rs::magnetic::ecd` refuses one because "a rotatory strength
 //! built on a zeroed moment would be a silent zero". This field was the one
-//! place that still filled it with home-cell garbage.
+//! place that still filled it with home-cell values.
 //!
 //! What is gated: (a) a molecule still gets its dipole, unchanged; (b) a cell
 //! gets `None`; (c) the physics is gauge invariant where the sum was not, so

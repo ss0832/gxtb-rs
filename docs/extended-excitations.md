@@ -67,7 +67,7 @@ operator in the full frozen-core-orthogonal space. The transition moment
 contracts the dipole with `X+Y`, including the `√2` factor for
 restricted singlets. The energy `ω` is in hartree, the dipole `μ` is in
 `e a₀`, and `f = (2/3) ω (μx² + μy² + μz²)` is dimensionless.
-[Olsen and Jørgensen response properties](https://doi.org/10.1063/1.449686).
+[Olsen and Jørgensen response properties](https://doi.org/10.1063/1.448223).
 
 For water with H atoms at `(±1.432, 0, 1.107)` bohr and O at the origin,
 central differences along a dense symmetric density perturbation check
@@ -114,11 +114,19 @@ the clamped-nuclei static tensor. Frequencies on an undamped pole give an
 error. Python and ASE return `polarizabilities_au` with shape
 `(number_of_frequencies, 3, 3)`. Supply `frequencies_hartree=[...]` to
 choose the frequencies. RPA defaults to the static tensor and the CLI
-prints its three Cartesian rows. [Linear response](https://doi.org/10.1063/1.449686).
+prints its three Cartesian rows. [Linear response](https://doi.org/10.1063/1.448223).
 
 The dense integral and response implementation supports isolated gas-phase
-systems with integer occupations, up to 64 total AOs and 768 occupied–virtual
-pairs. `shells=0` gives the g-xTB energy and kernel limit in the parent
+systems with integer occupations. Its size is bounded by memory alone. The
+packed integrals over `n` AOs take about `n⁴` bytes (17 MB for 64 AOs,
+0.27 GB for 128, 4.3 GB for 256), a Hessian keeps one further copy for each
+Cartesian coordinate and each worker thread, and RPA adds square matrices
+over the occupied–virtual pairs. The estimate is compared with the available
+memory before the integrals start, or with a limit of your choice:
+`--ionic-memory-limit MIB` on the command line, `memory_limit_mib=` in Python
+and ASE, `memory_limit_bytes` in Rust. Where the system does not report the
+available memory (Windows and macOS), only your limit applies, and an
+allocation that the system refuses ends in an error. `shells=0` gives the g-xTB energy and kernel limit in the parent
 space. At 1.4 bohr H₂, the zero-layer TDA and RPA gaps are 0.83481142
 and 0.82653269 hartree. The public Rust regression compares both gaps,
 length-gauge moments, oscillator strengths and the ground energy with

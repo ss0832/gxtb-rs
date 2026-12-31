@@ -47,6 +47,7 @@ HOMO/LUMO/gap) is available via ``atoms.calc.get_orbitals()``.
 from __future__ import annotations
 
 import warnings
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -59,6 +60,7 @@ from ._ase_floquet import FloquetMethods as _FloquetMethods
 from ._ase_gks import GksMethods as _GksMethods
 from ._ase_hall import HallMethods as _HallMethods
 from ._ase_settings import SETTINGS, CalculatorSettings, normalize_changes
+from ._ase_settings import mesh as kpoint_mesh
 from ._ase_vibronic import AbsorptionMethods as _AbsorptionMethods
 from ._ase_xray import XrayMethods as _XrayMethods
 from ._native_response_diagnostic import (
@@ -223,9 +225,12 @@ _KPTS_PASSED = frozenset({
     "get_elastic_constants", "optimize_periodic", "get_third_order_elastic_constants",
     "get_fourth_order_elastic_constants", "get_elastic_moduli", "get_christoffel_velocities",
     "get_equation_of_state", "get_periodic_dc", "get_dc_stress", "get_stability",
-    "get_converse_nmr_shieldings",
+    "get_converse_nmr_shieldings", "get_periodic_magnetic_gamma_scf",
     "get_projected_direct_nmr_shieldings",
     "get_gks_orbital_magnetization",
+    "get_magnetizability", "get_magnetizability_gradient", "get_hypermagnetizability", "get_nmr_shieldings", "get_mcd",
+    "get_td_ecd_giao",
+    "get_excitations", "get_optimized_excited_state",
     "get_bands", "get_dos",
 })
 _KPTS_AS_REPLICATION = frozenset({
@@ -239,6 +244,7 @@ _KPTS_AS_REPLICATION = frozenset({
     "get_extended_energy_hessian",
     "get_extended_excitations",
     "get_ionic_spin_orbit_excitations",
+    "get_ionic_two_component_excitations",
     "get_ionic_mcd_curie",
     "get_molecular_mcd_curie",
     "get_polarization", "get_quantum_hall", "get_hall_conductivity", "get_wannier_flow", "get_boltzmann_transport",
@@ -267,7 +273,8 @@ class GxTB(
     finite-difference fallback for open shells) become
     available, and cell relaxation works through ASE's ``FrechetCellFilter`` /
     ``UnitCellFilter``. ``kpts=(n1, n2, n3)`` samples a Γ-centered grid via
-    the BvK supercell engine (closed shell only); returned energy/forces/
+    the BvK supercell engine, with ``uhf`` counted per primitive cell for an
+    open shell; returned energy/forces/
     charges are folded back to the primitive cell. The same grid reaches the
     derived periodic helpers (0.4.1, ``_KPTS_*`` below): the energy / strain
     / relaxation helpers run the grid's supercell at Γ and report per
@@ -343,6 +350,9 @@ class GxTB(
         unrestricted=False,
         roks=False,
         stabilize=False,
+        keep_degenerate_state=False,
+        saddle_check=None,
+        descend_saddle=False,
         solvent=None,
         solvent_params=None,
         cpcmx: str | None = None,
@@ -366,8 +376,9 @@ class GxTB(
         (finite difference of the analytic gradient);
         excited_state: 1-based excited-state index -- energy and forces then
         come from the TD-g-xTB EXCITED-state surface E0 + omega_K (analytic
-        excited-state gradient; closed-shell singlet TDA/RPA only), so
-        geometry optimization / dynamics run on that state; td_method:
+        excited-state gradient), so geometry optimization / dynamics run on
+        that state. A bulk cell uses its Gamma-point excitations and has no
+        excited-state stress; td_method:
         'tda' (default) or 'rpa'; td_states: roots to converge for
         excited_state (default: excited_state + 2); td_tolerance: Davidson
         residual threshold;
@@ -387,8 +398,8 @@ class GxTB(
         SINGLE-POINT entry point only -- the derived-property getters build
         their own restricted reference, so a derived call with this set is
         REFUSED rather than quietly answered from a restricted state, and a
-        periodic cell is refused because the library does not accept forced
-        UHF with a k-point grid;
+        periodic cell is refused because the periodic entry point does not take
+        it (a cell with ``uhf`` > 0 is unrestricted anyway);
         stabilize: follow the reference's INTERNAL wavefunction
         instabilities (RHF -> RHF, UHF -> UHF) before the single point (the
         CLI's ``--stab-follow``: up to 3 descents) and put ``energy``,
@@ -401,15 +412,35 @@ class GxTB(
         than answer from the unstabilized one; periodic cells and
         ``roks=True`` refuse it too. ``calc.stability_report`` holds the
         descent count, the verdict and the warnings of the last call;
+        keep_degenerate_state: keep an open-shell state that filled one
+        component of a degenerate shell where the SCF stopped (the CLI's
+        ``--keep-degenerate-state``). By default such a state (the pi shell
+        of a nearly linear radical; CH3O, C5H5, CH4+ and other states that
+        break a symmetry of their geometry) is put on the lowest state, so
+        every property is the same whatever density the SCF started from;
+        molecules only;
+        saddle_check: which molecules are checked for an SCF state on a saddle
+        of the energy in the orbital rotations (the CLI's ``--saddle-check``):
+        ``"transition-metals"`` (default; molecules with a d- or f-block
+        element), ``"all"`` or ``"off"``. A saddle is said with a
+        ``RESULT LIKELY WRONG`` warning on the energy and every derivative,
+        and the state is kept as the reference g-xTB program leaves it.
+        Periodic Gamma cells are always checked and descended;
+        descend_saddle: follow a molecule's saddle down to a minimum (the
+        CLI's ``--descend-saddle``); the result is then no longer the
+        reference program's state;
         roks: put ``energy`` / ``free_energy`` / ``forces`` on the RO-g-xTB
         surface -- the ROKS reference of the open-shell input (``uhf`` >= 1;
         high spin; the restricted Mermin functional at ``etemp``, where the
         energy IS the free energy) and its ANALYTIC gradient (theory section
         31.2, MRSF the ROKS gradient), so ASE optimizers and dynamics run on it. The
         same Hamiltonian as the default spin-unrestricted run under a
-        spin-restricted constraint, not a reparametrization. MOLECULAR only;
-        charges and dipole are not produced on this surface, and efield=,
-        excited_state=, nn_model= and cpcmx= are refused with it;
+        spin-restricted constraint, not a reparametrization. A periodic
+        ``Atoms`` runs on ``kpts`` and adds the analytic stress. A molecule
+        accepts efield=, solvent=, cpcmx= and nn_model=, and gives its dipole
+        and polarizability. ``get_hessian()``, ``get_frequencies()`` and the
+        IR part of ``get_vibrational_spectra()`` follow the same surface.
+        charges are not produced, and excited_state= is refused with it;
         solvent: ALPB implicit solvent name (e.g. 'water', 'DCM'), or
         solvent_params: a path to a custom ALPB parameter TSV. Molecular only;
         a periodic cell is refused. [EXPERIMENTAL with g-xTB: the parameters
@@ -478,6 +509,7 @@ class GxTB(
         self._pending_notes: list[str] = []
         self.stability_report = None
         self.energy_breakdown = None
+        self.vacuum_potential_step = None
         self.last_excitations = None
 
     def reset(self):
@@ -491,23 +523,26 @@ class GxTB(
 
     def get_periodic_magnetic_gamma_scf(
         self,
-        flux_numerator: int,
+        flux_numerator: int | Sequence[int],
         flux_denominator: int,
         atoms: Atoms | None = None,
         *,
         plane: tuple[int, int] = (0, 1),
         include_acp: bool = False,
+        include_multipoles: bool = False,
     ) -> dict[str, Any]:
-        """Solve the orbital SCC for a rational primitive-cell flux.
+        """Solve the orbital SCC of a crystal at a commensurate magnetic flux.
+
+        An integer numerator is the flux through ``plane``; three integers are
+        the fluxes through the faces of the cell. The calculator's ``kpts``
+        samples the momenta along the vectors of the magnetic cell.
 
         The geometry follows ASE's ångström convention. The returned field,
         electronic energies and cell area are in the named atomic units.
-        The reduced denominator specifies the magnetic supercell at Γ.
+        The reduced denominator specifies the length of the magnetic cell.
         A collinear open-shell reference includes both spin densities and counts.
         """
         feature = "get_periodic_magnetic_gamma_scf"
-        if self._kpoints_argument() is not None:
-            raise ValueError(f"{feature} requires Gamma sampling of the magnetic supercell")
         if self.stabilize:
             raise ValueError(f"{feature} does not follow a stability eigenmode")
         numbers, positions, cell = self._periodic_arrays(atoms, feature)
@@ -518,7 +553,9 @@ class GxTB(
             flux_numerator,
             flux_denominator,
             plane,
+            mesh=self._kpoints_argument() or [1, 1, 1],
             include_acp=include_acp,
+            include_multipoles=include_multipoles,
             charge=self.charge,
             uhf=self.uhf,
             params=self.params,
@@ -595,7 +632,11 @@ class GxTB(
         ))
 
     def _scf_conditions(
-        self, periodic=False, derived: str | None = None, allow_nn: bool = False
+        self,
+        periodic=False,
+        derived: str | None = None,
+        allow_nn: bool = False,
+        allow_field: bool = False,
     ):
         """The SCC / model overrides as native-API kwargs.
 
@@ -635,19 +676,10 @@ class GxTB(
                     "Give the cell an odd electron count or a multiplicity "
                     "above 1 to reach the unrestricted channel under PBC"
                 )
-            if self.nn_model is not None:
+            if self.nn_model is not None and not allow_nn:
                 raise ValueError(
-                    "NN-xTB is not on the PERIODIC Python surface in v0.4.0. "
-                    "The network itself IS periodic (design §11 (periodic NN-xTB): every "
-                    "lattice image within the cutoff, no minimum-image "
-                    "convention, image translations carried through the "
-                    "reverse pass) and so is the energy adjoint since the "
-                    "periodic NN-xTB follow-up; what is missing here is that the native "
-                    "`periodic_calculate` takes no `nn_model=` keyword, and "
-                    "that the CONSISTENT periodic force is refused in the "
-                    "driver because the two chain-rule factors are each gated "
-                    "under a cell but their product is not. The Rust library "
-                    "entry point is open for the energy"
+                    f"nn_model=: {derived or 'this property'} of a cell would "
+                    "be computed for plain g-xTB"
                 )
             if self.cpcmx is not None:
                 raise ValueError(
@@ -661,9 +693,19 @@ class GxTB(
                     "constructions, so a periodic cell would get a plausible "
                     "but meaningless solvation free energy"
                 )
+            if allow_nn:
+                conditions["nn_model"] = self.nn_model
             return conditions
         conditions["solvent"] = self.solvent
         conditions["solvent_params"] = self.solvent_params
+        # Only when asked: the default (settle the state) is every native
+        # function's own default, so no call gains a keyword it may lack.
+        if self.keep_degenerate_state:
+            conditions["keep_degenerate_state"] = True
+        if self.saddle_check is not None:
+            conditions["saddle_check"] = self.saddle_check
+        if self.descend_saddle:
+            conditions["descend_saddle"] = True
         if derived is not None:
             if self.stabilize:
                 raise ValueError(
@@ -682,34 +724,35 @@ class GxTB(
                     "get_stability(follow_unstable=True) to find the "
                     "broken-symmetry solution, or drop unrestricted="
                 )
-            # allow_nn: the helper's native function DOES take nn_model= and
-            # passes it on (get_response_derivatives). Without this the NN
-            # refusal below would fire on a call that supports the model.
+            # allow_field: the helper passes efield= itself.
+            if self.efield is not None and not allow_field:
+                raise ValueError(
+                    f"efield= is not supported by {derived}; its result would "
+                    "be that without the field"
+                )
+            # allow_nn: the helper's native function takes nn_model=.
             if self.nn_model is not None and not allow_nn:
                 raise ValueError(
-                    f"nn_model= is not supported by {derived} in v0.4.0 "
-                    "(only single-point energies carry NN shifts); silently "
-                    "dropping the model would mislabel baseline g-xTB results"
+                    f"nn_model= is not supported by {derived}; its result would "
+                    "be that of plain g-xTB"
                 )
-            cpcmx_helpers = {
-                "get_polarizability",
-                "get_dynamic_polarizability",
-                "get_hyperpolarizability",
-                "get_second_hyperpolarizability",
-                "get_hessian", "get_frequencies", "get_anharmonic",
-                "get_analytic_cubic_force_constants", "get_analytic_cubic_force_constants_along",
-                "get_analytic_cubic_force_constants_block", "get_analytic_quartic_force_constants",
-                "get_analytic_quartic_force_constants_block", "get_analytic_quartic_force_constants_tensor",
-                "get_anharmonic_intensities",
-            }
-            if self.cpcmx is not None and derived not in cpcmx_helpers:
-                raise ValueError(
-                    f"cpcmx= is not supported by {derived} in v0.4.0; use the "
-                    "ALPB solvent= for derived properties or drop the solvation"
-                )
-            if derived in cpcmx_helpers:
+            # The helpers whose native function takes no CPCM-X keywords.
+            if derived in {
+                "get_magnetic_field_state", "get_magnetic_field_gradient",
+                "get_multipole_gradient", "get_orbital_energy_gradients",
+                "get_frontier_gap_gradient", "get_lanczos_spectrum",
+                "get_hyper_raman",
+            } or derived.startswith(("get_ionic_", "get_extended_")):
+                if self.cpcmx is not None:
+                    raise ValueError(
+                        f"cpcmx= is not supported by {derived}; construct the "
+                        "calculator without it for this property"
+                    )
+            else:
                 conditions["cpcmx"] = self.cpcmx
                 conditions["cpcmx_mode"] = self.cpcmx_mode
+            if allow_nn:
+                conditions["nn_model"] = self.nn_model
             return conditions
         conditions["cpcmx"] = self.cpcmx
         conditions["cpcmx_mode"] = self.cpcmx_mode
@@ -822,6 +865,9 @@ class GxTB(
         self._pending_notes = []
 
         geometry = self._resolve_atoms(None)
+        if self.roks:
+            self._calculate_roks(geometry, properties)
+            return
         if geometry.pbc.any():
             self._calculate_periodic(properties)
             return
@@ -829,10 +875,6 @@ class GxTB(
         # ASE positions are Angstrom; the native API is Bohr.
         positions_bohr = geometry.get_positions() / Bohr
         numbers = geometry.get_atomic_numbers()
-
-        if self.roks:
-            self._calculate_roks(numbers, positions_bohr, properties)
-            return
 
         # The analytic gradient is the only expensive extra -- build it ONLY when
         # forces are requested. Energy / charges / dipole all come from the one
@@ -864,26 +906,13 @@ class GxTB(
         omega = 0.0
         excited_gradient = None
         if self.excited_state is not None:
-            state = self.excited_state
-            td = self._record(gxtb_native.excitations(
+            omega, excited_gradient = self._excited_surface(
                 numbers,
                 positions_bohr,
-                charge=self.charge,
-                uhf=self.uhf,
-                params=self.params,
-                n_states=self.td_states if self.td_states is not None else state + 2,
-                method=self.td_method,
-                tolerance=self.td_tolerance,
-                gradient_state=state if need_forces else None,
+                need_forces,
                 efield=self.efield,
-                **self._scf_conditions(derived="excited-state surfaces"),
-            ))
-            self.last_excitations = td
-            if state > len(td["energies"]):
-                raise ValueError(f"excited_state={state} exceeds the {len(td['energies'])} returned TD roots")
-            omega = float(td["energies"][state - 1])
-            if need_forces:
-                excited_gradient = td["excited_gradient"]["total_gradient"]
+                **self._scf_conditions(derived="excited-state surfaces", allow_field=True),
+            )
         # energy (eV)
         self.results["energy"] = (result["energy"] + omega) * Hartree
         # ASE's 'free_energy' is what `get_potential_energy(
@@ -916,41 +945,107 @@ class GxTB(
         if "polarizability" in properties:
             self.results["polarizability"] = self.get_polarizability(geometry)
 
-    def _calculate_roks(self, numbers, positions_bohr, properties):
-        """The RO-g-xTB surface (``roks=True``): the ROKS energy and its
-        analytic gradient in one native call; nothing else is produced."""
-        refused = [
-            name
-            for name, value in (
-                ("efield", self.efield),
-                ("excited_state", self.excited_state),
-                ("stabilize", True if self.stabilize else None),
-            )
-            if value is not None
-        ]
-        if refused:
-            raise ValueError(
-                f"roks=True puts energy and forces on the field-free ROKS "
-                f"ground state; {refused} select a different surface"
-            )
-        if "polarizability" in properties:
-            raise NotImplementedError(
-                "roks=True: the ROKS polarizability is unavailable"
-            )
-        result = self._record(gxtb_native.roks(
+    def _excited_surface(self, numbers, positions, need_forces, **conditions):
+        """Excitation energy of ``excited_state`` and, with forces, the total
+        gradient E0 + omega, both in atomic units."""
+        state = self.excited_state
+        td = self._record(gxtb_native.excitations(
             numbers,
-            positions_bohr,
+            positions,
             charge=self.charge,
             uhf=self.uhf,
             params=self.params,
-            **self._scf_conditions(derived="the ROKS surface (roks=True)"),
+            n_states=self.td_states if self.td_states is not None else state + 2,
+            method=self.td_method,
+            tolerance=self.td_tolerance,
+            gradient_state=state if need_forces else None,
+            **conditions,
         ))
+        self.last_excitations = td
+        if state > len(td["energies"]):
+            raise ValueError(f"excited_state={state} exceeds the {len(td['energies'])} returned TD roots")
+        gradient = td["excited_gradient"]["total_gradient"] if need_forces else None
+        return float(td["energies"][state - 1]), gradient
+
+    def _roks_result(self, geometry, tolerance=1e-9, hessian=False, stress=False):
+        """One native ROKS call in atomic units on the calculator's settings:
+        a molecule, or a cell on its ``pbc`` axes and the calculator's grid."""
+        refused = [
+            name
+            for name, value in (
+                ("excited_state", self.excited_state is not None),
+                ("stabilize", self.stabilize),
+            )
+            if value
+        ]
+        if refused:
+            raise ValueError(
+                f"the ROKS surface is the high-spin ground state; {refused} "
+                "select a different surface"
+            )
+        if geometry.pbc.any():
+            settings = dict(
+                cell=geometry.get_cell()[:] / Bohr,
+                pbc=[bool(flag) for flag in geometry.pbc],
+                kpoints=self._kpoints_argument(),
+                stress=bool(stress),
+                **self._scf_conditions(periodic=True, derived="get_roks", allow_field=True),
+            )
+        else:
+            if self._kpoints_argument() is not None:
+                raise ValueError("get_roks: kpts requires a periodic Atoms object")
+            settings = dict(
+                efield=self.efield,
+                **self._scf_conditions(derived="get_roks", allow_nn=True, allow_field=True),
+            )
+        return self._record(gxtb_native.roks(
+            geometry.get_atomic_numbers(),
+            geometry.get_positions() / Bohr,
+            charge=self.charge,
+            uhf=self.uhf,
+            params=self.params,
+            tolerance=float(tolerance),
+            hessian=bool(hessian),
+            masses=geometry.get_masses() if geometry.has("masses") else None,
+            **settings,
+        ))
+
+    def _calculate_roks(self, geometry, properties):
+        """The RO-g-xTB surface (``roks=True``): the ROKS energy with its
+        analytic forces, for a cell the analytic stress and for a molecule
+        the dipole moment. The polarizability needs the orbital response, so
+        it is computed only when asked for."""
+        periodic = bool(geometry.pbc.any())
+        unavailable = {"charges", "born_effective_charges", "dielectric_tensor"}
+        unavailable |= {"dipole", "polarizability"} if periodic else {"stress"}
+        missing = sorted(unavailable.intersection(properties))
+        if missing:
+            from ase.calculators.calculator import PropertyNotImplementedError
+
+            raise PropertyNotImplementedError(
+                f"roks=True does not produce {missing} for "
+                f"{'a cell' if periodic else 'a molecule'}"
+            )
+        need_polarizability = "polarizability" in properties
+        result = self._roks_result(
+            geometry, stress="stress" in properties, hessian=need_polarizability
+        )
         self.results["energy"] = result["energy"] * Hartree
         self.results["free_energy"] = result["energy"] * Hartree
         self.results["forces"] = -np.asarray(result["gradient"], dtype=float) * (
             Hartree / Bohr
         )
+        if not periodic:
+            self.results["dipole"] = np.asarray(result["dipole"], dtype=float) * Bohr
+        if need_polarizability:
+            self.results["polarizability"] = (
+                np.asarray(result["polarizability"], dtype=float) * Bohr**3
+            )
+        if "stress" in properties:
+            stress = np.asarray(result["stress"], dtype=float) * (Hartree / Bohr**3)
+            self.results["stress"] = stress[[0, 1, 2, 1, 0, 0], [0, 1, 2, 2, 2, 1]]
         self.energy_breakdown = None
+        self.vacuum_potential_step = None
 
     def _calculate_periodic(self, properties):
         """Periodic (BvK) property batch: energy + analytic forces +
@@ -962,26 +1057,31 @@ class GxTB(
         slab, ``[True, False, False]`` a chain. The native side images only
         the periodic axes in every real-space lattice sum (exact) and keeps
         the electrostatics on the 3D Ewald sum over the vacuum-padded cell,
-        which it GATES after the SCF: a charged slab/chain, a slab/chain
-        with a dipole along its vacuum direction (the missing
-        Yeh-Berkowitz term is quoted), or a vacuum too thin for the
-        replica-interaction bound to fall under 1e-6 Eh/cell all raise
-        instead of returning a plausible number. ``stress`` for a slab/chain
+        which it GATES after the SCF: a charged slab/chain, a chain with a
+        dipole across it, or a vacuum too thin for the replica-interaction
+        bound to fall under 1e-6 Eh/cell all raise instead of returning a
+        plausible number. A slab may be polar; ``self.vacuum_potential_step``
+        is then the difference of the potential beyond its two faces (V). ``stress`` for a slab/chain
         is the affine-strain derivative of the computed energy with ``V``
         including the vacuum (components along the vacuum axis are the
         affine virial there, not a lattice property) -- use a
         ``FrechetCellFilter``/``UnitCellFilter`` ``mask`` that excludes the
         vacuum axis when relaxing a slab's in-plane lattice."""
-        scf_conditions = self._scf_conditions(periodic=True)
+        scf_conditions = self._scf_conditions(
+            periodic=True, allow_nn=self.excited_state is None
+        )
         if self.excited_state is not None:
-            raise NotImplementedError(
-                "excited-state surfaces are molecular-only for now (PBC Phase 10)"
-            )
-        if self.roks:
-            raise NotImplementedError(
-                "roks=True is molecular: the ROKS nuclear gradient of a periodic "
-                "cell is not implemented (MRSF the ROKS gradient)"
-            )
+            if "stress" in properties:
+                raise NotImplementedError(
+                    "excited_state= has energy and forces in a cell, but no stress: "
+                    "relax the atoms at a fixed cell"
+                )
+            if self._kpoints_argument() is not None:
+                raise ValueError(
+                    "excited_state= in a cell is a surface of the Gamma point: one "
+                    "excitation per k-point supercell has no energy per primitive "
+                    "cell. Build the supercell with ase.build.make_supercell and drop kpts="
+                )
         if self.stabilize:
             raise NotImplementedError(
                 "stabilize=True is molecular on the Python surface in v0.4.0: "
@@ -996,6 +1096,10 @@ class GxTB(
             self._periodic_arrays(geometry, feature)
         need_forces = "forces" in properties
         need_stress = "stress" in properties
+        if self.nn_model is not None and not self.uhf:
+            # One calculation gives both, and for a model that shifts the basis
+            # it is dozens of SCFs: ASE asks for one after the other.
+            need_forces = need_stress = need_forces or need_stress
         nat = len(geometry)
         result = gxtb_native.periodic_single_point(
             geometry.get_atomic_numbers(),
@@ -1011,16 +1115,30 @@ class GxTB(
             **scf_conditions,
         )
 
+        omega, excited_gradient = 0.0, None
+        if self.excited_state is not None:
+            numbers, positions, cell = self._periodic_arrays(geometry, "get_excitations")
+            omega, excited_gradient = self._excited_surface(
+                numbers,
+                positions,
+                need_forces,
+                cell=cell,
+                **self._scf_conditions(periodic=True, derived="excited-state surfaces"),
+            )
         # Per-primitive-cell energy (== total energy without kpts).
-        self.results["energy"] = result["energy_per_cell"] * Hartree
+        self.results["energy"] = (result["energy_per_cell"] + omega) * Hartree
         # Same per-primitive-cell convention as `energy`; identical to it at
         # the default kt = 0.
-        self.results["free_energy"] = result["free_energy_per_cell"] * Hartree
+        self.results["free_energy"] = (result["free_energy_per_cell"] + omega) * Hartree
         if need_forces:
             # With kpts the native call ran on the replicated supercell;
             # replica symmetry lets the home-cell rows (first nat atoms,
             # cell-major order) stand for the primitive cell.
-            forces = np.asarray(result["forces"], dtype=float)[:nat]
+            forces = (
+                np.asarray(result["forces"], dtype=float)[:nat]
+                if excited_gradient is None
+                else -np.asarray(excited_gradient, dtype=float)
+            )
             self.results["forces"] = forces * (Hartree / Bohr)
         if need_stress:
             # sigma is intensive; ASE wants the Voigt 6-vector in eV/A^3.
@@ -1038,6 +1156,8 @@ class GxTB(
         charges = result["charges"]
         if charges is not None:
             self.results["charges"] = np.asarray(charges, dtype=float)[:nat]
+        step = result["vacuum_potential_step"]
+        self.vacuum_potential_step = None if step is None else step * Hartree
         self.energy_breakdown = result["energy_breakdown"]
 
         # ASE property 'born_effective_charges' (natoms, 3, 3), in units of e.
@@ -1088,25 +1208,41 @@ class GxTB(
         tolerance=None,
         gradient_state=None,
         hessian_state=None,
+        time_odd_exchange=False,
+        diffuse=False,
+        memory_limit_mib=None,
+        excitation_shifts=None,
     ):
         """TD-g-xTB excited states in eV, with transition dipoles in e angstrom
         and optional gradients in eV/angstrom. `hessian_state` (1-based)
         additionally returns the analytic excited-state Hessian
         `excited_hessian` (eV/angstrom^2)
-        with Eckart-projected excited-state frequencies. In scope (closed
-        shell): singlet AND triplet, TDA AND RPA/Casida, lowest root; singlet
-        higher roots on both TDA and RPA. Molecular unrestricted TDA and RPA
-        support isolated roots. The lowest restricted TDA doublet has a
-        Cartesian Hessian when one quadratic branch stays lowest in all
-        directions. Other unresolved manifolds, restricted triplet higher
-        roots and periodic cells raise an error.
+        with projected excited-state frequencies. Both take every isolated
+        singlet, triplet and open-shell root, TDA and RPA. The lowest
+        restricted TDA doublet has a Cartesian Hessian when one quadratic
+        branch stays lowest in all directions. Other unresolved manifolds
+        raise an error.
         g-xTB is ground-state parameterized -- treat absolute excitation
         energies as qualitative.
 
-        MOLECULAR ONLY. A periodic ``Atoms`` is REFUSED: this route never
-        forwards a cell, so accepting one would return the excitations of the
-        isolated fragment under the periodic system's name."""
-        numbers, positions = self._molecular_arrays(atoms, "get_excitations")
+        ``time_odd_exchange=True`` keeps the whole electron-hole attraction
+        in TDA and RPA (energies and strengths, likely wrong: not compared
+        with reference data).
+
+        ``diffuse=True`` adds diffuse functions to the space of the excited
+        electron: energies, strengths and gradients of isolated closed-shell molecules
+        of H, C, N and O, likely wrong and flagged by a warning. ``memory_limit_mib`` bounds
+        its matrices, and ``excitation_shifts`` (hartree) and the result keys
+        are those of :func:`gxtb_native.excitations`; 'shift_derivatives'
+        are pure numbers. See docs/diffuse-response.md.
+
+        A bulk crystal gives the vertical excitations of its cell with
+        velocity-gauge strengths only. The calculator's ``kpts`` select the
+        Born-von Karman supercell, and the gradient and Hessian then list all
+        of its atoms."""
+        numbers, positions, conditions = self._molecular_or_crystal(
+            atoms, "get_excitations", allow_nn=True
+        )
         result = self._record(gxtb_native.excitations(
             numbers,
             positions,
@@ -1119,8 +1255,11 @@ class GxTB(
             tolerance=self.td_tolerance if tolerance is None else float(tolerance),
             gradient_state=gradient_state,
             hessian_state=hessian_state,
-            efield=self.efield,
-            **self._scf_conditions(derived="get_excitations"),
+            time_odd_exchange=bool(time_odd_exchange),
+            diffuse=bool(diffuse),
+            memory_limit_mib=memory_limit_mib,
+            excitation_shifts=excitation_shifts,
+            **conditions,
         ))
         self.last_excitations = result
         return result
@@ -1130,7 +1269,7 @@ class GxTB(
         return self._ionic_calculation(gxtb_native.ionic_virtual_orbitals, atoms, kwargs)
 
     def get_ionic_parent_excitations(self, atoms=None, **kwargs):
-        """Compute parent-to-attachment vertical energies, dipoles and oscillator strengths."""
+        """Compute parent-to-attachment vertical energies, dipoles and oscillator strengths, in atomic units."""
         return self._ionic_calculation(gxtb_native.ionic_parent_excitations, atoms, kwargs)
 
     def get_ionic_energy_gradient(self, atoms=None, **kwargs):
@@ -1142,7 +1281,7 @@ class GxTB(
         return self._ionic_calculation(gxtb_native.ionic_energy_hessian, atoms, kwargs)
 
     def get_ionic_attachment_excitations(self, atoms=None, **kwargs):
-        """Compute absorption within the frozen ionic attachment spectrum."""
+        """Compute absorption within the frozen ionic attachment spectrum, in atomic units."""
         return self._ionic_calculation(gxtb_native.ionic_attachment_excitations, atoms, kwargs)
 
     def get_extended_excitations(self, atoms=None, **kwargs):
@@ -1150,16 +1289,20 @@ class GxTB(
         return self._ionic_calculation(gxtb_native.extended_excitations, atoms, kwargs)
 
     def get_extended_energy_gradient(self, atoms=None, **kwargs):
-        """Analytic augmented ground and optional excited-surface nuclear gradients."""
+        """Analytic augmented ground and optional excited-surface nuclear gradients, in hartree per bohr."""
         return self._ionic_calculation(gxtb_native.extended_energy_gradient, atoms, kwargs)
 
     def get_extended_energy_hessian(self, atoms=None, **kwargs):
-        """Analytic augmented ground and optional excited-surface Cartesian Hessians."""
+        """Analytic augmented ground and optional excited-surface Cartesian Hessians, in hartree per bohr squared."""
         return self._ionic_calculation(gxtb_native.extended_energy_hessian, atoms, kwargs)
 
     def get_ionic_spin_orbit_excitations(self, atoms=None, **kwargs):
-        """Compute atomic spin-orbit line strengths for Fr, Ra⁺ or Lr¹⁶⁺."""
+        """Compute atomic spin-orbit line strengths for Fr, Ra⁺ or Lr¹⁶⁺, in atomic units."""
         return self._ionic_calculation(gxtb_native.ionic_spin_orbit_excitations, atoms, kwargs)
+
+    def get_ionic_two_component_excitations(self, atoms=None, **kwargs):
+        """Two-component attachment levels and lines with Fr, Ra or Lr spin-orbit cores, in atomic units."""
+        return self._ionic_calculation(gxtb_native.ionic_two_component_excitations, atoms, kwargs)
 
     @_au.ase_result(
         (_au._ENERGY, "omega"),
@@ -1175,7 +1318,7 @@ class GxTB(
     def get_molecular_mcd_curie(self, atoms=None, *, guide_charge, active_orbitals, **kwargs):
         """Molecular Faraday C from a correlated active-space CI multiplet."""
         numbers, positions = self._molecular_arrays(atoms, "get_molecular_mcd_curie")
-        conditions = self._scf_conditions(derived="get_molecular_mcd_curie")
+        conditions = self._scf_conditions(derived="get_molecular_mcd_curie", allow_field=True)
         conditions.update(kwargs)
         return self._record(gxtb_native.molecular_mcd_curie(
             numbers, positions, guide_charge=guide_charge, active_orbitals=active_orbitals,
@@ -1203,34 +1346,34 @@ class GxTB(
         ))
 
     @_au.ase_result(
-        (_au._ENERGY, "energy energy_electronic uhf_energy_electronic"),
-        (_au._GRADIENT, "gradient gradient_max"),
+        (_au._ENERGY, "energy energy_electronic uhf_energy_electronic entropy_term"),
+        (_au._GRADIENT, "gradient nn_gradient_correction_max"),
         (_au._HESSIAN, "hessian frozen asymmetry"),
+        (_au._STRESS, "stress"),
+        (_au._DIPOLE, "dipole"),
+        (_au._VOLUME, "polarizability"),
     )
-    def get_roks(self, atoms=None, tolerance=1e-9, hessian=False):
+    def get_roks(self, atoms=None, tolerance=1e-9, hessian=False, stress=False):
         """The ROKS reference of the open-shell system and its ANALYTIC
-        nuclear gradient (MRSF the ROKS reference and its gradient; theory section 31), and with
-        ``hessian=True`` its ANALYTIC Hessian (theory section 31.10; integer
-        occupations, gas phase). Uses the calculator's charge and uhf
-        (unpaired electrons, >= 1). Native atomic units: energies in Hartree,
-        the gradient in Hartree/Bohr, the Hessian in Hartree/Bohr^2.
+        nuclear gradient (theory section 31), in eV and angstrom.
 
-        MOLECULAR ONLY. A periodic ``Atoms`` is REFUSED: the ROKS gradient is
-        molecular (the reference itself also runs at Gamma through the Rust
-        API)."""
-        numbers, positions = self._molecular_arrays(atoms, "get_roks")
-        if self.efield is not None:
-            raise ValueError("get_roks requires a field-free ROKS reference")
-        return self._record(gxtb_native.roks(
-            numbers,
-            positions,
-            charge=self.charge,
-            uhf=self.uhf,
-            params=self.params,
-            tolerance=float(tolerance),
-            hessian=bool(hessian),
-            **self._scf_conditions(derived="get_roks"),
-        ))
+        Uses the calculator's charge, uhf (unpaired electrons, >= 1), etemp,
+        efield, solvent, cpcmx and nn_model. ``hessian=True`` adds the
+        ANALYTIC Hessian (theory section 31.10) with the harmonic frequencies
+        in cm^-1, and for a molecule the IR intensities in km/mol, the static
+        polarizability and the atomic polar tensors (``apt``, in e).
+
+        A periodic ``Atoms`` runs on the calculator's Gamma-centered ``kpts``
+        and its ``pbc`` axes. Its energies and gradient are per input cell,
+        ``stress=True`` adds the analytic stress, and the Hessian is that of
+        cell-periodic displacements. The field, the solvents and the network
+        are molecular. ``tolerance`` and ``gradient_max`` are in hartree."""
+        geometry = self._resolve_atoms(atoms)
+        if stress and not geometry.pbc.any():
+            raise ValueError("get_roks: stress=True requires a periodic Atoms object")
+        return self._roks_result(
+            geometry, tolerance=tolerance, hessian=hessian, stress=stress
+        )
 
     @_au.ase_result(
         (_au._ENERGY, "reference_energy_electronic omega energy_electronic energy omega_without_antisymmetric_exchange gap"),
@@ -1261,13 +1404,13 @@ class GxTB(
         atomic units (the dict also carries ``omega_ev``; the Hessian is in
         Eh/bohr^2).
 
-        MOLECULAR ONLY. A periodic ``Atoms`` is REFUSED."""
-        numbers, positions = self._molecular_arrays(atoms, "get_mrsf")
+        The calculator's efield, solvent and cpcmx act on the reference, its
+        states and their derivatives. A periodic ``Atoms`` gives the states
+        of the cell at Gamma; use a supercell in place of ``kpts``."""
+        geometry = self._resolve_atoms(atoms)
         configured = [
             name
             for name, value in (
-                ("solvent", self.solvent),
-                ("cpcmx", self.cpcmx),
                 ("nn_model", self.nn_model),
                 ("etemp", self.etemp),
             )
@@ -1275,7 +1418,7 @@ class GxTB(
         ]
         if configured or self.unrestricted:
             raise ValueError(
-                "get_mrsf runs the gas-phase integer ROKS triplet and carries "
+                "get_mrsf runs the integer ROKS triplet and carries "
                 f"none of {configured or ['unrestricted']}; answering would "
                 "mislabel the states. Drop them for MRSF"
             )
@@ -1286,9 +1429,24 @@ class GxTB(
                 f"{self.uhf} has no such reference (doublets and quartets are "
                 "outside MRSF)"
             )
+        if self._kpoints_argument() is not None:
+            raise ValueError(
+                "get_mrsf gives the states of the cell at Gamma; repeat the "
+                "Atoms object in place of kpts"
+            )
+        if geometry.pbc.any():
+            settings = dict(
+                cell=geometry.get_cell()[:] / Bohr,
+                pbc=[bool(flag) for flag in geometry.pbc],
+                **self._scf_conditions(periodic=True, derived="get_mrsf", allow_field=True),
+            )
+        else:
+            settings = dict(efield=self.efield, **self._scf_conditions(derived="get_mrsf", allow_field=True))
+        settings.pop("etemp")
         return self._record(gxtb_native.mrsf(
-            numbers,
-            positions,
+            geometry.get_atomic_numbers(),
+            geometry.get_positions() / Bohr,
+            **settings,
             charge=self.charge,
             uhf=self.uhf,
             params=self.params,
@@ -1344,6 +1502,7 @@ class GxTB(
         triplets=False,
         tolerance=None,
         origin=None,
+        time_odd_exchange=False,
     ):
         """ECD rotatory strengths of the TD excited states, BOTH gauges.
 
@@ -1358,6 +1517,9 @@ class GxTB(
         ``rotatory_length`` does. The ``gauge_ratio`` column is a BASIS
         diagnostic (the gauges agree only in a complete basis) and is
         ``[experimental]``.
+
+        ``time_odd_exchange=True`` takes the states of
+        :meth:`get_excitations` with the same option.
 
         MOLECULAR ONLY. A periodic ``Atoms`` is REFUSED: the length-gauge
         position operator is ``i d/dk`` under PBC, so a rotatory strength
@@ -1374,8 +1536,9 @@ class GxTB(
             triplets=bool(triplets),
             tolerance=self.td_tolerance if tolerance is None else float(tolerance),
             origin=origin,
+            time_odd_exchange=bool(time_odd_exchange),
             efield=self.efield,
-            **self._scf_conditions(derived="get_td_ecd"),
+            **self._scf_conditions(derived="get_td_ecd", allow_nn=True, allow_field=True),
         ))
 
     def get_polarizability(
@@ -1388,6 +1551,8 @@ class GxTB(
         response_min_denominator=None,
         response_preconditioner_floor=None,
         magnetic_field=None,
+        diffuse=False,
+        memory_limit_mib=None,
     ):
         """Static dipole polarizability volume tensor (angstrom^3), shape (3, 3).
 
@@ -1396,6 +1561,11 @@ class GxTB(
         molecular SCF at that field.
         Static post-SCF CPCM-X includes the restoring response for real
         collinear references with integer or thermal occupations.
+
+        ``diffuse=True`` takes the response from added diffuse functions,
+        without two-electron integrals (isolated closed-shell molecules of H,
+        C, N and O in the gas phase), and ``memory_limit_mib`` bounds its
+        matrices. See docs/diffuse-response.md.
 
         MOLECULAR ONLY (the CPHF route here has no periodic branch): a
         periodic ``Atoms`` is REFUSED rather than silently computed without
@@ -1418,6 +1588,8 @@ class GxTB(
             params=self.params,
             efield=self.efield,
             magnetic_field=magnetic_field,
+            diffuse=diffuse,
+            memory_limit_mib=memory_limit_mib,
             **self._response_conditions(
                 response_max_iterations=response_max_iterations,
                 response_tolerance=response_tolerance,
@@ -1426,7 +1598,7 @@ class GxTB(
                 response_min_denominator=response_min_denominator,
                 response_preconditioner_floor=response_preconditioner_floor,
             ),
-            **self._scf_conditions(derived="get_polarizability"),
+            **self._scf_conditions(derived="get_polarizability", allow_nn=True, allow_field=True),
         ))
         return np.asarray(result["tensor"]) * Bohr**3
 
@@ -1434,7 +1606,15 @@ class GxTB(
         (_au._HESSIAN, "hessian hessian_asr_residual hessian_antisymmetry"),
         (_au._AREA, "dalpha_dr"),
     )
-    def get_vibrational_spectra(self, atoms=None, ir=True, raman=False, **response_overrides):
+    def get_vibrational_spectra(
+        self,
+        atoms=None,
+        ir=True,
+        raman=False,
+        diffuse=False,
+        memory_limit_mib=None,
+        **response_overrides,
+    ):
         """Harmonic modes with IR intensities (km/mol) and/or Raman activities
         (A^4/amu) — the native ``vibrational_spectra`` dict: frequencies in
         cm^-1, with the APT and polarizability derivative tensors in
@@ -1445,14 +1625,43 @@ class GxTB(
         closed-shell gas phase or ALPB and for thermal gas-phase open shells.
         Integer-occupation open shells in the gas phase use 3N+3 coupled
         solves. Derivative provenance names the method, and the geometry
-        difference route gives its reason in ``warnings``.
+        difference route gives its reason in ``warnings``. With roks=True the
+        modes and the IR intensities are those of the ROKS surface. With
+        nn_model= everything belongs to the NN-xTB energy; the property
+        derivatives are then differences over displaced geometries.
+
+        ``diffuse=True`` takes dalpha/dR, and with it the Raman activities,
+        from a response with added diffuse functions; the modes and the IR
+        intensities do not change. It needs ``raman=True``.
+        ``memory_limit_mib`` bounds its matrices. See
+        docs/diffuse-response.md.
 
         MOLECULAR ONLY: a periodic ``Atoms`` is REFUSED (use ``get_phonons()``
         / ``get_phonon_band()`` for a cell)."""
         atoms = self._resolve_atoms(atoms)
-        if self.roks:
-            raise NotImplementedError("ROKS IR and Raman spectra are unavailable")
         numbers, positions = self._molecular_arrays(atoms, "get_vibrational_spectra")
+        if self.roks:
+            if diffuse or memory_limit_mib is not None:
+                raise NotImplementedError(
+                    "the response with diffuse functions needs a closed-shell reference"
+                )
+            if raman:
+                raise NotImplementedError(
+                    "ROKS Raman activities need the third derivative of the ROKS energy"
+                )
+            result = self._roks_hessian_result(atoms, response_overrides)
+            return gxtb_native.ResultDict(
+                frequencies_cm=result["frequencies_cm"],
+                ir_intensities=result["ir_intensities"] if ir else None,
+                raman_activities=None,
+                apt=result["apt"] if ir else None,
+                hessian=result["hessian"]["hessian"],
+                hessian_antisymmetry=result["hessian"]["asymmetry"],
+                converged=result["converged"],
+                max_residual=result["max_residual"],
+                reference="ROKS",
+                warnings=result["warnings"],
+            )
         return self._record(gxtb_native.vibrational_spectra(
             numbers,
             positions,
@@ -1466,8 +1675,19 @@ class GxTB(
             method=self.hessian_method,
             step_bohr=self.hessian_step_bohr,
             **self._response_conditions(**response_overrides),
-            **self._scf_conditions(derived="get_vibrational_spectra"),
+            diffuse=diffuse,
+            memory_limit_mib=memory_limit_mib,
+            **self._scf_conditions(derived="get_vibrational_spectra", allow_nn=True, allow_field=True),
         ))
+
+    def _roks_hessian_result(self, atoms, response_overrides=None):
+        """The native ROKS result with its Hessian, for the standard harmonic
+        methods of a ``roks=True`` calculator. Atomic units."""
+        if self.hessian_method != "analytic":
+            raise NotImplementedError("the ROKS Hessian requires hessian_method='analytic'")
+        if self._response_conditions(**(response_overrides or {})):
+            raise ValueError("the ROKS Hessian uses its own orbital-response solver settings")
+        return self._roks_result(atoms, hessian=True)
 
     def get_hessian_report(self, atoms=None):
         """``get_hessian()`` WITH the design §2.2 convergence report, as a dict.
@@ -1484,23 +1704,18 @@ class GxTB(
         """
         atoms = self._resolve_atoms(atoms)
         if self.roks:
-            if self.hessian_method != "analytic":
-                raise NotImplementedError("the ROKS Hessian requires hessian_method='analytic'")
-            if self.excited_state is not None:
-                raise ValueError("roks=True selects the ROKS ground-state Hessian")
-            if self._response_conditions():
-                raise ValueError("the ROKS Hessian uses its own orbital-response solver settings")
-            reference = self.get_roks(atoms, hessian=True)
+            reference = self._roks_hessian_result(atoms)
             derived = reference["hessian"]
+            factor = Hartree / Bohr**2
             return gxtb_native.ResultDict(
-                hessian=np.asarray(derived["hessian"], dtype=float),
+                hessian=np.asarray(derived["hessian"], dtype=float) * factor,
                 converged=reference["converged"],
                 max_residual=derived["max_residual"],
-                antisymmetry=derived["asymmetry"],
+                antisymmetry=derived["asymmetry"] * factor,
                 provenance="Analytic",
                 reference="ROKS",
-                warnings=reference.get("warnings", []),
-                messages=reference.get("messages", []),
+                warnings=reference["warnings"],
+                messages=[],
             )
         numbers, positions_bohr, geometry = self._harmonic_arrays(atoms)
         report = self._record(gxtb_native.hessian_report(
@@ -1514,11 +1729,9 @@ class GxTB(
             step_bohr=self.hessian_step_bohr,
             method=self.hessian_method,
             # allow_nn: the native entry point takes `nn_model=` and returns the
-            # analytic NN-xTB Hessian with the network chain (a numerical
-            # method with a model is refused there, by name).
-            nn_model=self.nn_model,
+            # Hessian of the NN-xTB energy.
             **self._response_conditions(),
-            **self._scf_conditions(derived="get_hessian", allow_nn=True),
+            **self._scf_conditions(derived="get_hessian", allow_nn=True, allow_field=True),
         ))
         # Hartree/Bohr**2 -> eV/Angstrom**2, on a COPY of the dict, so the
         # caller cannot be handed a mixed-unit object.
@@ -1552,8 +1765,7 @@ class GxTB(
         verdict returned rather than filed.
 
         A periodic structure uses its cell and periodic axes at Gamma.
-        With roks=True the molecular Hessian follows the analytic ROKS
-        surface. The Cartesian electronic Hessian is independent of isotope
+        With roks=True the Hessian follows the analytic ROKS surface. The Cartesian electronic Hessian is independent of isotope
         masses.
         """
         return self.get_hessian_report(atoms)["hessian"]
@@ -1569,7 +1781,17 @@ class GxTB(
         """
         atoms = self._resolve_atoms(atoms)
         if self.roks:
-            raise NotImplementedError("ROKS harmonic frequencies are unavailable through ASE")
+            reference = self._roks_hessian_result(atoms)
+            return gxtb_native.ResultDict(
+                frequencies_cm=reference["frequencies_cm"],
+                converged=reference["converged"],
+                max_residual=reference["max_residual"],
+                antisymmetry=reference["hessian"]["asymmetry"],
+                provenance="Analytic",
+                reference="ROKS",
+                warnings=reference["warnings"],
+                messages=[],
+            )
         numbers, positions_bohr, geometry = self._harmonic_arrays(atoms)
         return self._record(gxtb_native.frequencies_report(
             numbers,
@@ -1583,7 +1805,7 @@ class GxTB(
             step_bohr=self.hessian_step_bohr,
             method=self.hessian_method,
             **self._response_conditions(),
-            **self._scf_conditions(derived="get_frequencies"),
+            **self._scf_conditions(derived="get_frequencies", allow_nn=True, allow_field=True),
         ))
 
     def get_frequencies(self, atoms=None):
@@ -1717,6 +1939,25 @@ class GxTB(
             self._require_element_masses(atoms, feature)
         return atoms.get_atomic_numbers(), atoms.get_positions() / Bohr
 
+    def _molecular_or_crystal(self, atoms, feature, allow_nn=False):
+        """Arguments of a uniform-magnetic-field property.
+
+        Returns numbers, positions in bohr, and the keywords that select a
+        bulk crystal on the calculator's ``kpts`` or a molecule."""
+        atoms = self._resolve_atoms(atoms)
+        if not atoms.pbc.any():
+            numbers, positions = self._molecular_arrays(atoms, feature)
+            return numbers, positions, dict(
+                efield=self.efield,
+                **self._scf_conditions(derived=feature, allow_nn=allow_nn, allow_field=True),
+            )
+        numbers, positions, cell = self._periodic_arrays(atoms, feature)
+        return numbers, positions, dict(
+            cell=cell,
+            kpoints=self._kpoints_argument(),
+            **self._scf_conditions(periodic=True, derived=feature, allow_nn=allow_nn, allow_field=True),
+        )
+
     @staticmethod
     def _require_element_masses(atoms, feature):
         if atoms.has("masses"):
@@ -1838,7 +2079,7 @@ class GxTB(
     )
     def get_hyperpolarizability(
         self, atoms=None, field_step=None, process="static", omega=None,
-        omega_2=None, damping=None,
+        omega_2=None, damping=None, time_odd_exchange=False,
     ):
         """First hyperpolarizability beta in ATOMIC UNITS (3, 3, 3).
 
@@ -1859,8 +2100,8 @@ class GxTB(
         parameters and self-consistent CPCM-X. The undamped static post-SCF
         CPCM-X route uses analytic Taylor derivatives of the restoring free
         energy for real collinear references with integer or thermal
-        occupations. Finite frequencies and damping require a time-dependent
-        restoring model.
+        occupations. A finite frequency or damping selects the derivative of
+        the time-averaged restoring free energy.
         ``result["permutation_asymmetry"]`` is the error bar --
         beta is exactly index-symmetric and nothing in the construction
         enforces that; on the analytic route it is at machine precision
@@ -1885,6 +2126,13 @@ class GxTB(
         follows equilibrium occupations at fixed electron count. The lossless
         collisionless response preserves the density eigenvalues even when
         a signed frequency sum is zero.
+
+        ``time_odd_exchange=True`` includes the time-odd exchange kernel,
+        (A-B) = Delta + K^-, the response of the complex g-xTB Hamiltonian
+        that the full_complex Floquet solver uses; ``process="static"`` then
+        runs the dynamic driver at the static arguments. Undamped, gapped
+        molecular references at zero electronic temperature; other cases are
+        refused with the reason. Off by default.
         """
         numbers, positions = self._molecular_arrays(atoms, "get_hyperpolarizability")
         extra = {} if field_step is None else {"field_step": float(field_step)}
@@ -1895,6 +2143,8 @@ class GxTB(
             extra["omega_2"] = float(omega_2)
         if damping is not None:
             extra["damping"] = float(damping)
+        if time_odd_exchange:
+            extra["time_odd_exchange"] = True
         # allow_nn: the native entry point takes `nn_model=` and this method
         # passes it on, so the generic derived-helper NN refusal must not fire
         #. It is EXACT, not tolerated: beta is a pure
@@ -1906,10 +2156,9 @@ class GxTB(
             uhf=self.uhf,
             params=self.params,
             efield=self.efield,
-            nn_model=self.nn_model,
             **extra,
             **self._scf_conditions(
-                derived="get_hyperpolarizability", allow_nn=True
+                derived="get_hyperpolarizability", allow_nn=True, allow_field=True
             ),
         ))
 
@@ -1918,7 +2167,8 @@ class GxTB(
         (_au._GAMMA, "tensor tensor_imaginary isotropic_average isotropic_average_imaginary max_abs"),
     )
     def get_second_hyperpolarizability(
-        self, atoms=None, process="static", omega=None, damping=None
+        self, atoms=None, process="static", omega=None, damping=None,
+        time_odd_exchange=False,
     ):
         """Second hyperpolarizability gamma in ATOMIC UNITS (3, 3, 3, 3).
 
@@ -1949,8 +2199,8 @@ class GxTB(
         kernels. The undamped static post-SCF route adds analytic Taylor
         derivatives of the restoring free energy for real collinear
         references, including thermal occupations at fixed spin particle
-        numbers. Finite frequencies and damping require a time-dependent
-        restoring model.
+        numbers. A finite frequency or damping selects the derivative of the
+        time-averaged restoring free energy.
 
         Three permutation numbers, meaning three different things.
         ``result["intrinsic_asymmetry"]`` is a GATE: the three INPUT legs
@@ -1965,6 +2215,9 @@ class GxTB(
         on which leg carries which frequency, and it vanishes as the arguments
         go static. Molecular; a closed shell, or a collinear open shell
         through the per-spin engine (open-shell dynamic response, theory section 24.11).
+
+        ``time_odd_exchange=True`` includes the time-odd exchange kernel
+        (A-B) = Delta + K^-; see ``get_hyperpolarizability``. Off by default.
         """
         numbers, positions = self._molecular_arrays(
             atoms, "get_second_hyperpolarizability"
@@ -1974,6 +2227,8 @@ class GxTB(
             extra["omega"] = float(omega)
         if damping is not None:
             extra["damping"] = float(damping)
+        if time_odd_exchange:
+            extra["time_odd_exchange"] = True
         return self._record(gxtb_native.second_hyperpolarizability(
             numbers,
             positions,
@@ -1982,8 +2237,7 @@ class GxTB(
             params=self.params,
             efield=self.efield,
             **extra,
-            nn_model=self.nn_model,
-            **self._scf_conditions(derived="get_second_hyperpolarizability", allow_nn=True),
+            **self._scf_conditions(derived="get_second_hyperpolarizability", allow_nn=True, allow_field=True),
         ))
 
     def get_anharmonic(
@@ -2006,6 +2260,8 @@ class GxTB(
         semi-diagonal ``result["quartic"]`` VPT2 consumed is the ANALYTIC
         2n+2 FOURTH nuclear derivative or a second difference of the analytic
         Hessian.
+
+        With ``nn_model=`` the constants are those of the NN-xTB energy.
         """
         numbers, positions = self._molecular_arrays(atoms, "get_anharmonic")
         extra: dict[str, float | str] = {} if mode_step is None else {"mode_step": float(mode_step)}
@@ -2020,7 +2276,7 @@ class GxTB(
             richardson=bool(richardson),
             efield=self.efield,
             **extra,
-            **self._scf_conditions(derived="get_anharmonic"),
+            **self._scf_conditions(derived="get_anharmonic", allow_nn=True, allow_field=True),
         ))
 
     def get_anharmonic_intensities(
@@ -2071,7 +2327,7 @@ class GxTB(
             overtones=bool(overtones),
             combinations=bool(combinations),
             **extra,
-            **self._scf_conditions(derived="get_anharmonic_intensities"),
+            **self._scf_conditions(derived="get_anharmonic_intensities", allow_nn=True, allow_field=True),
         ))
 
     @_au.ase_result(
@@ -2092,9 +2348,12 @@ class GxTB(
         max_iterations=None,
         gradient_tolerance=None,
     ):
-        """Excited-state geometry optimization. Molecular only.
+        """Excited-state geometry optimization of a molecule or of the atoms
+        of a fixed bulk cell.
 
-        The native optimizer already returns the final Cartesian positions in angstrom.
+        The final Cartesian positions are in angstrom. With the calculator's
+        ``kpts`` the atoms of the Born-von Karman supercell relax, and
+        ``positions`` and ``gradient`` list all of them.
 
         The root is selected by the normalized overlap of spin-resolved AO
         transition densities at consecutive geometries. ``result["root_changes"]`` lists every crossing and every character
@@ -2106,7 +2365,7 @@ class GxTB(
         its electronic response. The emission-side vertical gap is
         evaluated at the final excited geometry.
         """
-        numbers, positions = self._molecular_arrays(
+        numbers, positions, conditions = self._molecular_or_crystal(
             atoms, "get_optimized_excited_state"
         )
         extra: dict[str, str | int | float] = {}
@@ -2125,13 +2384,12 @@ class GxTB(
             charge=self.charge,
             uhf=self.uhf,
             params=self.params,
-            efield=self.efield,
             n_states=int(n_states),
             td_triplet=bool(td_triplet),
             tracking_threshold=float(tracking_threshold),
             refuse_on_lost_tracking=bool(refuse_on_lost_tracking),
             **extra,
-            **self._scf_conditions(derived="get_optimized_excited_state"),
+            **conditions,
         ))
 
     @_au.ase_result(
@@ -2204,7 +2462,7 @@ class GxTB(
             broadening_cm=float(broadening_cm),
             oscillator_strength=float(oscillator_strength),
             **extra,
-            **self._scf_conditions(derived="get_franck_condon"),
+            **self._scf_conditions(derived="get_franck_condon", allow_field=True),
             **{f"ground_{name}": value for name, value in self._response_conditions().items()},
         ))
 
@@ -2263,7 +2521,7 @@ class GxTB(
             max_iterations=int(max_iterations),
             initial_step=float(initial_step),
             **extra,
-            **self._scf_conditions(periodic=True),
+            **self._scf_conditions(periodic=True, allow_nn=True),
         ))
 
     def get_phonons(self, atoms=None, replication=None):
@@ -2289,7 +2547,7 @@ class GxTB(
             charge=self.charge,
             uhf=self.uhf,
             params=self.params,
-            **self._scf_conditions(periodic=True),
+            **self._scf_conditions(periodic=True, allow_nn=True),
         ))
 
     def get_phonon_band(
@@ -2326,7 +2584,7 @@ class GxTB(
             charge=self.charge,
             uhf=self.uhf,
             params=self.params,
-            **self._scf_conditions(periodic=True),
+            **self._scf_conditions(periodic=True, allow_nn=True),
         ))
 
     def get_born_charges(
@@ -2397,7 +2655,7 @@ class GxTB(
                 response_min_denominator=response_min_denominator,
                 response_preconditioner_floor=response_preconditioner_floor,
             ),
-            **self._scf_conditions(periodic=True),
+            **self._scf_conditions(periodic=True, allow_nn=True),
         ))
 
     @_au.ase_result(
@@ -2453,7 +2711,7 @@ class GxTB(
                 response_min_denominator=response_min_denominator,
                 response_preconditioner_floor=response_preconditioner_floor,
             ),
-            **self._scf_conditions(periodic=True),
+            **self._scf_conditions(periodic=True, allow_nn=True),
         ))
 
     @_au.ase_result(
@@ -2503,7 +2761,7 @@ class GxTB(
                 response_min_denominator=response_min_denominator,
                 response_preconditioner_floor=response_preconditioner_floor,
             ),
-            **self._scf_conditions(periodic=True),
+            **self._scf_conditions(periodic=True, allow_nn=True),
         ))
 
     @_au.ase_result(
@@ -2562,7 +2820,7 @@ class GxTB(
                 response_min_denominator=response_min_denominator,
                 response_preconditioner_floor=response_preconditioner_floor,
             ),
-            **self._scf_conditions(periodic=True),
+            **self._scf_conditions(periodic=True, allow_nn=True),
         ))
 
     @_au.ase_result(
@@ -2662,7 +2920,7 @@ class GxTB(
             charge=self.charge,
             uhf=self.uhf,
             params=self.params,
-            **self._scf_conditions(periodic=True),
+            **self._scf_conditions(periodic=True, allow_nn=True),
         ))
 
     @_au.ase_result(
@@ -3045,7 +3303,7 @@ class GxTB(
             uhf=self.uhf,
             params=self.params,
             **extra,
-            **self._scf_conditions(periodic=True),
+            **self._scf_conditions(periodic=True, allow_nn=True),
         ))
 
     @_au.ase_result(
@@ -3091,7 +3349,7 @@ class GxTB(
             uhf=self.uhf,
             params=self.params,
             **extra,
-            **self._scf_conditions(periodic=True),
+            **self._scf_conditions(periodic=True, allow_nn=True),
         ))
 
     @_au.ase_result(
@@ -3105,7 +3363,7 @@ class GxTB(
 
         FOUR analytic supercell Hessians per pair of distinct probes, or two
         plus one shared centre per pair of equal ones — against the full
-        tensor's ``1 + 2n + 4*binom(n,2)``. Periodic only.
+        tensor's ``1 + 2n + 4*binom(n,2)``. ``step`` is in bohr. Periodic only.
 
         ``pairs`` is a list of two-element sequences, each entry decoded
         exactly as in :meth:`get_cubic_force_constants_along`. The equal-probe
@@ -3136,7 +3394,7 @@ class GxTB(
             uhf=self.uhf,
             params=self.params,
             **extra,
-            **self._scf_conditions(periodic=True),
+            **self._scf_conditions(periodic=True, allow_nn=True),
         ))
 
     @_au.ase_result(
@@ -3148,7 +3406,7 @@ class GxTB(
         With ``bulk_modulus_gpa`` the result also carries the QHA LINEAR
         thermal expansion table (1/K; volumetric = 3x). Modes the eigenvector
         tracker cannot follow come back with ``gruneisen=None`` and a
-        ``skip_reason`` rather than a fabricated number. Periodic only.
+        ``skip_reason`` rather than a made-up number. Periodic only.
         """
         numbers, positions, cell = self._periodic_arrays(atoms, "get_gruneisen")
         grid = self.phonon_replication if replication is None else replication
@@ -3161,7 +3419,7 @@ class GxTB(
             charge=self.charge,
             uhf=self.uhf,
             params=self.params,
-            **self._scf_conditions(periodic=True),
+            **self._scf_conditions(periodic=True, allow_nn=True),
         ))
 
     @_au.ase_result(
@@ -3180,9 +3438,8 @@ class GxTB(
     ):
         """Harmonic phonon thermodynamics and the phonon DOS, per PRIMITIVE CELL.
 
-        Energies in Hartree, entropy and heat capacity in Hartree/K,
-        temperatures in K (these are the NATIVE units, not ASE's -- the table
-        is a thermodynamic object rather than an ASE property).
+        Energies in eV, entropy and heat capacity in eV/K,
+        temperatures in K.
 
         The Gamma acoustic branches are removed by PROJECTION onto the rigid
         translations, never by a frequency cut. An IMAGINARY mode is REFUSED
@@ -3207,7 +3464,7 @@ class GxTB(
             charge=self.charge,
             uhf=self.uhf,
             params=self.params,
-            **self._scf_conditions(periodic=True),
+            **self._scf_conditions(periodic=True, allow_nn=True),
         ))
 
     def get_crystal_ir(self, atoms=None, epsilon_infinity=None, damping_cm=None,
@@ -3264,11 +3521,12 @@ class GxTB(
             uhf=self.uhf,
             params=self.params,
             **extra,
-            **self._scf_conditions(periodic=True),
+            **self._scf_conditions(periodic=True, allow_nn=True),
         ))
 
     @_au.ase_result(
-        (_au._ENERGY, "fermi_level nearest_band_offset fermi_smearing"),
+        (_au._ENERGY, "fermi_level fermi_smearing phonon_smearing omega_log frequencies area"),
+        (_au._DOS, "fermi_dos"),
     )
     def get_electron_phonon(self, atoms=None, fermi_smearing=None,
                             phonon_smearing=None, mu_star=None,
@@ -3363,7 +3621,7 @@ class GxTB(
         supercell (closed-shell cells, no displacement; ``step`` is refused).
         ``"hessian-differences"``: ``1 + 2n + 2n(n-1)`` analytic supercell
         Hessians for ``n = 3*N_primitive`` (73 for a two-atom cell),
-        second-differenced with ``step`` -- a STRUCTURAL-level tensor, since a
+        second-differenced with ``step`` (bohr) -- a STRUCTURAL-level tensor, since a
         second difference amplifies the Hessian's own floor by ``1/h^2``.
         EXPENSIVE either way. Check ``result["provenance"]`` and
         ``result["warnings"]`` (the analytic legs are analytic under PBC too
@@ -3389,7 +3647,7 @@ class GxTB(
             uhf=self.uhf,
             params=self.params,
             **extra,
-            **self._scf_conditions(periodic=True),
+            **self._scf_conditions(periodic=True, allow_nn=True),
         ))
 
     def get_static_dielectric(
@@ -3415,7 +3673,7 @@ class GxTB(
             charge=self.charge,
             uhf=self.uhf,
             params=self.params,
-            **self._scf_conditions(periodic=True),
+            **self._scf_conditions(periodic=True, allow_nn=True),
         ))
 
     def _cphf_conditions(self, derived):
@@ -3436,12 +3694,14 @@ class GxTB(
 
     @_au.ase_result(
         (_au._ENERGY, "core_hamiltonian orbital_energies fermi_level electronic_kt"),
+        groups=("orbital_energies", "fermi_level"),
     )
     def get_electronic_structure(self, atoms=None):
         """exposing existing quantities: S, H0, P, orbital energies, occupations, Fermi level, EEQ
         charges, Mulliken populations and the reference valence count, with
-        the MEASURED identity residuals (items 11-22). ATOMIC UNITS (these are
-        matrices, not ASE properties). Molecular only.
+        the MEASURED identity residuals (items 11-22). The core Hamiltonian,
+        the orbital energies and the Fermi level are in eV; the matrices of
+        the overlap and the density have no unit. Molecular only.
         """
         numbers, positions = self._molecular_arrays(atoms, "get_electronic_structure")
         return self._record(gxtb_native.electronic_structure(
@@ -3451,7 +3711,7 @@ class GxTB(
             uhf=self.uhf,
             params=self.params,
             efield=self.efield,
-            **self._scf_conditions(derived="get_electronic_structure"),
+            **self._scf_conditions(derived="get_electronic_structure", allow_nn=True, allow_field=True),
         ))
 
     def get_molecular_multipole(self, order, atoms=None, convention="detraced", origin=None):
@@ -3471,7 +3731,7 @@ class GxTB(
             uhf=self.uhf,
             params=self.params,
             efield=self.efield,
-            **self._scf_conditions(derived="get_molecular_multipole"),
+            **self._scf_conditions(derived="get_molecular_multipole", allow_nn=True, allow_field=True),
         ))
 
         return _au.multipole_result(report, derivative=False)
@@ -3554,6 +3814,7 @@ class GxTB(
 
     @_au.ase_result(
         (_au._ENERGY, "total zero_field_total energy_delta orbital_energies magnetic h0 acp exchange tmag spin_zeeman charge_terms"),
+        groups=("charge_terms",),
     )
     def get_magnetic_field_state(
         self,
@@ -3629,8 +3890,9 @@ class GxTB(
         ))
 
     @_au.ase_result(
-        (_au._ENERGY, "energy energy_delta tmag_energy spin_zeeman_energy spin_energy exchange_energy acp_energy"),
+        (_au._ENERGY, "energy energy_delta tmag_energy spin_zeeman_energy spin_energy exchange_energy acp_energy energy_breakdown"),
         (_au._GRADIENT, "gradient forces exchange_correction acp_correction phase_leg acp_phase_leg tmag_leg tmag_midpoint_channel zeeman_integral_leg zeeman_phase_leg zeeman_pulay_leg"),
+        groups=("energy_breakdown",),
     )
     def get_magnetic_field_gradient(
         self,
@@ -3652,9 +3914,7 @@ class GxTB(
         selects a different Hamiltonian, so returning ``dE(B)/dR`` from
         ``atoms.get_forces()`` would let an optimizer relax on one surface
         while reporting the energy of another. ``result["forces"]`` is
-        ``-gradient`` in Hartree/bohr -- this getter does NOT convert to
-        eV/Angstrom, because it is not an ASE property and a silent unit change
-        between the two surfaces would be worse than none.
+        ``-gradient`` in eV/angstrom, and the energies are in eV.
 
         Read the per-leg vectors when you want to know what the field is doing
         to the forces: ``phase_leg`` and ``acp_phase_leg`` are the derivative
@@ -3693,7 +3953,12 @@ class GxTB(
         ))
 
     @_au.ase_result(
-        (_au._ENERGY, "chemical_potential electronegativity hardness electrophilicity"),
+        (
+            _au._ENERGY,
+            "chemical_potential electronegativity hardness electrophilicity "
+            "ionisation_potential electron_affinity",
+        ),
+        (_au._SOFTNESS, "softness local_softness_plus local_softness_minus local_softness_zero"),
     )
     def get_conceptual_dft(
         self,
@@ -3747,7 +4012,15 @@ class GxTB(
         ))
 
     @_au.ase_result(
-        (_au._ENERGY, "chemical_potential_alpha chemical_potential_beta spin_chemical_potential electronic_kt"),
+        (
+            _au._ENERGY,
+            "chemical_potential chemical_potential_alpha chemical_potential_beta "
+            "spin_chemical_potential electronic_kt hardness spin_hardness charge_spin_coupling "
+            "charge_spin_coupling_transpose independent_particle_hardness "
+            "independent_particle_spin_hardness",
+        ),
+        (_au._SOFTNESS, "spin_softness local_spin_softness"),
+        (_au._DOS, "dos_alpha dos_beta"),
     )
     def get_spin_conceptual_dft(
         self,
@@ -3842,7 +4115,7 @@ class GxTB(
             uhf=self.uhf,
             params=self.params,
             efield=self.efield,
-            **self._scf_conditions(derived="get_hyperfine"),
+            **self._scf_conditions(derived="get_hyperfine", allow_nn=True, allow_field=True),
         ))
 
     @_au.ase_result(
@@ -3853,18 +4126,21 @@ class GxTB(
 
         The imaginary CPSCF on the pair-midpoint London Hamiltonian with the
         declared ``T^mag`` extension -- the same Hamiltonian
-        ``get_magnetic_field_state()`` converges. Molecular; closed shell, or
+        ``get_magnetic_field_state()`` converges. A closed shell, or
         a collinear open shell (construct the calculator with ``uhf>=1``),
         where the CPSCF is solved per spin channel and the spin-Zeeman block
         is excluded (a permanent moment, not a susceptibility) -- the
         'reference' key names which. ``tmag=False`` selects pure phase
         inheritance. The configured electric field in atomic units selects
-        the molecular reference SCF.
+        the molecular reference SCF. A bulk crystal gives the response per
+        primitive cell on the calculator's ``kpts``.
 
         [experimental]: the functional form is verified by identities, the
         absolute numbers are not claimed to reproduce experiment.
         """
-        numbers, positions = self._molecular_arrays(atoms, "get_magnetizability")
+        numbers, positions, conditions = self._molecular_or_crystal(
+            atoms, "get_magnetizability", allow_nn=True
+        )
         return self._record(gxtb_native.magnetizability(
             numbers,
             positions,
@@ -3872,8 +4148,29 @@ class GxTB(
             uhf=self.uhf,
             params=self.params,
             tmag=tmag,
-            efield=self.efield,
-            **self._scf_conditions(derived="get_magnetizability"),
+            **conditions,
+        ))
+
+    def get_magnetizability_gradient(self, atoms=None, tmag=True):
+        """Analytic nuclear derivative dchi/dR of ``get_magnetizability()``.
+
+        ``derivative`` has the shape (N,3,3,3), atom and axis first, in atomic
+        units per bohr; no ASE eV/Angstrom conversion. A bulk crystal gives
+        the value per primitive cell on ``kpts``, where an atom moves together
+        with its lattice images. Reference, model and field conditions are
+        those of ``get_magnetizability()``.
+        """
+        numbers, positions, conditions = self._molecular_or_crystal(
+            atoms, "get_magnetizability_gradient"
+        )
+        return self._record(gxtb_native.magnetizability_gradient(
+            numbers,
+            positions,
+            charge=self.charge,
+            uhf=self.uhf,
+            params=self.params,
+            tmag=tmag,
+            **conditions,
         ))
 
     def get_hypermagnetizability(self, atoms=None, tmag=True):
@@ -3881,16 +4178,21 @@ class GxTB(
 
         Gaussian magnetic atomic units; no ASE eV/Angstrom conversion.
         Analytic stationary Taylor energy with first- and second-order
-        CPSCF. Molecular restricted or collinear open shell; spin-Zeeman
-        excluded. Returns the native report, including convergence,
+        CPSCF. Restricted or collinear open shell; spin-Zeeman excluded. A
+        bulk crystal gives the response per primitive cell on ``kpts``. Returns the native report, including convergence,
         directional reconstruction residual and the matching chi tensor.
         Absolute magnetic accuracy remains experimental.
         """
-        numbers, positions = self._molecular_arrays(atoms, "get_hypermagnetizability")
+        feature = "get_hypermagnetizability"
+        numbers, positions, conditions = self._molecular_or_crystal(
+            atoms, feature, allow_nn=True
+        )
+        if conditions.pop("efield", None) is not None:
+            raise ValueError(f"{feature} needs a reference without an electric field")
         return self._record(gxtb_native.hypermagnetizability(
             numbers, positions, charge=self.charge, uhf=self.uhf,
             params=self.params, tmag=tmag,
-            **self._scf_conditions(derived="get_hypermagnetizability"),
+            **conditions,
         ))
 
     def get_cotton_mouton(self, atoms=None, tmag=True, temperature=None, **response_controls):
@@ -3935,7 +4237,11 @@ class GxTB(
             params=self.params,
             tmag=tmag,
             temperature=None if temperature is None else float(temperature),
+            efield=self.efield,
             **self._response_conditions(**response_controls),
+            **self._scf_conditions(
+                derived="get_cotton_mouton", allow_nn=True, allow_field=True
+            ),
         ))
 
     @_au.ase_result(
@@ -3943,11 +4249,14 @@ class GxTB(
         (_au._DIPOLE, "electric_dipole"),
     )
     def get_td_ecd_giao(self, atoms=None, n_states=5, method=None, phase_model="pair-midpoint"):
-        """London length-gauge ECD of a molecular spin-conserving RPA, in atomic units."""
-        numbers, positions = self._molecular_arrays(atoms, "get_td_ecd_giao")
+        """London length-gauge ECD of the spin-conserving RPA or TDA, in atomic units.
+
+        A bulk crystal gives the vertical excitations per primitive cell on
+        the calculator's ``kpts``.
+        """
         if self.roks or self.excited_state is not None:
             raise NotImplementedError("London-orbital ECD requires a collinear ground-state reference")
-        conditions = self._scf_conditions(derived="get_td_ecd_giao")
+        numbers, positions, conditions = self._molecular_or_crystal(atoms, "get_td_ecd_giao", allow_nn=True)
         if self.td_tolerance is not None:
             conditions["tolerance"] = self.td_tolerance
         return self._record(gxtb_native.td_ecd_giao(
@@ -3958,7 +4267,6 @@ class GxTB(
             charge=self.charge,
             uhf=self.uhf,
             params=self.params,
-            efield=self.efield,
             unrestricted=self.unrestricted,
             phase_model=phase_model,
             **conditions,
@@ -4006,7 +4314,7 @@ class GxTB(
             params=self.params,
             efield=self.efield,
             **extra,
-            **self._scf_conditions(derived="get_spin_orbit"),
+            **self._scf_conditions(derived="get_spin_orbit", allow_field=True),
         ))
 
     @_au.ase_result(
@@ -4110,7 +4418,7 @@ class GxTB(
             params=self.params,
             tmag=tmag,
             **extra,
-            **self._scf_conditions(derived="get_magnetoelectric"),
+            **self._scf_conditions(derived="get_magnetoelectric", allow_nn=True),
         ))
 
     @_au.ase_result(
@@ -4153,7 +4461,7 @@ class GxTB(
             uhf=self.uhf,
             params=self.params,
             **extra,
-            **self._scf_conditions(derived="get_optical_activity"),
+            **self._scf_conditions(derived="get_optical_activity", allow_nn=True),
         )
         for entry in results:
             self._record(entry)
@@ -4473,7 +4781,7 @@ class GxTB(
             params=self.params,
             efield=self.efield,
             **extra,
-            **self._scf_conditions(derived="get_magnetic_anisotropy"),
+            **self._scf_conditions(derived="get_magnetic_anisotropy", allow_field=True),
         ))
 
     @_au.ase_result(
@@ -4504,11 +4812,16 @@ class GxTB(
             zeeman_gap=zeeman_gap,
             polish_max_cycles=polish_max_cycles,
             response_max_iterations=response_max_iterations,
-            **self._scf_conditions(derived="get_magnon"),
+            efield=self.efield,
+            **self._scf_conditions(derived="get_magnon", allow_field=True),
         ))
 
     @_au.ase_result(
-        (_au._ENERGY, "eigenvalue energy_before energy_after"),
+        (
+            _au._ENERGY,
+            "eigenvalue energy_before energy_after lowest resolution "
+            "rotation_residual orbital_energies",
+        ),
     )
     def get_stability(
         self,
@@ -4517,15 +4830,19 @@ class GxTB(
         max_descents=None,
         step_angle=None,
         tolerance=None,
+        follow_external=False,
     ):
         """Wavefunction stability eigenvalues per channel (design §17 STAB).
 
         Report-only by default: ``stable``, per-channel ``lowest``
         eigenvalues with ``verdict`` (stable/unstable/indefinite), dominant
         excitations and the design §2.2 report. ``follow_unstable=True``
-        descends unstable channels into their basins (rotated guess +
-        re-converged SCF, energy drop enforced) and reports the
-        ``descents`` trajectory. Molecular or 3D-bulk cells (Gamma-point
+        descends unstable internal channels into their basins (rotated guess
+        + re-converged SCF, energy drop enforced) and reports the
+        ``descents`` trajectory (``step_angle`` in radians, ``tolerance`` in
+        hartree). ``follow_external=True`` does the same and
+        then follows the lowest external instability into the complex
+        noncollinear spinor SCF, reported as ``generalized``. Molecular or 3D-bulk cells (Gamma-point
         analysis); a slab/chain mask is refused rather than treated as
         its padded bulk. See ``gxtb_native.stability``.
 
@@ -4552,23 +4869,26 @@ class GxTB(
             max_descents=max_descents,
             step_angle=None if step_angle is None else float(step_angle),
             tolerance=None if tolerance is None else float(tolerance),
-            **self._scf_conditions(derived="get_stability"),
+            follow_external=bool(follow_external),
+            efield=self.efield,
+            **self._scf_conditions(derived="get_stability", allow_nn=True, allow_field=True),
         ))
 
     @_au.ase_result(
         (_au._ENERGY, "omega"),
     )
     def get_mcd(self, atoms=None, n_states=5, method=None):
-        """Isotropic Faraday coefficients of molecular spin-conserving TD.
+        """Isotropic Faraday coefficients of spin-conserving TD.
 
         Returns complete excited bands through root ``n_states``. Band
         energies are in hartree and the field unit is the Gaussian atomic
-        unit. Set ``method="rpa"`` for the full orbital response.
+        unit. Set ``method="rpa"`` for the full orbital response. A bulk
+        crystal gives the vertical excitations per primitive cell on the
+        calculator's ``kpts``.
         """
-        numbers, positions = self._molecular_arrays(atoms, "get_mcd")
         if self.roks or self.excited_state is not None:
             raise NotImplementedError("MCD needs a restricted or collinear ground-state reference")
-        conditions = self._scf_conditions(derived="get_mcd")
+        numbers, positions, conditions = self._molecular_or_crystal(atoms, "get_mcd", allow_nn=True)
         if self.td_tolerance is not None:
             conditions["tolerance"] = self.td_tolerance
         result = gxtb_native.mcd(
@@ -4579,7 +4899,6 @@ class GxTB(
             uhf=self.uhf,
             params=self.params,
             method=method,
-            efield=self.efield,
             unrestricted=self.unrestricted,
             **conditions,
         )
@@ -4600,7 +4919,9 @@ class GxTB(
         The default path has 41 points per segment, including its endpoints;
         adjacent segments share one vertex. The electronic resolution is set by the k grid. A NEGATIVE
         ``result["band_gap"]`` means bands cross E_F on this sampling and is
-        reported rather than clamped. Periodic only.
+        reported rather than clamped. An open shell reports the alpha channel
+        and holds the beta channel, with the same keys, under
+        ``result["beta"]`` (None for a closed shell). Periodic only.
         """
         numbers, positions, cell = self._periodic_arrays(atoms, "get_bands")
         grid = self.kpts if kpts is None else kpts
@@ -4615,7 +4936,7 @@ class GxTB(
             positions,
             cell,
             path,
-            kpoints=[int(n) for n in grid],
+            kpoints=kpoint_mesh(grid),
             points_per_segment=points_per_segment,
             save=save,
             charge=self.charge,
@@ -4630,11 +4951,12 @@ class GxTB(
         indexed_energies=("valence_band_maximum", "conduction_band_minimum", "direct_band_gap"),
     )
     def get_dos(self, atoms=None, kpts=None, broadening_ev=0.1, points=2001, save=None):
-        """Density of states (states/Eh per primitive cell) over the SCF k grid.
+        """Density of states (states/eV per primitive cell) over the SCF k grid.
 
         Broadened from the SCF k points ONLY, so a ``broadening_ev`` below the
         level spacing resolves the SAMPLED LEVELS, not the true band structure.
-        Periodic only.
+        An open shell reports the alpha channel and holds the beta channel under
+        ``result["beta"]`` (None for a closed shell). Periodic only.
         """
         numbers, positions, cell = self._periodic_arrays(atoms, "get_dos")
         grid = self.kpts if kpts is None else kpts
@@ -4648,7 +4970,7 @@ class GxTB(
             numbers,
             positions,
             cell,
-            kpoints=[int(n) for n in grid],
+            kpoints=kpoint_mesh(grid),
             broadening_ev=float(broadening_ev),
             points=int(points),
             save=save,
@@ -4677,7 +4999,7 @@ class GxTB(
             uhf=self.uhf,
             params=self.params,
             efield=self.efield,
-            **self._scf_conditions(derived="write_molden"),
+            **self._scf_conditions(derived="write_molden", allow_field=True),
         )
 
     @_au.ase_result(
@@ -4687,8 +5009,7 @@ class GxTB(
         """Raw response derivatives U^F, dP/dF and (when available) dP/dR.
 
         ATOMIC UNITS, AO basis. ``result["dp_dr"]`` is None -- WITHHELD, with
-        the reason in ``result["messages"]`` -- under an NN model and for open
-        shells. Molecular only.
+        the reason in ``result["messages"]`` -- for open shells. Molecular only.
         """
         numbers, positions = self._molecular_arrays(atoms, "get_response_derivatives")
         return self._record(gxtb_native.response_derivatives(
@@ -4698,9 +5019,8 @@ class GxTB(
             uhf=self.uhf,
             params=self.params,
             save_prefix=None if save_prefix is None else str(save_prefix),
-            nn_model=self.nn_model,
             efield=self.efield,
-            **self._scf_conditions(derived="get_response_derivatives", allow_nn=True),
+            **self._scf_conditions(derived="get_response_derivatives", allow_nn=True, allow_field=True),
         ))
 
     @_au.ase_result(
@@ -4735,7 +5055,7 @@ class GxTB(
             buffer_angstrom=buffer_angstrom,
             smooth=smooth,
             efield=self.efield,
-            **self._scf_conditions(derived="get_divide_conquer"),
+            **self._scf_conditions(derived="get_divide_conquer", allow_field=True),
         ))
 
     # -----------------------------------------------------------------
@@ -4796,7 +5116,7 @@ class GxTB(
                 response_min_denominator=response_min_denominator,
                 response_preconditioner_floor=response_preconditioner_floor,
             ),
-            **self._scf_conditions(derived="get_spin_susceptibility"),
+            **self._scf_conditions(derived="get_spin_susceptibility", allow_nn=True, allow_field=True),
         ))
 
     @_au.ase_result(
@@ -4858,7 +5178,7 @@ class GxTB(
                 response_min_denominator=response_min_denominator,
                 response_preconditioner_floor=response_preconditioner_floor,
             ),
-            **self._scf_conditions(derived="get_pauli_susceptibility"),
+            **self._scf_conditions(derived="get_pauli_susceptibility", allow_nn=True, allow_field=True),
         ))
 
     def get_fermi_contact_couplings(
@@ -4903,7 +5223,7 @@ class GxTB(
                 response_min_denominator=response_min_denominator,
                 response_preconditioner_floor=response_preconditioner_floor,
             ),
-            **self._scf_conditions(derived="get_fermi_contact_couplings"),
+            **self._scf_conditions(derived="get_fermi_contact_couplings", allow_nn=True, allow_field=True),
         ))
 
     def get_spin_spin_couplings(
@@ -4952,7 +5272,7 @@ class GxTB(
                 response_min_denominator=response_min_denominator,
                 response_preconditioner_floor=response_preconditioner_floor,
             ),
-            **self._scf_conditions(derived="get_spin_spin_couplings"),
+            **self._scf_conditions(derived="get_spin_spin_couplings", allow_nn=True, allow_field=True),
         ))
 
     def get_nmr_spectrum(self, atoms=None, fwhm_ppm=0.01, references=None,
@@ -4982,15 +5302,22 @@ class GxTB(
         response_min_denominator=None,
         response_preconditioner_floor=None,
     ):
-        """Molecular orbital NMR shielding tensors sigma (ppm) per nucleus.
+        """Orbital NMR shielding tensors sigma (ppm) per nucleus.
 
         The 2n+1 on the field response of ``get_magnetizability()``'s
         Hamiltonian (pair-midpoint London phase plus the declared ``T^mag``
         extension), for restricted or collinear UHF molecules at zero
         electronic temperature. The UHF result is orbital shielding at fixed
-        spin populations. [experimental]: gated by identities, no core shells.
+        spin populations. A bulk crystal gives the nuclei of one primitive
+        cell on the calculator's ``kpts``. [experimental]: gated by
+        identities, no core shells.
         """
-        numbers, positions = self._molecular_arrays(atoms, "get_nmr_shieldings")
+        feature = "get_nmr_shieldings"
+        numbers, positions, conditions = self._molecular_or_crystal(
+            atoms, feature, allow_nn=True
+        )
+        if conditions.pop("efield", None) is not None:
+            raise ValueError(f"{feature} needs a reference without an electric field")
         return self._record(gxtb_native.nmr_shieldings(
             numbers,
             positions,
@@ -5006,7 +5333,81 @@ class GxTB(
                 response_min_denominator=response_min_denominator,
                 response_preconditioner_floor=response_preconditioner_floor,
             ),
-            **self._scf_conditions(derived="get_nmr_shieldings"),
+            **conditions,
+        ))
+
+    @_au.ase_result(
+        (_au._ENERGY, "omegas width poles"),
+        (_au._VOLUME, "tensor tensor_imaginary static_polarizability"),
+        (_au._AREA, "cross_section"),
+    )
+    def get_lanczos_spectrum(
+        self, energies, width=0.27, atoms=None, vectors=None, tolerance=None,
+        time_odd_exchange=False,
+    ):
+        """Coupled dipole response at the photon ``energies`` with the half
+        width ``width``, both in eV, from one Lanczos space.
+
+        One run serves a broad spectrum: no sum over unoccupied states and no
+        solve per frequency. Keys: 'omegas' and 'width' (eV), 'tensor' and
+        'tensor_imaginary' (n, 3, 3, polarizability volumes in angstrom^3),
+        'cross_section' (n, the orientational average in angstrom^2),
+        'residuals' (n, relative), 'poles' (eV) and 'weights' (atomic units),
+        'static_polarizability', 'oscillator_strength_sum' (of this basis),
+        'vectors', 'dimension', 'converged', 'max_residual' and 'warnings'.
+        Molecules only.
+        """
+        numbers, positions = self._molecular_arrays(atoms, "get_lanczos_spectrum")
+        extra = {}
+        if vectors is not None:
+            extra["vectors"] = int(vectors)
+        if tolerance is not None:
+            extra["tolerance"] = float(tolerance)
+        return self._record(gxtb_native.lanczos_spectrum(
+            numbers,
+            positions,
+            [float(energy) / Hartree for energy in energies],
+            width=float(width) / Hartree,
+            time_odd_exchange=bool(time_odd_exchange),
+            charge=self.charge,
+            uhf=self.uhf,
+            params=self.params,
+            efield=self.efield,
+            **extra,
+            **self._scf_conditions(derived="get_lanczos_spectrum", allow_nn=True, allow_field=True),
+        ))
+
+    @_au.ase_result(
+        (_au._AREA, "metric covariant spread k_metric k_curvature"),
+        (_au._ENERGY, "k_gap direct_gap omegas width"),
+        (_au._VOLUME, "volume"),
+    )
+    def get_quantum_metric(self, replication=None, energies=(), width=0.27, atoms=None):
+        """Quantum metric of the occupied bands of an insulator.
+
+        ``replication`` is the k grid (default ``dfpt_replication``, then
+        ``kpts``). Keys: 'metric' (3, 3, summed over the electrons of the
+        cell), 'covariant' (without the atomic dipoles), 'spread' (per
+        electron) in angstrom^2; 'conductivity_moment', the integral of
+        Re sigma(w)/w that the metric fixes, and 'conductivity' (n, 3, 3) of
+        independent particles at the photon ``energies`` with the half width
+        ``width`` (eV), both in atomic units; 'k_points', 'k_metric',
+        'k_curvature', 'k_gap'; 'electrons', 'volume', 'direct_gap',
+        'messages' and 'warnings'. Bulk cells only.
+        """
+        numbers, positions, cell = self._periodic_arrays(atoms, "get_quantum_metric")
+        grid = self._grid_for("get_quantum_metric", replication, self.dfpt_replication)
+        return self._record(gxtb_native.quantum_metric(
+            numbers,
+            positions,
+            cell,
+            [int(n) for n in grid],
+            omegas=[float(energy) / Hartree for energy in energies],
+            width=float(width) / Hartree,
+            charge=self.charge,
+            uhf=self.uhf,
+            params=self.params,
+            **self._scf_conditions(periodic=True, allow_nn=True),
         ))
 
     @_au.ase_result(
@@ -5014,7 +5415,8 @@ class GxTB(
         (_au._VOLUME, "tensor isotropic tensor_imaginary"),
     )
     def get_dynamic_polarizability(
-        self, atoms=None, omegas=(0.0,), near_resonance_window=None, damping=None
+        self, atoms=None, omegas=(0.0,), near_resonance_window=None, damping=None,
+        time_odd_exchange=False,
     ):
         """Frequency-dependent polarizability alpha(omega), ATOMIC UNITS
         (Bohr**3). Returns a LIST of dicts, one per frequency.
@@ -5030,8 +5432,12 @@ class GxTB(
         Supply a positive ``damping`` in Hartree for the retarded response
         and its ``tensor_imaginary`` in bohr³. The reported ``regime``
         distinguishes both treatments at zero real frequency.
-        Post-SCF CPCM-X supports undamped zero frequency for real collinear
-        references with integer or thermal occupations.
+        Post-SCF CPCM-X includes the restoring free energy at every frequency
+        and width for real collinear references.
+
+        ``time_odd_exchange=True`` includes the time-odd exchange kernel
+        (A-B) = Delta + K^-; the lowest paired root moves down, so the
+        resonance window narrows. Off by default.
 
         MOLECULAR ONLY (the position-operator RHS has no periodic branch).
         """
@@ -5045,6 +5451,8 @@ class GxTB(
         )
         if damping is not None:
             extra["damping"] = float(damping)
+        if time_odd_exchange:
+            extra["time_odd_exchange"] = True
         results = gxtb_native.dynamic_polarizability(
             numbers,
             positions,
@@ -5055,7 +5463,7 @@ class GxTB(
             efield=self.efield,
             **extra,
             **self._response_conditions(),
-            **self._scf_conditions(derived="get_dynamic_polarizability"),
+            **self._scf_conditions(derived="get_dynamic_polarizability", allow_nn=True, allow_field=True),
         )
         # One report per frequency: a solve that stalled at one omega must not
         # be hidden by a clean one at another, so every entry goes through
@@ -5086,7 +5494,7 @@ class GxTB(
             uhf=self.uhf,
             params=self.params,
             efield=self.efield,
-            **self._scf_conditions(derived="save_orbitals"),
+            **self._scf_conditions(derived="save_orbitals", allow_nn=True, allow_field=True),
         )
 
     # -----------------------------------------------------------------
@@ -5139,7 +5547,7 @@ class GxTB(
                 "has no solvation term; construct the calculator without "
                 "solvent= / solvent_params= for it"
             )
-        conditions = dict(self._scf_conditions(derived=derived))
+        conditions = dict(self._scf_conditions(derived=derived, allow_nn=True))
         if not nuclear:
             conditions.pop("solvent", None)
             conditions.pop("solvent_params", None)
@@ -5375,6 +5783,87 @@ class GxTB(
             **self._analytic_response_conditions(
                 "get_analytic_quartic_force_constants"
             ),
+        ))
+
+    def get_analytic_mixed_derivatives(
+        self,
+        tuples,
+        atoms=None,
+        patterns=None,
+        response_max_iterations=None,
+        response_tolerance=None,
+        response_accept_residual=None,
+        response_divergence_factor=None,
+        response_min_denominator=None,
+        response_preconditioner_floor=None,
+        allow_unconverged=False,
+    ):
+        """Mixed analytic third or fourth derivatives over pattern, strain and
+        field slots (v0.6.0), on a molecule or a periodic cell (Gamma point).
+
+        ``tuples`` is the text the native ``analytic_mixed_derivatives`` takes:
+        tuples separated by ``;``, slots by ``,``; ``c<i>`` a Cartesian
+        coordinate, ``p<i>`` a row of ``patterns``, ``e<v>`` an engineering
+        Voigt strain (``xx yy zz yz xz xy``), ``f<a>`` a unit field. Three
+        slots per tuple give third derivatives, four give fourth.
+
+        ``result["values"]`` stays in ATOMIC units (Eh per bohr for each
+        ``c`` slot, per unit strain for each ``e`` slot, per au field for each
+        ``f`` slot): the mixed slots have no single ASE unit.
+        """
+        resolved = self._resolve_atoms(atoms)
+        name = "get_analytic_mixed_derivatives"
+        # The native engine has no CPCM-X and no NN-xTB keyword: refuse them
+        # rather than return plain g-xTB values under the configured label.
+        if self.cpcmx is not None:
+            raise ValueError(
+                f"cpcmx= is not supported by {name}; construct the calculator "
+                "without it for this property"
+            )
+        if self.nn_model is not None:
+            raise ValueError(
+                f"nn_model= is not supported by {name}; its result would be "
+                "that of plain g-xTB"
+            )
+        extra = {}
+        if resolved.pbc.any():
+            if self._kpoints_argument() is not None:
+                raise ValueError(
+                    f"{name}: the mixed analytic engines are Gamma-point only; "
+                    "construct the calculator without kpts for it"
+                )
+            numbers, positions, cell = self._periodic_arrays(resolved, name)
+            extra["cell"] = cell
+        else:
+            numbers, positions = self._molecular_arrays(resolved, name)
+        if patterns is not None:
+            extra["patterns"] = [
+                [[float(x) for x in row] for row in pattern] for pattern in patterns
+            ]
+        extra.update(
+            self._response_conditions(
+                response_max_iterations=response_max_iterations,
+                response_tolerance=response_tolerance,
+                response_accept_residual=response_accept_residual,
+                response_divergence_factor=response_divergence_factor,
+                response_min_denominator=response_min_denominator,
+                response_preconditioner_floor=response_preconditioner_floor,
+            )
+        )
+        return self._record(gxtb_native.analytic_mixed_derivatives(
+            numbers,
+            positions,
+            str(tuples),
+            charge=self.charge,
+            uhf=self.uhf,
+            params=self.params,
+            allow_unconverged=bool(allow_unconverged),
+            **extra,
+            **{
+                key: value
+                for key, value in self._analytic_response_conditions(name).items()
+                if key not in ("cpcmx", "cpcmx_mode", "nn_model")
+            },
         ))
 
     @_au.ase_result(

@@ -17,8 +17,8 @@ use crate::response::solver::DenseField;
 use crate::response::spinor_polarizability::SpinorKernel;
 use crate::scf::add_shell_population_potential_to_ao;
 use crate::spin::noncollinear::{
-    ComplexBlock, SpinBlockDensity, SpinBlockOperator, SpinorOrbitals,
-    noncollinear_spin_energy_and_fock,
+    SpinBlockOperator, SpinorOrbitals, density_blocks, noncollinear_spin_energy_and_fock,
+    operator_matrix, spatial_operator,
 };
 
 pub(super) fn relax(
@@ -27,6 +27,17 @@ pub(super) fn relax(
     reference: MolecularGksResult,
     point: StationaryPoint,
 ) -> Result<MolecularGksHessian> {
+    relax_with_densities(calculator, molecule, reference, point).map(|(hessian, _)| hessian)
+}
+
+/// [`relax`] with the total-density response to each nuclear coordinate and,
+/// for a molecule, to each field axis.
+pub(super) fn relax_with_densities(
+    calculator: &GxtbCalculator,
+    molecule: &Molecule,
+    reference: MolecularGksResult,
+    point: StationaryPoint,
+) -> Result<(MolecularGksHessian, [Vec<Matrix>; 2])> {
     let StationaryPoint {
         mut generated,
         spin_density,
@@ -162,7 +173,18 @@ pub(super) fn relax(
             target.bb.re.add_assign(&matrix)?;
         }
     }
-    let explicit: Vec<_> = explicit.iter().map(operator_matrix).collect();
+    // A uniform field is a perturbation of the same response with a fixed
+    // metric: the polarizability and the polar tensors come with the Hessian.
+    let fields = if molecule.cell().is_none() { 3 } else { 0 };
+    let mut explicit: Vec<_> = explicit.iter().map(operator_matrix).collect();
+    for axis in 0..fields {
+        let mut direction = [0.0; 3];
+        direction[axis] = 1.0;
+        explicit.push(spatial_operator(
+            &generated.scc_potential.field_coupling_fock(direction)?,
+        ));
+    }
+    let state = &generated.electronic_state;
     let kernel =
         SpinorKernel::covariant(&mut generated.scc_potential, options, state, &spin_density)?;
     let kernel_action = |density: &Mat<c64>| -> Result<Mat<c64>> {
@@ -172,7 +194,14 @@ pub(super) fn relax(
         )?))
     };
     let metric = spatial_operator(&generated.overlap);
-    let metric_derivatives: Vec<_> = derivatives.iter().map(spatial_operator).collect();
+    let derivatives = state
+        .overlap_derivatives
+        .as_ref()
+        .ok_or_else(|| invalid("the Hessian needs analytic overlap derivatives"))?;
+    let mut metric_derivatives: Vec<_> = derivatives.iter().map(spatial_operator).collect();
+    metric_derivatives.resize_with(ndof + fields, || Mat::zeros(2 * nao, 2 * nao));
+    let mut response = Matrix::zeros(ndof + fields, ndof + fields);
+    let mut densities = Vec::with_capacity(ndof + fields);
     let spin_rotation_symmetry = reference
         .spin_orbit
         .as_ref()
@@ -187,7 +216,8 @@ pub(super) fn relax(
             spin_rotation_nullity,
             thermal_stability_floor,
         ) = thermal::add_response(
-            &mut hessian,
+            &mut response,
+            &mut |density| densities.push(charge_part(density)),
             &reference.spinor,
             &metric,
             &metric_derivatives,
@@ -240,12 +270,31 @@ pub(super) fn relax(
             let mut weighted = mul(&mul(&density, &fock_derivative)?, &density)?;
             add_complex(&mut weighted, &term);
             add_complex(&mut weighted, &mul(&density_fock, &orbital_density)?);
-            for a in 0..ndof {
-                hessian[(a, b)] += frobenius(&explicit[a], &orbital_density)
+            for a in 0..ndof + fields {
+                response[(a, b)] += frobenius(&explicit[a], &orbital_density)
                     - frobenius(&metric_derivatives[a], &weighted);
             }
+            densities.push(charge_part(&orbital_density));
         }
     }
+    for a in 0..ndof {
+        for b in 0..ndof {
+            hessian[(a, b)] += response[(a, b)];
+        }
+    }
+    let field_densities = densities.split_off(ndof);
+    let electric = if fields > 0 {
+        Some(crate::response::apt::electric_response(
+            calculator,
+            molecule,
+            geometry_options,
+            &generated,
+            &densities,
+            &field_densities,
+        )?)
+    } else {
+        None
+    };
     let mut asymmetry = 0.0_f64;
     for a in 0..ndof {
         for b in 0..a {
@@ -258,16 +307,32 @@ pub(super) fn relax(
         )));
     }
     hessian.symmetrize();
-    Ok(MolecularGksHessian {
-        reference,
-        matrix: hessian,
-        response_residual,
-        spin_rotation_nullity,
-        smallest_orbital_curvature,
-        thermal_stability_floor,
-        asymmetry,
-        provenance: Provenance::Analytic,
-    })
+    Ok((
+        MolecularGksHessian {
+            reference,
+            matrix: hessian,
+            response_residual,
+            spin_rotation_nullity,
+            smallest_orbital_curvature,
+            thermal_stability_floor,
+            asymmetry,
+            electric,
+            provenance: Provenance::Analytic,
+        },
+        [densities, field_densities],
+    ))
+}
+
+/// The spin trace of the real part: the total density of a spinor density.
+fn charge_part(density: &Mat<c64>) -> Matrix {
+    let n = density.nrows() / 2;
+    let mut out = Matrix::zeros(n, n);
+    for i in 0..n {
+        for j in 0..n {
+            out[(i, j)] = density[(i, j)].re + density[(n + i, n + j)].re;
+        }
+    }
+    out
 }
 
 fn add_spin_operator(
@@ -323,47 +388,6 @@ pub(super) fn frobenius(x: &Mat<c64>, y: &Mat<c64>) -> f64 {
         }
     }
     value
-}
-
-pub(super) fn spatial_operator(overlap: &Matrix) -> Mat<c64> {
-    let nao = overlap.nrows();
-    Mat::from_fn(2 * nao, 2 * nao, |i, j| {
-        if i / nao == j / nao {
-            c64::new(overlap[(i % nao, j % nao)], 0.0)
-        } else {
-            c64::new(0.0, 0.0)
-        }
-    })
-}
-
-fn operator_matrix(operator: &SpinBlockOperator) -> Mat<c64> {
-    let nao = operator.aa.re.nrows();
-    let blocks = [[&operator.aa, &operator.ab], [&operator.ba, &operator.bb]];
-    Mat::from_fn(2 * nao, 2 * nao, |i, j| {
-        let block = blocks[i / nao][j / nao];
-        c64::new(block.re[(i % nao, j % nao)], block.im[(i % nao, j % nao)])
-    })
-}
-
-fn density_blocks(matrix: &Mat<c64>) -> SpinBlockDensity {
-    let nao = matrix.nrows() / 2;
-    let block = |row: usize, col: usize| {
-        let mut block = ComplexBlock::zeros(nao);
-        for i in 0..nao {
-            for j in 0..nao {
-                let value = matrix[(row * nao + i, col * nao + j)];
-                block.re[(i, j)] = value.re;
-                block.im[(i, j)] = value.im;
-            }
-        }
-        block
-    };
-    SpinBlockDensity {
-        aa: block(0, 0),
-        ab: block(0, 1),
-        ba: block(1, 0),
-        bb: block(1, 1),
-    }
 }
 
 struct OrbitalFrame {
@@ -498,6 +522,10 @@ pub(super) struct TangentSolver {
     matrix: Mat<f64>,
     vectors: Mat<f64>,
     inverse_curvatures: Vec<f64>,
+    /// Zero modes beside the global spin rotations: the free orientation of a
+    /// degenerate open shell (the hole of a linear radical). A perturbation
+    /// that does not couple to them has a finite response.
+    degenerate: Vec<usize>,
     pub(super) nullity: usize,
     pub(super) smallest: Option<f64>,
 }
@@ -517,6 +545,7 @@ impl TangentSolver {
                 matrix,
                 vectors: Mat::zeros(0, 0),
                 inverse_curvatures: Vec::new(),
+                degenerate: Vec::new(),
                 nullity: 0,
                 smallest: None,
             });
@@ -570,7 +599,8 @@ impl TangentSolver {
         })?;
         let vectors = Mat::from_fn(dim, dim, |row, col| eigen.U()[(row, col)]);
         let mut inverse_curvatures = Vec::with_capacity(dim);
-        let mut nullity = 0;
+        let mut null = Vec::new();
+        let mut covered = 0.0;
         let mut smallest = None;
         let tolerance = 5.0e-8 * scale;
         for i in 0..dim {
@@ -587,32 +617,40 @@ impl TangentSolver {
                         overlap * overlap
                     })
                     .sum();
-                if (projection - 1.0).abs() > 1.0e-4 {
-                    return Err(invalid(format!(
-                        "an orbital curvature of {curvature:.3e}{unit} vanishes outside global spin rotations"
-                    )));
-                }
+                covered += projection;
+                null.push(i);
                 inverse_curvatures.push(0.0);
-                nullity += 1;
             } else if curvature < 0.0 {
                 return Err(invalid(format!(
-                    "the spinor density is unstable, with orbital curvature {curvature:.3e}{unit}"
+                    "the spinor density is unstable, with orbital curvature {curvature:.3e}{unit}; \
+                     ScfOptions::follow_spinor_instabilities (--gks-follow-instabilities, \
+                     follow_instabilities=True) descends to a lower one"
                 )));
             } else {
                 inverse_curvatures.push(1.0 / curvature);
                 smallest = smallest.or(Some(curvature));
             }
         }
-        if nullity != symmetry.len() {
+        // The spin rotations must lie in the null space; what is left of it
+        // is spatial.
+        if (covered - symmetry.len() as f64).abs() > 1.0e-4 {
             return Err(invalid(format!(
-                "{nullity} orbital zero modes disagree with {} broken global spin generators",
+                "{} orbital zero modes do not contain the {} broken global spin generators",
+                null.len(),
                 symmetry.len()
             )));
         }
+        let nullity = symmetry.len();
+        let degenerate = if null.len() > nullity {
+            null
+        } else {
+            Vec::new()
+        };
         Ok(Self {
             matrix,
             vectors,
             inverse_curvatures,
+            degenerate,
             nullity,
             smallest,
         })
@@ -625,6 +663,25 @@ impl TangentSolver {
 
     pub(super) fn solve_real(&self, source: &[f64], unit: &str) -> Result<(Vec<f64>, f64)> {
         let dim = source.len();
+        let coupling = self
+            .degenerate
+            .iter()
+            .map(|&col| {
+                source
+                    .iter()
+                    .enumerate()
+                    .map(|(row, x)| x * self.vectors[(row, col)])
+                    .sum::<f64>()
+                    .abs()
+            })
+            .fold(0.0_f64, f64::max);
+        if coupling > 1.0e-7 {
+            return Err(invalid(format!(
+                "a perturbation couples by {coupling:.3e}{unit} to a zero mode of the degenerate \
+                 open shell, so the state has no linear response; lift the degeneracy (geometry, \
+                 --gks-soc, --etemp)"
+            )));
+        }
         let mut solution = vec![0.0; dim];
         for (col, &inverse) in self.inverse_curvatures.iter().enumerate() {
             let amplitude: f64 = source

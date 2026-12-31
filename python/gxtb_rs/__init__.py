@@ -5,6 +5,7 @@ from .gxtb_rs import (
     cli_main as cli_main,
     feature_registry as feature_registry,
     periodic_calculate as periodic_calculate,
+    simd_instruction_set as simd_instruction_set,
     train_cli_main as train_cli_main,
 )
 from .gxtb_native import *

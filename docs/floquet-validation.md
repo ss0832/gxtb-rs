@@ -91,6 +91,54 @@ Frozen water has static polarizability diagonal (5.16409194, 0.02674680, 2.14155
 
 The stationary matrix has dimension \((2M+1)N_\mathrm{AO}\). This dense validation implementation admits dimensions up to 2048. The convergence flag requires AO residual ≤1e−8 Eh, boundary weight ≤1e−8 and electron-count error ≤1e−8. Increasing the cutoffs independently remains necessary for small nonlinear coefficients, and branch-resolved empty-state energies need their own cutoff comparison.
 
+### Unrestricted references
+
+`UnrestrictedFloquetModel` treats an open-shell (or forced-unrestricted)
+zero-temperature molecular determinant. Each spin channel is a separate
+frozen Sambe problem with its own spin Fock operator and one electron per
+occupied spin orbital; the external coupling `+dF/dE` is the same for both
+spins. Harmonics, rectification and virtual population add over the
+channels, and the spin-resolved spectra are returned beside them. The
+restricted model is the same code with two electrons per orbital and is
+unchanged bit for bit. Checks (`tests/floquet_unrestricted.rs`): a
+forced-unrestricted water determinant reproduces the restricted harmonics
+within 4.9 × 10⁻¹² and the quasienergies within 1.6 × 10⁻¹²; for the OH
+radical at ω = 0.07, two amplitudes extrapolate 2μ₁/A to the independently
+assembled spin-resolved sum-over-states polarizability of the same spin Fock
+operators within 10⁻¹⁰; the single-tone multicolor solver equals the
+monochromatic one within 2 × 10⁻¹⁵. The self-consistent periodic solver and
+the frozen nuclear derivatives remain restricted.
+
+The command line uses this model when `--floquet` runs on an unrestricted
+reference (`--uhf N`), and prints each spin channel followed by the
+spin-summed harmonics. In Python, `floquet_spectrum` and `floquet_multitone`
+with `uhf > 0` return `spin = "unrestricted"`, the spin-summed harmonics,
+rectified dipole and virtual population at the top level, and the arrays of
+each channel under `alpha` and `beta`.
+
+### Weak-field limits against the frequency-domain response
+
+`tests/floquet_reference_response.rs` repeats the water comparison above for
+a distorted ammonia molecule at ω = 0.05, cutoff 4, 25 phase samples and
+amplitudes 0.008 and 0.004, projected on two drive polarizations. No
+independent g-xTB program provides reference polarizabilities, so the
+comparison is with this repository's TD α(ω), SHG β(−2ω; ω, ω) and THG
+γ(−3ω; ω, ω, ω).
+
+| Density kernel | α | SHG β | THG γ |
+| --- | ---: | ---: | ---: |
+| Real symmetric, max abs. difference | 5.2 × 10⁻⁹ | 5.1 × 10⁻⁸ | 1.8 × 10⁻⁴ (relative 1.8 × 10⁻⁵) |
+| Full complex, max abs. difference | 3.0 × 10⁻³ | 2.2 × 10⁻² | 2.3 × 10⁻¹ |
+
+The real-symmetric kernel is the time-dependent extension of the
+perturbative implementation and agrees to the amplitude-extrapolation
+accuracy. The full-complex kernel adds the time-odd exchange response, which
+changes α by about 0.06 %, β by 0.4 % and γ by 2 % for this molecule.
+
+The dense SCC Hessian now evaluates the independent mixed second
+derivatives of the periodic action in parallel and assembles them in the
+serial order, so its values are unchanged.
+
 ## Scope of the reference
 
 ### Nuclear derivatives and an illuminated molecular profile

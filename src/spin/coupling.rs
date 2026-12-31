@@ -864,7 +864,7 @@ fn symmetric_pair_index(c: usize, a: usize) -> usize {
 /// the energy with respect to those moments would therefore re-evaluate the
 /// same product of the same quadrature — an FD oracle for it would be the
 /// analytic expression with extra rounding, not an independent check, and this
-/// module does not ship one pretending otherwise. What DSO is gated by
+/// module does not ship one that suggests it. What DSO is gated by
 /// instead, all measured: the three-level grid ladder with its own
 /// electron-count check ([`DsoGridReport`]), the rotational COVARIANCE of all
 /// nine components
@@ -2733,7 +2733,7 @@ mod tests {
                 for component in 0..6 {
                     let operator = &operators[source * 6 + component];
                     let norm = operator_scale[source * 6 + component];
-                    // A component that vanishes by symmetry (H2 on the x-axis kills
+                    // A component that vanishes by symmetry (H2 on the x-axis removes
                     // every tensor element with an odd count of y/z) has an exactly
                     // zero response AND an exactly zero probe contraction, so it
                     // contributes nothing on either side; skipping it keeps the
@@ -3354,7 +3354,7 @@ mod tests {
                 for component in 0..6 {
                     let operator = &sd_operators[source * 6 + component];
                     let norm = operator.max_abs();
-                    // A component killed by the molecular symmetry has an
+                    // A component removed by the molecular symmetry has an
                     // exactly zero field and an exactly zero probe, so it
                     // contributes nothing on either side.
                     if norm == 0.0 {

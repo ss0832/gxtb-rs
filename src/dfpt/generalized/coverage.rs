@@ -504,21 +504,16 @@ pub fn coverage_registry() -> &'static [Cell] {
         Cell {
             observable: "Shielding",
             sources: &["B", "m_N"],
-            alias: "the periodic (converse) NMR shielding",
+            alias: "the periodic NMR shielding of a uniform field",
             order: Quadratic,
             momentum: Gamma,
             spectrum: Static,
             ensemble: ZeroTemperature,
             internal: Scalar,
             boundary: Periodic,
-            status: Refused {
-                // The cell names the CHEAPER of the two routes, because that
-                // is the one whose prerequisite decides when the observable
-                // arrives. THEORY §16.6: the direct (B, m_N) derivative needs
-                // only §8.6's U^(B), not the §8.4 orbital magnetization and
-                // not U^(k,m_N).
-                entry: "magnetic::periodic::direct_nmr_shieldings",
-                stage: "the direct periodic NMR route (design §8.5 direct route; prerequisite §8.6 GZ-X)",
+            status: Implemented {
+                entry: "magnetic::nmr_shieldings",
+                surfaces: "rust+cli+python+ase",
             },
         },
         Cell {
@@ -557,17 +552,16 @@ pub fn coverage_registry() -> &'static [Cell] {
         Cell {
             observable: "State",
             sources: &["B(PBC)"],
-            alias: "a finite uniform B under periodic boundary conditions",
+            alias: "a finite uniform B of commensurate flux under periodic boundary conditions",
             order: Linear,
             momentum: Gamma,
             spectrum: Static,
             ensemble: ZeroTemperature,
             internal: Scalar,
             boundary: Periodic,
-            status: Refused {
-                entry: "magnetic::magnetic_field_scf",
-                stage: "PBC orbital magnetization and the periodic susceptibility (design §8.4, §8.6); the finite-field route is the commensurate-flux magnetic supercell (design §8.8 \
-                        commensurate flux)",
+            status: Implemented {
+                entry: "magnetic::commensurate::periodic_magnetic_scf",
+                surfaces: "rust+cli+python+ase",
             },
         },
         // ---- spin ----------------------------------------------------------
@@ -768,7 +762,7 @@ mod tests {
         let _ = crate::magnetic::periodic::converse_nmr_shieldings;
         let _ = crate::magnetic::periodic::direct_nmr_shieldings;
         let _ = crate::magnetic::cotton_mouton_hypermagnetizability;
-        let _ = crate::magnetic::magnetic_field_scf;
+        let _ = crate::magnetic::commensurate::periodic_magnetic_scf;
         let _ = crate::spin::collinear::local_spin_susceptibility;
         let _ = crate::spin::magnon::magnon_susceptibility;
         let _ = crate::spin::coupling::fermi_contact_couplings;

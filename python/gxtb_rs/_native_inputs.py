@@ -42,7 +42,13 @@ def _feature_call(name, numbers, positions, cell=None, params=None, **kwargs):
     ]
     if cell is not None:
         cell_array = np.ascontiguousarray(cell, dtype=np.float64)
-        if name in {"hessian_report", "frequencies_report"}:
+        if name in {
+            "hessian_report", "frequencies_report",
+            "magnetizability", "magnetizability_gradient",
+            "hypermagnetizability", "nmr_shieldings", "mcd",
+            "td_ecd_giao", "optimize_excited_state", "roks", "mrsf",
+            "analytic_mixed_derivatives",
+        }:
             kwargs["cell"] = cell_array
         else:
             args.append(cell_array)

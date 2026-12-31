@@ -10,6 +10,7 @@ from typing import Any
 
 import numpy as np
 import pytest
+from _ase_native import in_atomic_units
 from ase import Atoms
 from gxtb_rs import floquet_hessian, floquet_path, floquet_spectrum, single_point
 from gxtb_rs.gxtb_ase import Bohr, GxTB
@@ -38,6 +39,9 @@ def test_cartesian_hessian_and_illuminated_path() -> None:
     native = floquet_hessian(Z, R, 0.13, 0.004, POL, cutoff=5, **SCF)
     calc = GxTB(**SCF)
     ase = calc.get_floquet_hessian(0.13, 0.004, POL, atoms=atoms, cutoff=5)
+    for key in ("quasienergy_hessian", "frozen_surface_hessian"):
+        assert ase["ase_units"][key] == "eV/angstrom^2"
+    ase = in_atomic_units(ase, native)
     for key in (
         "quasienergy_hessian",
         "quasienergy_gradient",
@@ -86,6 +90,8 @@ def test_cartesian_hessian_and_illuminated_path() -> None:
     path = floquet_path(Z, geometries, tangents, 0.13, 0.004, POL, cutoff=5, **SCF)
     images = [Atoms(numbers=Z, positions=geom * Bohr) for geom in geometries]
     ase_path = calc.get_floquet_path(images, tangents, 0.13, 0.004, POL, cutoff=5)
+    assert ase_path["ase_units"]["tangent_curvature"] == "eV/angstrom^2"
+    ase_path = in_atomic_units(ase_path, path)
     for key in ("energy", "tangent_gradient", "tangent_curvature"):
         np.testing.assert_allclose(ase_path[key], path[key], rtol=0, atol=1e-11)
     expected = [measured(tuple((s * tangent).ravel()))[-1] for s in offsets]

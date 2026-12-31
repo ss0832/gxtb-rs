@@ -121,7 +121,7 @@ fn orbital_energies(calculator: &GxtbCalculator, molecule: &Molecule) -> Vec<f64
 /// `Molecule::new(atoms, charge)` carries neither the multiplicity nor the
 /// lattice, so a displaced OPEN-SHELL geometry rebuilt through it is silently
 /// computed as a CLOSED shell and a periodic one as molecular. That mistake is
-/// a PERFECT IMPOSTOR: on three open-shell fixtures it produced a
+/// a plausible but incorrect value: on three open-shell fixtures it produced a
 /// Richardson-clean central difference (ratio 4.0000) disagreeing with the
 /// analytic derivative by 26–44 %, while water — multiplicity 1, hence
 /// unaffected — passed at 1.2e-11, i.e. it read exactly like a production

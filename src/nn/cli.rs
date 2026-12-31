@@ -19,6 +19,8 @@
 //! ```text
 //! gxtb-rs-train init <path>                      write a commented template config
 //! gxtb-rs-train train --config <config.toml>     train a model
+//! gxtb-rs-train init-fit <path>                  write a template for `fit`
+//! gxtb-rs-train fit   --config <fit.toml>        train on stored responses
 //! gxtb-rs-train eval  --model <m.gxnn> --dataset <manifest>
 //! gxtb-rs-train dataset check --dataset <manifest>
 //! gxtb-rs-train dataset build frames    --extxyz <file>   --out <dir>
@@ -26,15 +28,19 @@
 //! gxtb-rs-train dataset build reactions --xyz-dir <dir>   --reactions <csv> --out <dir> --subset <name>
 //! gxtb-rs-train export --model <m.gxnn>   --out <weights.json>
 //! gxtb-rs-train import --weights <w.json> --out <model.gxnn>
+//! gxtb-rs-train compact --model <m.gxnn>  --out <small.gxnn>
 //! gxtb-rs-train shifts --model <m.gxnn> <structure.xyz>
 //! ```
 //!
 //! The full reference, with the config annotated field by field and a worked
 //! end-to-end example, is `docs/nn-xtb.md`.
 
+mod fit;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use rayon::prelude::*;
 use serde::Deserialize;
 
 use crate::error::{GxtbError, Result};
@@ -47,7 +53,7 @@ use crate::nn::model::{ANGSTROM_TO_BOHR, Architecture, NnModel};
 use crate::nn::registry;
 use crate::nn::train::{
     AdamDenominator, LossAveraging, Normalization, PlateauMonitor, TrainEmaOptions, TrainOptions,
-    TrainingSet, evaluate_sample,
+    TrainingSet, evaluate_sample, is_convergence_failure,
 };
 use crate::nn::weights;
 use crate::GxtbCalculator;
@@ -76,10 +82,23 @@ USAGE:
       Set the new rate in the current config; the old contract must authenticate.
       Moments, update count and sampler remain exact; monitoring starts fresh.
 
+  gxtb-rs-train init-fit <config.toml>
+  gxtb-rs-train fit --config <config.toml> [--resume <model.gxnn>] [--continue]
+      Train on STORED electronic responses: one SCF per structure (kept in a
+      file and shared by every run), then network passes only. Re-anchoring
+      rounds recompute the responses at the current model. For molecules;
+      energies of reactions and force labels.
+      --resume starts from the weights of another model. --continue goes on
+      with a run that was stopped: the state after its last whole epoch is in
+      a file beside the checkpoint (model.state), and the result has the bits
+      of an uninterrupted run.
+      Without such a file the run starts at the beginning.
+
   gxtb-rs-train eval --model <model.gxnn> --dataset <manifest.toml|frames.xyz>
-                     [--params <dir>] [--scf-energy-tol <x>]
+                     [--params <dir>] [--scf-energy-tol <x>] [--report <rows.csv>]
       Evaluate a checkpoint: per-term MAD and, for a reaction dataset,
-      WTMAD-2 against the baseline.
+      WTMAD-2 against the baseline. --report writes the error of every
+      reaction with the model and without it.
 
   gxtb-rs-train dataset check --dataset <manifest.toml|frames.xyz>
       Validate every structure, label, charge/multiplicity and reaction,
@@ -95,6 +114,9 @@ USAGE:
   gxtb-rs-train export --model <model.gxnn> --out <weights.json>
   gxtb-rs-train import --weights <weights.json> --out <model.gxnn>
       Weights out and in. The round trip is byte-identical.
+
+  gxtb-rs-train compact --model <model.gxnn> --out <small.gxnn>
+      The finished model with single-precision weights, half the file.
 
   gxtb-rs-train shifts --model <model.gxnn> <structure.xyz> [--params <dir>]
       Print the per-atom, per-class raw output x, the bounded shift B(x),
@@ -129,12 +151,15 @@ fn run(args: &[String]) -> Result<()> {
             println!("gxtb-rs-train {}", crate::VERSION);
             Ok(())
         }
-        "init" => command_init(&args[1..]),
+        "init" => command_init(&args[1..], TEMPLATE_CONFIG, "train"),
+        "init-fit" => command_init(&args[1..], fit::TEMPLATE, "fit"),
         "train" => command_train(&args[1..]),
+        "fit" => fit::command_fit(&args[1..]),
         "eval" => command_eval(&args[1..]),
         "dataset" => command_dataset(&args[1..]),
         "export" => command_export(&args[1..]),
         "import" => command_import(&args[1..]),
+        "compact" => command_compact(&args[1..]),
         "shifts" => command_shifts(&args[1..]),
         other => Err(GxtbError::InvalidInput(format!(
             "unknown command '{other}'\n\n{USAGE}"
@@ -339,6 +364,8 @@ struct ModelSection {
     avg_neighbors: Option<f64>,
     /// The global heads of paper Eq. 21 (default: on in every preset).
     global_heads: Option<bool>,
+    /// The head that reads the SCF's charges and spin moments.
+    density_head: Option<bool>,
     seed: Option<u64>,
     covered_elements: Option<Vec<u8>>,
     /// Start from a trained checkpoint grown into this `[model]` architecture
@@ -423,7 +450,7 @@ const ADJOINT_SCF_TOLERANCE: f64 = 1.0e-8;
 // init
 // ---------------------------------------------------------------------------
 
-fn command_init(args: &[String]) -> Result<()> {
+fn command_init(args: &[String], template: &str, command: &str) -> Result<()> {
     let args = Args::parse(args, &[], &["force"])?;
     let path = args.positional.first().ok_or_else(|| {
         GxtbError::InvalidInput("init needs a path: `init train.toml`".to_string())
@@ -435,13 +462,13 @@ fn command_init(args: &[String]) -> Result<()> {
             path.display()
         )));
     }
-    std::fs::write(path, TEMPLATE_CONFIG)
+    std::fs::write(path, template)
         .map_err(|e| GxtbError::InvalidInput(format!("cannot write {}: {e}", path.display())))?;
     println!("wrote the template config to {}", path.display());
     println!("next:");
     println!("  1. point [data] dataset at your manifest.toml or frames.xyz");
     println!("  2. gxtb-rs-train dataset check --dataset <that path>");
-    println!("  3. gxtb-rs-train train --config {}", path.display());
+    println!("  3. gxtb-rs-train {command} --config {}", path.display());
     Ok(())
 }
 
@@ -586,6 +613,13 @@ fn command_train(args: &[String]) -> Result<()> {
     let config: Config = toml::from_str(&text)
         .map_err(|e| GxtbError::InvalidInput(format!("{}: {e}", config_path.display())))?;
 
+    if config.model.density_head == Some(true) {
+        return Err(GxtbError::InvalidInput(
+            "[model] density_head is trained by `gxtb-rs-train fit`; `train` has no gradient for it"
+                .into(),
+        ));
+    }
+
     // Bound overrides are installed BEFORE anything reads the registry, so the
     // parameter lookups and every design §11 adjoint see the same table.
     let overrides: Vec<(String, f64)> = config
@@ -630,7 +664,7 @@ fn command_train(args: &[String]) -> Result<()> {
             learning_rate_resume_options(&options, &train_options(&previous)?)
         })
         .transpose()?;
-    let architecture = architecture_of(&config)?;
+    let architecture = architecture_of(&config.model)?;
     let set = config.data.dataset.load()?;
     let report = dataset::check(&set)?;
     print!("{}", report.render());
@@ -1280,18 +1314,18 @@ fn mean_neighbours(set: &crate::nn::train::TrainingSet, cutoff: f64) -> f64 {
     (neighbours as f64 / atoms as f64).max(1.0)
 }
 
-fn architecture_of(config: &Config) -> Result<Architecture> {
-    let mut architecture = match config.model.preset.as_deref() {
+fn architecture_of(model: &ModelSection) -> Result<Architecture> {
+    let mut architecture = match model.preset.as_deref() {
         Some(name) => Architecture::named(name)?,
         None => Architecture::lite(),
     };
-    if let Some(v) = config.model.layers {
+    if let Some(v) = model.layers {
         architecture.layers = v;
     }
-    if let Some(v) = config.model.lmax {
+    if let Some(v) = model.lmax {
         let follows_lmax = architecture.hidden_lmax == architecture.lmax;
         architecture.lmax = v;
-        if config.model.hidden_lmax.is_none() {
+        if model.hidden_lmax.is_none() {
             architecture.hidden_lmax = if follows_lmax {
                 v
             } else {
@@ -1299,35 +1333,38 @@ fn architecture_of(config: &Config) -> Result<Architecture> {
             };
         }
     }
-    if let Some(v) = config.model.hidden_lmax {
+    if let Some(v) = model.hidden_lmax {
         architecture.hidden_lmax = v;
     }
-    if let Some(v) = config.model.correlation {
+    if let Some(v) = model.correlation {
         architecture.correlation = v;
     }
-    if let Some(v) = config.model.radial_depth {
+    if let Some(v) = model.radial_depth {
         architecture.radial_depth = v;
     }
-    if let Some(v) = config.model.avg_neighbors {
+    if let Some(v) = model.avg_neighbors {
         architecture.avg_neighbors = v;
     }
-    if let Some(v) = config.model.channels {
+    if let Some(v) = model.channels {
         architecture.channels = v;
     }
-    if let Some(v) = config.model.radial_basis {
+    if let Some(v) = model.radial_basis {
         architecture.radial_basis = v;
     }
-    if let Some(v) = config.model.cutoff_angstrom {
+    if let Some(v) = model.cutoff_angstrom {
         architecture.cutoff = v * ANGSTROM_TO_BOHR;
     }
-    if let Some(v) = config.model.radial_hidden {
+    if let Some(v) = model.radial_hidden {
         architecture.radial_hidden = v;
     }
-    if let Some(v) = config.model.readout_hidden {
+    if let Some(v) = model.readout_hidden {
         architecture.readout_hidden = v;
     }
-    if let Some(v) = config.model.global_heads {
+    if let Some(v) = model.global_heads {
         architecture.global_heads = v;
+    }
+    if let Some(v) = model.density_head {
+        architecture.density_head = v;
     }
     architecture.validate()?;
     Ok(architecture)
@@ -1526,10 +1563,15 @@ fn train_options(config: &Config) -> Result<TrainOptions> {
 fn command_eval(args: &[String]) -> Result<()> {
     let args = Args::parse(
         args,
-        &["model", "dataset", "params", "scf-energy-tol"],
+        &["model", "dataset", "params", "scf-energy-tol", "report"],
         &["baseline"],
     )?;
-    let set = load_dataset(args.require("dataset")?)?;
+    let mut set = load_dataset(args.require("dataset")?)?;
+    if args.get("report").is_some() && !set.has_reactions() {
+        return Err(GxtbError::InvalidInput(
+            "--report writes the rows of a reaction dataset; this one has none".into(),
+        ));
+    }
     let store = ParameterSource::resolve(args.get("params").map(Path::new))?.load()?;
     let calculator = GxtbCalculator::new(store);
     let mut scf_options = GeneratedScfOptions::default();
@@ -1575,27 +1617,64 @@ fn command_eval(args: &[String]) -> Result<()> {
         options.magnetizability_weight = 1.0;
     }
 
+    let zeros = |sample: &crate::nn::train::Sample| {
+        crate::nn::shifts::NnParameterShifts::zeros(
+            sample.molecule.len(),
+            crate::nn::model::SHELLS_PER_ATOM,
+        )
+    };
+    // One structure per task; the sums below run in the order of the dataset.
+    let evaluated: Vec<_> = set
+        .samples
+        .par_iter()
+        .map(|sample| {
+            crate::nn::train::evaluate_model_sample(
+                &calculator,
+                sample,
+                &model,
+                &scf_options,
+                &options,
+            )
+            .and_then(|with_model| {
+                let zero = zeros(sample);
+                let baseline = evaluate_sample(&calculator, sample, &scf_options, &options, &zero)?;
+                Ok((with_model, baseline))
+            })
+        })
+        .collect();
     let mut energies_model = Vec::with_capacity(set.samples.len());
     let mut energies_baseline = Vec::with_capacity(set.samples.len());
     let mut model_terms: BTreeMap<&str, (usize, f64)> = BTreeMap::new();
     let mut baseline_terms: BTreeMap<&str, (usize, f64)> = BTreeMap::new();
-    for sample in &set.samples {
-        let with_model = crate::nn::train::evaluate_model_sample(
-            &calculator,
-            sample,
-            &model,
-            &scf_options,
-            &options,
-        )?;
-        let zero = crate::nn::shifts::NnParameterShifts::zeros(
-            sample.molecule.len(),
-            crate::nn::model::SHELLS_PER_ATOM,
+    let mut failed = Vec::new();
+    for (index, (sample, result)) in set.samples.iter().zip(evaluated).enumerate() {
+        match result {
+            Ok((with_model, baseline)) => {
+                accumulate_terms(sample, &with_model, &options, &mut model_terms);
+                accumulate_terms(sample, &baseline, &options, &mut baseline_terms);
+                energies_model.push(with_model.energy);
+                energies_baseline.push(baseline.energy);
+            }
+            Err(error) if is_convergence_failure(&error) => {
+                println!("  LEFT OUT, not converged: {}", sample.label);
+                failed.push(index);
+                energies_model.push(f64::NAN);
+                energies_baseline.push(f64::NAN);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    if !failed.is_empty() {
+        let dropped = leave_out(&mut set, &failed);
+        println!(
+            "  {} of {} structures did not converge; they and {} reactions are in no number below",
+            failed.len(),
+            set.samples.len(),
+            dropped
         );
-        let baseline = evaluate_sample(&calculator, sample, &scf_options, &options, &zero)?;
-        accumulate_terms(sample, &with_model, &options, &mut model_terms);
-        accumulate_terms(sample, &baseline, &options, &mut baseline_terms);
-        energies_model.push(with_model.energy);
-        energies_baseline.push(baseline.energy);
+    }
+    if let Some(path) = args.get("report") {
+        write_reaction_report(Path::new(path), &set, &energies_model, &energies_baseline)?;
     }
 
     if model_terms.is_empty() {
@@ -1629,6 +1708,7 @@ fn command_eval(args: &[String]) -> Result<()> {
             let grouped = dataset::predicted_by_subset(&set, energies)?;
             let entries: Vec<SubsetEnergies<'_>> = grouped
                 .iter()
+                .filter(|(_, reference, _)| !reference.is_empty())
                 .map(|(name, reference, predicted)| SubsetEnergies {
                     name: name.as_str(),
                     reference: reference.as_slice(),
@@ -1641,6 +1721,51 @@ fn command_eval(args: &[String]) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Take out every reaction that needs one of the structures `failed`; how many.
+fn leave_out(set: &mut TrainingSet, failed: &[usize]) -> usize {
+    let before = set.reactions.len();
+    set.reactions
+        .retain(|r| r.terms.iter().all(|(k, _)| !failed.contains(k)));
+    before - set.reactions.len()
+}
+
+/// One line per reaction: its errors with the model and without it, kcal/mol.
+fn write_reaction_report(
+    path: &Path,
+    set: &TrainingSet,
+    with_model: &[f64],
+    baseline: &[f64],
+) -> Result<()> {
+    let quoted = |text: &str| text.replace([',', '"', '\n'], "_");
+    let mut text = String::from("subset,row,atoms,reference,gxtb_error,nn_error\n");
+    for reaction in &set.reactions {
+        let error = |energies: &[f64]| {
+            let sum: f64 = reaction
+                .terms
+                .iter()
+                .map(|&(k, c)| f64::from(c) * energies[k])
+                .sum();
+            dataset::kcal(sum - reaction.reference)
+        };
+        let atoms = reaction
+            .terms
+            .iter()
+            .map(|&(k, _)| set.samples[k].molecule.len())
+            .max();
+        text.push_str(&format!(
+            "{},{},{},{:.8},{:.8},{:.8}\n",
+            quoted(&set.subsets[reaction.subset].name),
+            quoted(&reaction.label),
+            atoms.unwrap_or(0),
+            dataset::kcal(reaction.reference),
+            error(baseline),
+            error(with_model)
+        ));
+    }
+    std::fs::write(path, text)
+        .map_err(|e| GxtbError::InvalidInput(format!("cannot write {}: {e}", path.display())))
 }
 
 fn accumulate_terms(
@@ -1848,6 +1973,22 @@ fn command_import(args: &[String]) -> Result<()> {
     Ok(())
 }
 
+fn command_compact(args: &[String]) -> Result<()> {
+    let args = Args::parse(args, &["model", "out"], &[])?;
+    let source = args.require("model")?;
+    let target = args.require("out")?;
+    let (model, metadata) = checkpoint::load_with_metadata(source)?;
+    checkpoint::save_compact(&model, &metadata, target)?;
+    let size = |path: &str| std::fs::metadata(path).map_or(0, |m| m.len());
+    println!(
+        "wrote {target}: {} parameters in single precision, {} bytes (was {})",
+        model.parameter_count(),
+        size(target),
+        size(source)
+    );
+    Ok(())
+}
+
 fn command_shifts(args: &[String]) -> Result<()> {
     let args = Args::parse(args, &["model", "params"], &[])?;
     let path = args.positional.first().ok_or_else(|| {
@@ -1907,6 +2048,13 @@ fn command_shifts(args: &[String]) -> Result<()> {
                 u.abs().tanh()
             );
         }
+    }
+    if model.has_density_head() {
+        println!(
+            "  density head: a correction of at most {} Eh per atom that depends on the charges \
+             and spins of the SCF; run gxtb-rs --nn to see its value",
+            crate::nn::density::DENSITY_BOUND
+        );
     }
     let saturation =
         crate::nn::train::saturation_of(&shifts, crate::nn::train::DEFAULT_SATURATION_WARN);

@@ -7,7 +7,7 @@
 //! constructed tensor with a known answer is a stronger test than any
 //! crystal — a wrong Voigt shear factor or a transposed Christoffel index
 //! shows up as a clean factor, not as a small discrepancy that could be
-//! blamed on the model.
+//! attributed to the model.
 //!
 //! What is gated:
 //!

@@ -79,6 +79,10 @@ pub struct VibrationalOptions {
     pub masses_amu: Option<Vec<f64>>,
     /// Hessian engine (analytic by default; numerical = FD of the gradient).
     pub hessian: HessianOptions,
+    /// Take `dα/dR` from the response with diffuse functions
+    /// ([`crate::response::diffuse`]) instead of the g-xTB response. The
+    /// solver of the analysis replaces the one of these options.
+    pub diffuse: Option<crate::response::diffuse::DiffuseOptions>,
 }
 
 impl Default for VibrationalOptions {
@@ -90,6 +94,7 @@ impl Default for VibrationalOptions {
             field_step: 2.0e-3,
             hessian: HessianOptions::default(),
             masses_amu: None,
+            diffuse: None,
         }
     }
 }
@@ -201,6 +206,25 @@ pub fn vibrational_analysis(
     )
 }
 
+/// Refuse a diffuse response that nothing would use or that does not cover the
+/// molecule.
+fn require_diffuse_response(
+    molecule: &Molecule,
+    scf_options: &GeneratedScfOptions,
+    options: &VibrationalOptions,
+) -> Result<()> {
+    let Some(diffuse) = &options.diffuse else {
+        return Ok(());
+    };
+    if !options.raman {
+        return Err(GxtbError::InvalidInput(
+            "the response with diffuse functions changes the Raman activities only; request them"
+                .to_string(),
+        ));
+    }
+    crate::response::diffuse::derivative_applies(molecule, scf_options, &diffuse.parameters)
+}
+
 /// Compute the Hessian, IR and Raman response with one set of solver controls.
 pub fn vibrational_analysis_with_solver(
     calculator: &GxtbCalculator,
@@ -210,6 +234,8 @@ pub fn vibrational_analysis_with_solver(
     solver: &ResponseSolverConfig,
 ) -> Result<VibrationalAnalysis> {
     solver.validate()?;
+    // Before the Hessian, which takes most of the time.
+    require_diffuse_response(molecule, scf_options, options)?;
     if let Some(masses) = options.masses_amu.as_deref() {
         let _ = crate::hessian::rigid_body::nuclear_masses(molecule, Some(masses))?;
     }
@@ -415,6 +441,7 @@ pub(crate) fn vibrational_analysis_with_hessian_treated_with_cache(
     mut cache: Option<&mut crate::response::geometry_density::GeometryResponseCache>,
     solver: &ResponseSolverConfig,
 ) -> Result<VibrationalAnalysis> {
+    require_diffuse_response(molecule, scf_options, options)?;
     let masses =
         crate::hessian::rigid_body::nuclear_masses(molecule, options.masses_amu.as_deref())?;
     let nat = molecule.len();
@@ -528,7 +555,22 @@ pub(crate) fn vibrational_analysis_with_hessian_treated_with_cache(
     // The analytic routes carry the static field in both the reference
     // and the mixed Fock geometry term. The thermal route uses the
     // isothermal field derivatives of the free energy.
-    let (dalpha_dr, dalpha_dr_provenance) = if options.raman {
+    let (dalpha_dr, dalpha_dr_provenance) = if let (true, Some(diffuse)) =
+        (options.raman, &options.diffuse)
+    {
+        let mut diffuse = diffuse.clone();
+        diffuse.solver = *solver;
+        let raman = crate::response::diffuse::diffuse_raman(
+            calculator,
+            molecule,
+            scf_options,
+            &diffuse,
+        )?;
+        max_residual = worst_residual(max_residual, raman.max_residual);
+        converged &= raman.converged;
+        let provenance = raman.provenance();
+        (Some(raman.dalpha_dr), Some(provenance))
+    } else if options.raman {
         match crate::response::raman::analytic_raman_applies(molecule, scf_options) {
             Ok(()) => {
                 // The analytic route reports its own convergence, so take the
@@ -621,6 +663,133 @@ pub(crate) fn vibrational_analysis_with_hessian_treated_with_cache(
         converged,
         warnings,
     })
+}
+
+/// Cartesian property derivatives of a surface whose response has a route of
+/// its own, for [`vibrational_analysis_from_tensors`].
+#[derive(Clone, Debug, Default)]
+pub struct PropertyDerivatives {
+    /// `dμ/dR` per Cartesian coordinate (e), with its provenance.
+    pub dipole: Option<(Vec<[f64; 3]>, Provenance)>,
+    /// `dα/dR` per Cartesian coordinate (bohr²), with its provenance.
+    pub polarizability: Option<(Vec<[[f64; 3]; 3]>, Provenance)>,
+    /// Whether every solve behind them converged.
+    pub converged: bool,
+    /// Largest relative residual of those solves.
+    pub max_residual: f64,
+    /// Their warnings.
+    pub warnings: Vec<String>,
+}
+
+/// The harmonic analysis of a field-free molecule from a Hessian and property
+/// derivatives the caller already has.
+///
+/// # Errors
+/// A cell, mis-shaped tensors, or a failed diagonalization.
+pub fn vibrational_analysis_from_tensors(
+    molecule: &Molecule,
+    report: HessianReport,
+    properties: PropertyDerivatives,
+    masses_amu: Option<&[f64]>,
+) -> Result<VibrationalAnalysis> {
+    require_molecular_intensities(molecule)?;
+    let n = 3 * molecule.len();
+    let shaped = |length: Option<usize>| length.is_none_or(|length| length == n);
+    if report.cartesian.nrows() != n
+        || report.cartesian.ncols() != n
+        || !shaped(properties.dipole.as_ref().map(|d| d.0.len()))
+        || !shaped(properties.polarizability.as_ref().map(|d| d.0.len()))
+    {
+        return Err(GxtbError::DimensionMismatch {
+            context: "vibrational analysis from tensors".to_string(),
+            expected: format!("{n} coordinates"),
+            actual: format!(
+                "{}x{} Hessian",
+                report.cartesian.nrows(),
+                report.cartesian.ncols()
+            ),
+        });
+    }
+    let masses = crate::hessian::rigid_body::nuclear_masses(molecule, masses_amu)?;
+    let harmonic = crate::hessian::harmonic_modes_in_electric_field(
+        &report.cartesian,
+        molecule,
+        RigidBodyTreatment::Project,
+        Some(&masses),
+        None,
+    )?;
+    let (apt, apt_provenance) = properties.dipole.unzip();
+    let (dalpha_dr, dalpha_dr_provenance) = properties.polarizability.unzip();
+    let modes = modes_with_intensities(&harmonic, &masses, apt.as_deref(), dalpha_dr.as_deref());
+    let mut warnings = report.warnings;
+    warnings.extend(properties.warnings);
+    for line in &harmonic.warnings {
+        crate::diagnostics::warning_sink::emit(line);
+    }
+    warnings.extend(harmonic.warnings);
+    Ok(VibrationalAnalysis {
+        modes,
+        rigid_body: harmonic.projection,
+        apt,
+        apt_provenance,
+        dalpha_dr,
+        dalpha_dr_provenance,
+        hessian: report.cartesian,
+        hessian_antisymmetry: Some(report.antisymmetry),
+        converged: report.converged && properties.converged,
+        max_residual: worst_residual(report.max_cg_residual, properties.max_residual),
+        warnings,
+    })
+}
+
+/// The projected normal modes of an analytic molecular Hessian and, from the
+/// atomic polar tensor `dμ/dR` of the same reference, their IR intensities:
+/// the harmonic analysis of a surface whose Hessian has a solver of its own
+/// (ROKS, noncollinear GKS). The symmetric part of `hessian` is used;
+/// `masses_amu` replaces the standard atomic weights.
+///
+/// # Errors
+/// A cell, mis-shaped tensors, or a failed diagonalization.
+pub fn harmonic_modes_with_polar_tensor(
+    molecule: &Molecule,
+    hessian: &Matrix,
+    polar_tensor: &[[f64; 3]],
+    electric_field: Option<[f64; 3]>,
+    masses_amu: Option<&[f64]>,
+) -> Result<Vec<VibrationalMode>> {
+    require_molecular_intensities(molecule)?;
+    let n = 3 * molecule.len();
+    if hessian.nrows() != n || hessian.ncols() != n || polar_tensor.len() != n {
+        return Err(GxtbError::DimensionMismatch {
+            context: "harmonic analysis from a Hessian and a polar tensor".to_string(),
+            expected: format!("{n} coordinates"),
+            actual: format!(
+                "{}x{} Hessian, {} polar-tensor rows",
+                hessian.nrows(),
+                hessian.ncols(),
+                polar_tensor.len()
+            ),
+        });
+    }
+    let masses = crate::hessian::rigid_body::nuclear_masses(molecule, masses_amu)?;
+    let mut symmetric = hessian.clone();
+    symmetric.symmetrize();
+    let harmonic = crate::hessian::harmonic_modes_in_electric_field(
+        &symmetric,
+        molecule,
+        crate::hessian::RigidBodyTreatment::Project,
+        Some(&masses),
+        electric_field,
+    )?;
+    for line in &harmonic.warnings {
+        crate::diagnostics::warning_sink::emit(line);
+    }
+    Ok(modes_with_intensities(
+        &harmonic,
+        &masses,
+        Some(polar_tensor),
+        None,
+    ))
 }
 
 /// Contract Cartesian property derivatives with the mass-weighted modes.
@@ -1033,7 +1202,7 @@ fn displaced_polarizabilities_with_solver(
         dalpha_dr.push(dalpha);
         converged &= ok;
         warnings.extend(lines);
-        // Same reason: the reported worst residual must POISON on a NaN
+        // Same reason: the reported worst residual must carry through on a NaN
         // rather than latch the largest finite value over it.
         if residual.total_cmp(&max_cg_residual).is_gt() {
             max_cg_residual = residual;

@@ -42,13 +42,9 @@ remain unchanged. No axtb calculation crate or Python runtime dependency has
 been added. This source migration does not extend the axtb license evidence
 to solvation or training data.
 
-The final comparison is
-[`v0.4.9-comparison.json`](../validation/parameters/v0.4.9-comparison.json).
-The earlier
-[`axtb-0.2.0-comparison.json`](../validation/parameters/axtb-0.2.0-comparison.json)
-is retained only as a historical record of the intermediate axtb-only
-conversion, which had 142 arrays. Its omissions are not the final 0.4.9
-inventory.
+The final comparison is given below under "Numerical changes from the
+original 0.4.8 archive". The earlier intermediate axtb-only conversion had
+142 arrays. Its omissions are not the final 0.4.9 inventory.
 
 ## Source identity and permission
 
@@ -202,8 +198,9 @@ in the final distribution:
 The supplied multicharge 0.6.0 archive was examined because it implements
 the EEQ-BC charge model. Its elemental model coefficients are a different
 quantity from the D4 reference-system charge tables and do not supply the
-missing `eeqbcq/eeqbch` arrays. That inspection is recorded in
-[`multicharge-0.6.0-inspection.json`](../validation/parameters/multicharge-0.6.0-inspection.json).
+missing `eeqbcq/eeqbch` arrays. A later comparison with the public 0.6.0 tag
+found identical EEQ 2019 coefficients and EEQ-BC average coordination numbers;
+see the multicharge section of [Parameter notices](../PARAMETER_NOTICES.md).
 The complete nine-array source was subsequently identified in DFT-D4 4.3.1,
 the version already cited by axtb's own D4 generator.
 
@@ -314,10 +311,9 @@ snapshot baselines and oracle records are retained for subsequent testing.
 
 ## Checks and remaining runtime validation
 
-The completed Python checks are recorded with release evidence in
-[`migration-checks.json`](../validation/parameters/migration-checks.json).
-The final numerical comparison and DFT-D4 source audit linked above are
-separate from the historical axtb-only comparison.
+The completed Python checks are listed below. The final numerical comparison
+and DFT-D4 source audit above are separate from the historical axtb-only
+comparison.
 
 | Command | Result |
 | --- | --- |
@@ -338,8 +334,7 @@ extension.
 The 0.4.9 deliverable is a source ZIP. Source-archive verification consists of
 extracting it to a fresh directory and rerunning `--check` using only the
 archive's files, with no original parameter directory or external checkout
-supplied. Its result is
-recorded in the release check report. This is distinct from building a
+supplied. This is distinct from building a
 Python wheel or sdist with the Rust-backed build backend.
 
 Neither `cargo` nor `rustc` is available in this environment. No new SCF,

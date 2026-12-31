@@ -13,9 +13,10 @@
 //!
 //! `dP/dR` is skipped, with the reason stated, in two cases:
 //!
-//! 1. **Under an NN model.** The geometry response of the parameter shifts
-//!    (`dΔp/dR`) is not in this pipeline, so a fixed-shift `dP/dR` would
-//!    silently disagree with the CONSISTENT forces the same run reports.
+//! 1. **With parameter shifts held fixed.** Shifts that follow the structure
+//!    ([`crate::nn::following::following_options`]) are carried along; shifts
+//!    installed as constants would give a `dP/dR` that disagrees with the
+//!    forces of the model.
 //! 2. **Open shell.** The UCPHF geometry-response export is deferred.
 //!
 //! `U^F` and `dP/dF` are exact under an NN model, because the shifts do not
@@ -64,15 +65,13 @@ pub struct ResponseDerivatives {
 ///
 /// `save_prefix` writes the same text exports the CLI's `--response-save`
 /// produces and records the paths in `written`; pass `None` to keep everything
-/// in memory. `nn_shifts_active` tells the routine that a neural-network model
-/// is installed on `scf_options`, which withholds `dP/dR` — the caller knows
-/// this and the options struct does not carry it.
+/// in memory. Under a neural-network model `dP/dR` needs the shifts of
+/// [`crate::nn::following::following_options`].
 pub fn response_derivatives(
     calculator: &GxtbCalculator,
     molecule: &Molecule,
     scf_options: &GeneratedScfOptions,
     save_prefix: Option<&Path>,
-    nn_shifts_active: bool,
 ) -> Result<ResponseDerivatives> {
     if molecule.cell().is_some() {
         return Err(GxtbError::InvalidInput(
@@ -97,7 +96,7 @@ pub fn response_derivatives(
     // buffers, both spin cases. Exact under --nn too — the shifts do
     // not depend on the field, so the fixed-shift field response IS
     // the model's field response.
-    let mut response_options = scf_options.clone();
+    let mut response_options = crate::nn::path::fitted(scf_options, molecule)?;
     response_options.include_derivative_buffers = false;
     let mut response_state = calculator.generate_scf_state(molecule, response_options.clone())?;
     let (polarizability, field_response) =
@@ -111,11 +110,10 @@ pub fn response_derivatives(
             written.push(path);
         }
     }
-    // dP/dR: closed-shell only, and NOT under an NN model — the geometry
-    // response of the shifts (dDp/dR) is not in this pipeline, so a
-    // fixed-shift dP/dR would silently disagree with the consistent
-    // forces the same run reports.
-    let density_geometry = if nn_shifts_active {
+    // dP/dR: closed-shell only. The columns of F_R carry the derivative of the
+    // shifts along the network's path; constants have none to carry.
+    let shifts_held_fixed = scf_options.nn_shifts.is_some() && scf_options.nn_path().is_none();
+    let density_geometry = if shifts_held_fixed {
         // `warn`, not `say`: a WITHHELD tensor is a verdict, and the design notes 11c's
         // rule is that a verdict cannot exist on one surface and not another.
         // `ReportLog::warn` writes to BOTH lists, so the CLI line is
@@ -123,8 +121,8 @@ pub fn response_derivatives(
         // docstrings tell callers to read — finally carries the reason
         // `density_geometry` came back `None`.
         log.warn(
-            "response: dP/dR skipped — under --nn it would omit the d(shift)/dR \
-             chain and disagree with the consistent forces",
+            "response: dP/dR skipped — the parameter shifts are held fixed, so it would omit \
+             their derivative and disagree with the forces of the model",
         );
         None
     } else if response_state.electronic_state.alpha_density.is_some() {

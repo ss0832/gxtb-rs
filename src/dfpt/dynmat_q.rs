@@ -445,6 +445,9 @@ pub struct DynmatQInputs {
     /// the torus.
     pub frozen: ForceConstants,
     restricted_perturbations: Option<(Vec<Matrix>, Vec<Matrix>)>,
+    /// `∂F_α/∂R` and `∂F_β/∂R` per supercell coordinate, built at the first
+    /// per-q solve of an open shell.
+    spin_fock_columns: Option<[Vec<Matrix>; 2]>,
     pub(super) unrestricted_calculator: Option<GxtbCalculator>,
     unrestricted_frozen: Option<crate::hessian::frozen_total::FrozenDensityHessian>,
     translations: Vec<[f64; 3]>,
@@ -478,8 +481,14 @@ impl DynmatQInputs {
         replication: [usize; 3],
         scf_options: &GeneratedScfOptions,
     ) -> Result<Self> {
+        scf_options
+            .refuse_moving_shifts("the density-functional perturbation theory of phonons")?;
         let supercell = crate::phonon::supercell::build_supercell(primitive, replication)?;
-        let mut options = crate::phonon::dynmat::tightened_scf(scf_options);
+        let mut options = super::ground_state::bloch_reference_options(
+            &supercell.molecule,
+            replication,
+            crate::phonon::dynmat::tightened_scf(scf_options),
+        );
         options.include_derivative_buffers = true;
         let mut state = calculator.generate_scf_state(&supercell.molecule, options.clone())?;
         let collinear = state.unrestricted_scf.is_some();
@@ -614,6 +623,7 @@ impl DynmatQInputs {
             ground,
             frozen,
             restricted_perturbations,
+            spin_fock_columns: None,
             unrestricted_calculator: collinear.then(|| calculator.clone()),
             unrestricted_frozen: collinear.then_some(frozen_super),
             translations,
@@ -654,6 +664,95 @@ impl DynmatQInputs {
         )
     }
 
+    /// The beta channel of an open shell whose D(q) the coupled per-q solve can
+    /// serve: integer filling with a gap in each channel, no solvation and no
+    /// density-dependent correction. `None` sends D(q) to the folded supercell
+    /// Hessian.
+    fn per_q_beta_ground(&self) -> Result<Option<BlochGroundState>> {
+        if self.unrestricted_calculator.is_none()
+            || self.options.resolved_electronic_kt() > 0.0
+            || self.options.solvation.is_some()
+            || self.state.scc_potential.solvation_state().is_some()
+            || self.state.scc_potential.refuse_density_head("the per-q open-shell D(q)").is_err()
+        {
+            return Ok(None);
+        }
+        let beta = BlochGroundState::from_supercell_state_for_spin(
+            &self.state,
+            &self.supercell.molecule,
+            self.replication,
+            ReferenceChannel::Beta,
+        )?;
+        for ground in [&self.ground, &beta] {
+            if !fills_whole_bands(ground)? {
+                return Ok(None);
+            }
+        }
+        Ok(Some(beta))
+    }
+
+    /// Build [`Self::spin_fock_columns`] unless they exist.
+    fn prepare_spin_perturbations(&mut self) -> Result<()> {
+        use rayon::prelude::*;
+        if self.spin_fock_columns.is_some() {
+            return Ok(());
+        }
+        let electronic = &self.state.electronic_state;
+        let (Some(calculator), Some(alpha), Some(beta)) = (
+            self.unrestricted_calculator.as_ref(),
+            electronic.alpha_density.as_ref(),
+            electronic.beta_density.as_ref(),
+        ) else {
+            return Err(GxtbError::InvalidInput(
+                "the spin Fock derivatives need an open-shell reference".to_string(),
+            ));
+        };
+        let pairs: Vec<(Matrix, Matrix)> = (0..3 * self.supercell.molecule.len())
+            .into_par_iter()
+            .map(|coordinate| {
+                crate::hessian::fock_geometry::analytic_spin_fock_geometry_derivatives(
+                    calculator, &self.supercell.molecule, &self.options, &self.state, alpha, beta,
+                    coordinate,
+                )
+            })
+            .collect::<Result<_>>()?;
+        let (alpha, beta) = pairs.into_iter().unzip();
+        self.spin_fock_columns = Some([alpha, beta]);
+        Ok(())
+    }
+
+    /// The `+q` phonon perturbation of one primitive `(κ, β)` on an open
+    /// shell, for each spin channel.
+    fn spin_perturbation(
+        &self,
+        atom: usize,
+        axis: usize,
+        q_fractional: [f64; 3],
+    ) -> Result<[PhononPerturbation; 2]> {
+        let (Some([alpha, beta]), Some(overlap)) = (
+            self.spin_fock_columns.as_ref(),
+            self.state.electronic_state.overlap_derivatives.as_ref(),
+        ) else {
+            return Err(GxtbError::InvalidInput(
+                "the open-shell phonon operators were not prepared".to_string(),
+            ));
+        };
+        let phase = |fock: &[Matrix]| {
+            phased_perturbation(
+                fock,
+                overlap,
+                &self.translations,
+                &self.reciprocal,
+                self.primitive_atoms,
+                self.nao_primitive,
+                atom,
+                axis,
+                q_fractional,
+            )
+        };
+        Ok([phase(alpha)?, phase(beta)?])
+    }
+
     /// Atoms per primitive cell.
     pub fn primitive_atoms(&self) -> usize {
         self.primitive_atoms
@@ -663,6 +762,23 @@ impl DynmatQInputs {
     pub fn replication(&self) -> [usize; 3] {
         self.replication
     }
+}
+
+/// Whether every k point fills the same number of bands, up to one gap of the
+/// whole mesh.
+fn fills_whole_bands(ground: &BlochGroundState) -> Result<bool> {
+    let occupied = ground.electrons_per_cell;
+    let (mut top, mut bottom) = (f64::NEG_INFINITY, f64::INFINITY);
+    for index in 0..ground.kpoints().len() {
+        let values = &ground.eigen_at(index)?.values;
+        if let Some(&value) = occupied.checked_sub(1).and_then(|last| values.get(last)) {
+            top = top.max(value);
+        }
+        if let Some(&value) = values.get(occupied) {
+            bottom = bottom.min(value);
+        }
+    }
+    Ok(top < bottom)
 }
 
 fn ground_nao(density: &Matrix, replication: [usize; 3]) -> Result<usize> {
@@ -686,9 +802,12 @@ fn ground_nao(density: &Matrix, replication: [usize; 3]) -> Result<usize> {
 /// response solve is run per primitive degree of freedom `b = (κ′, β)`, and
 /// every row `a = (κ, α)` is contracted against it through the ADJOINT of the
 /// `+q` perturbation matrices (the `−q` partner rule), for a restricted
-/// reference. For collinear spin the full analytical Cartesian supercell
-/// Hessian is solved in both spins and folded to the requested commensurate
-/// sector. In both cases `D(q)` is reported with its measured Hermiticity.
+/// reference and for a collinear open shell with a gap in each channel (one
+/// coupled solve for both spins). An open shell that is smeared, metallic,
+/// solvated or carries a density-dependent correction takes the full
+/// analytical Cartesian Hessian of the supercell, folded to the requested
+/// commensurate sector ([`folded_open_shell_dynamical_matrix_q`]). In every
+/// case `D(q)` is reported with its measured Hermiticity.
 pub fn dynamical_matrix_q(
     inputs: &mut DynmatQInputs,
     q_fractional: [f64; 3],
@@ -727,8 +846,13 @@ fn dynamical_matrix_q_inner(
     config: &ResponseSolverConfig,
     occupation_response: bool,
 ) -> Result<DynamicalMatrixQ> {
-    if inputs.unrestricted_calculator.is_some() {
+    let open_shell = inputs.unrestricted_calculator.is_some();
+    let beta = inputs.per_q_beta_ground()?;
+    if open_shell && beta.is_none() {
         return unrestricted_dynamical_matrix_q(inputs, q_fractional, config, occupation_response);
+    }
+    if open_shell {
+        inputs.prepare_spin_perturbations()?;
     }
     let replication = inputs.replication;
     let nat = inputs.primitive_atoms;
@@ -741,28 +865,41 @@ fn dynamical_matrix_q_inner(
         &inputs.ground,
         q_fractional,
     )?;
-    let solver = QResponseSolver::new(&inputs.ground, &kernel, q_fractional)?;
+    let solver = match &beta {
+        Some(beta) => QResponseSolver::new_open_shell(&inputs.ground, beta, &kernel, q_fractional)?,
+        None => QResponseSolver::new(&inputs.ground, &kernel, q_fractional)?,
+    };
     let solver = if occupation_response {
         solver
     } else {
         solver.without_occupation_response()
     };
+    // The k list of the solver: the grid, twice for an open shell.
     let kpoints = solver.kpoints().to_vec();
 
-    // The `+q` perturbations, and their Bloch blocks for the `ā` (row) leg.
-    let mut perturbations = Vec::with_capacity(ndof);
+    // The `+q` perturbations (one per spin channel), and their Bloch blocks for
+    // the `ā` (row) leg.
+    let mut perturbations: Vec<Vec<PhononPerturbation>> = Vec::with_capacity(ndof);
     let mut fock_blocks: Vec<Vec<Mat<c64>>> = Vec::with_capacity(ndof);
     let mut overlap_blocks: Vec<Vec<Mat<c64>>> = Vec::with_capacity(ndof);
     for coordinate in 0..ndof {
-        let perturbation = inputs.perturbation(coordinate / 3, coordinate % 3, q_fractional)?;
-        fock_blocks.push(kpoints.iter().map(|&k| perturbation.fock_at(k)).collect());
+        let (atom, axis) = (coordinate / 3, coordinate % 3);
+        let channels = if open_shell {
+            Vec::from(inputs.spin_perturbation(atom, axis, q_fractional)?)
+        } else {
+            vec![inputs.perturbation(atom, axis, q_fractional)?]
+        };
+        let grid = kpoints.len() / channels.len();
+        let at = |index: usize| &channels[index / grid];
+        fock_blocks.push(kpoints.iter().enumerate().map(|(i, &k)| at(i).fock_at(k)).collect());
         overlap_blocks.push(
             kpoints
                 .iter()
-                .map(|&k| perturbation.overlap_at(k))
+                .enumerate()
+                .map(|(i, &k)| at(i).overlap_at(k))
                 .collect(),
         );
-        perturbations.push(perturbation);
+        perturbations.push(channels);
     }
 
     let (frozen_real, frozen_imag) = fourier_force_constants(&inputs.frozen, q_fractional)?;
@@ -770,7 +907,11 @@ fn dynamical_matrix_q_inner(
     let mut imag = frozen_imag.clone();
     let mut report = ResponseReport::new();
     for (column, perturbation) in perturbations.iter().enumerate() {
-        let response = solver.solve(perturbation, config)?;
+        let response = match perturbation.as_slice() {
+            [alpha, beta] => solver.solve_open_shell(alpha, beta, config)?,
+            [total] => solver.solve(total, config)?,
+            _ => unreachable!("one perturbation per spin channel"),
+        };
         report.absorb(&response.solution);
         for row in 0..ndof {
             let mut value = c64::new(0.0, 0.0);
@@ -832,6 +973,21 @@ fn dynamical_matrix_q_inner(
         warnings,
         provenance,
     })
+}
+
+/// `D(q)` of an open shell from the full Cartesian Hessian of the BvK
+/// supercell, folded to `q`: the route of every open-shell state that
+/// [`dynamical_matrix_q`] cannot solve per `q`, and an independent reference
+/// for those it can.
+///
+/// # Errors
+/// A closed-shell reference; the supercell Hessian's own refusals.
+pub fn folded_open_shell_dynamical_matrix_q(
+    inputs: &mut DynmatQInputs,
+    q_fractional: [f64; 3],
+    config: &ResponseSolverConfig,
+) -> Result<DynamicalMatrixQ> {
+    unrestricted_dynamical_matrix_q(inputs, q_fractional, config, true)
 }
 
 fn unrestricted_dynamical_matrix_q(

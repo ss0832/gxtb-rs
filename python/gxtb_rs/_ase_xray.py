@@ -31,6 +31,7 @@ class XrayMethods:
         r_step=0.02,
         temperature=300.0,
         minimum_frequency_cm=50.0,
+        qgrid=None,
     ):
         """EXAFS chi(k) and its windowed transform to R. Molecular AND periodic.
 
@@ -48,19 +49,20 @@ class XrayMethods:
         calculator's own analytic Hessian at ``temperature`` -- the
         mean-square RELATIVE displacement over the Eckart-projected modes --
         which is the connection a standalone EXAFS code cannot make. It is
-        never defaulted to zero. A periodic cell must supply
-        ``sigma_squared`` (periodic EXAFS Debye-Waller factors: the correct sigma^2 in a crystal is a
-        Brillouin-zone integral, not a Gamma-point sum).
+        never defaulted to zero. A periodic cell takes ``sigma_squared`` or
+        ``qgrid=(n1, n2, n3)``, the commensurate phonon q grid over which its
+        sigma^2 is summed (one analytic supercell Hessian). Converge the
+        result in the grid.
 
         The analytic Hessian used for Debye-Waller factors contributes its
-        convergence and provenance to the report. Supplying ``sigma_squared``
-        leaves ``result["hessian"]`` as ``None``.
+        convergence and provenance to the report. ``result["hessian"]`` is
+        ``None`` with ``sigma_squared`` and for a cell.
 
         ``result["r"]`` is the transform coordinate, NOT a bond length.
         """
         atoms = self._resolve_atoms(atoms)
         periodic = bool(atoms.pbc.any())
-        if not periodic and sigma_squared is None:
+        if sigma_squared is None:
             self._require_element_masses(atoms, "get_exafs with Hessian Debye-Waller factors")
         extra = {}
         if periodic:
@@ -74,6 +76,13 @@ class XrayMethods:
             extra["scattering_path"] = str(scattering_path)
         if sigma_squared is not None:
             extra["sigma_squared"] = [float(value) for value in sigma_squared]
+        if qgrid is not None:
+            if self._kpoints_argument() is not None:
+                raise ValueError(
+                    "get_exafs: kpts= cannot be combined with qgrid=. The supercell of "
+                    "the phonon q grid is itself the electronic k sampling"
+                )
+            extra["qgrid"] = [int(n) for n in qgrid]
         return self._record(gxtb_native.exafs(
             numbers,
             positions,

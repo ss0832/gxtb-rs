@@ -307,3 +307,36 @@ fn the_maturin_floor_parser_reads_the_shape_it_claims_to() {
     // a string would.
     assert!(maturin_floor("maturin>=1.10").unwrap() > (1, 8));
 }
+
+/// Two sources of NN-xTB training data ask for attribution: author, version,
+/// deposit and licence stand in the notices and in the documentation.
+#[test]
+fn the_notices_name_the_training_data_that_asks_for_it() {
+    let manual = include_str!("../docs/nn-xtb.md");
+    for (name, version, doi, licence) in [
+        ("RDB7", "1.0.1", "10.5281/zenodo.6618262", "CC BY 4.0"),
+        (
+            "MSR-ACC/TAE25",
+            "3",
+            "10.5281/zenodo.17629321",
+            "CDLA-Permissive-2.0",
+        ),
+    ] {
+        for (file, text, version) in [
+            (
+                "THIRD_PARTY_NOTICES.md",
+                NOTICES,
+                format!("version {version}"),
+            ),
+            ("docs/nn-xtb.md", manual, version.to_string()),
+        ] {
+            let entry = text
+                .lines()
+                .find(|line| line.contains(name) && line.contains(doi))
+                .unwrap_or_else(|| panic!("{file} does not name {name} with its deposit"));
+            for part in [version.as_str(), licence] {
+                assert!(entry.contains(part), "{file}, {name}: {part} is missing");
+            }
+        }
+    }
+}

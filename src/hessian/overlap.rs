@@ -36,6 +36,7 @@ use crate::integrals::{
     qvszp_mctc_erf_coordination_numbers, raw_spherical_block_deriv2_wrt_centers,
     scaled_spherical_block_from_functions,
 };
+use crate::integrals::pair_curvature::{CoefficientDrivers, overlap_second_derivatives};
 use crate::matrix::Matrix;
 use crate::molecule::Molecule;
 use crate::parameters::ParameterStore;
@@ -863,6 +864,23 @@ pub(crate) fn overlap_second_derivative_contract_raw_images_batch(
     d2cn_dr: &[Vec<Vec<f64>>],
     weights: &[&Matrix],
 ) -> Result<Vec<Matrix>> {
+    if !crate::integrals::image_folds::general_route_requested() {
+        let _scope = crate::profiler::profile_scope("overlap.contract.kernels");
+        let drivers = CoefficientDrivers {
+            charge: dq_dr,
+            coordination: dcn_dr,
+            charge_second: d2q_dr,
+            coordination_second: d2cn_dr,
+        };
+        let displacements = |left: &ShellBasis, right: &ShellBasis| {
+            band_displacements(left, right, images)
+        };
+        if let Some(hessians) =
+            overlap_second_derivatives(shells, nat, weights, drivers, displacements)?
+        {
+            return Ok(hessians);
+        }
+    }
     // Per-channel scopes: PP/PC/CC share this entry but scale differently
     // (PP is weight-and-driver free, CC carries the driver scatter), so the
     // F_R/Hessian audit needs them separately. Each guard is explicitly
@@ -886,6 +904,31 @@ pub(crate) fn overlap_second_derivative_contract_raw_images_batch(
         hessian.add_assign(cc)?;
     }
     Ok(hessians)
+}
+
+/// The displacements `A − B − T` of the images that [`for_each_band_pair_image`]
+/// visits.
+pub(crate) fn band_displacements(
+    left: &ShellBasis,
+    right: &ShellBasis,
+    images: PairImageFold<'_>,
+) -> Vec<[f64; 3]> {
+    let Some((images, cutoff)) = images else {
+        return vec![std::array::from_fn(|axis| left.center[axis] - right.center[axis])];
+    };
+    crate::integrals::image_folds::image_displacements(left.center, right.center, images)
+        .filter(|(image, _, r2)| {
+            crate::integrals::band_pair_image_included(
+                left,
+                right,
+                image.is_home(),
+                r2.sqrt(),
+                *r2,
+                cutoff,
+            )
+        })
+        .map(|(_, displacement, _)| displacement)
+        .collect()
 }
 
 /// Reusable context for contracting the RAW overlap Hessian with many adjoints.
@@ -932,6 +975,7 @@ impl RawOverlapHessianContext {
                 stage: "the q-vSZP basis-charge response (v0.4.2 derivative audit)".into(),
             });
         }
+        crate::nn::path::require_fitted(options, molecule)?;
         let nat = molecule.len();
         let ndof = 3 * nat;
         let mut opts = options.clone();
@@ -1104,6 +1148,16 @@ impl RawOverlapHessianContext {
         self.periodic_images
             .as_ref()
             .map(|(images, cutoff)| (images.as_slice(), *cutoff))
+    }
+
+    /// The derivatives of the numbers that move the contraction coefficients.
+    pub(crate) fn drivers(&self) -> CoefficientDrivers<'_> {
+        CoefficientDrivers {
+            charge: &self.dq_dr,
+            coordination: &self.dcn_dr,
+            charge_second: &self.d2q_dr,
+            coordination_second: &self.d2cn_dr,
+        }
     }
 
     /// The q-vSZP basis-charge driver row `dq_atom/dR_a` (`3N`).
@@ -2076,7 +2130,9 @@ mod tests {
                         + if i == j { 0.4 } else { 0.0 };
                 }
             }
-            let raw = || context.contract(&weight).unwrap();
+            // Both scatters belong to the general route, the only one of the
+            // scaled contraction.
+            let raw = || crate::integrals::with_general_route(|| context.contract(&weight).unwrap());
             let scaled = || context.contract_scaled(&weight, 1.0e-3).unwrap();
             for (channel, reference, factored) in [
                 ("raw", per_pair(raw), raw()),

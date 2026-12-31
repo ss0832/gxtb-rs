@@ -2,7 +2,7 @@
 // This file is part of gxtb-rs.
 //! Fixture integrity for the phonon validation suite — NO SCF, milliseconds.
 //!
-//! A phonon identity gate on a mistyped crystal is worthless, and the error is
+//! A phonon identity gate on a mistyped crystal shows nothing, and the error is
 //! invisible: a wrong internal coordinate or a wrong Wyckoff orbit still
 //! produces a periodic solid that runs, converges and yields plausible
 //! frequencies. The gates here are the fixtures' own falsifiers, and they are

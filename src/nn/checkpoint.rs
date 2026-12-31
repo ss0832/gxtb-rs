@@ -22,7 +22,8 @@
 //! # Format
 //!
 //! ```text
-//! magic          8 bytes   "GXNNv005" (independent final heads + global flag)
+//! magic          8 bytes   "GXNNv006" (v005 with single-precision weights)
+//!                          "GXNNv005" (independent final heads + global flag)
 //!                          "GXNNv004" (independent final heads, no global heads)
 //!                          "GXNNv003" (legacy layer-sum readout)
 //! layers         u32       architecture (the MACE network, see super::model)
@@ -34,7 +35,7 @@
 //! radial_hidden  u32
 //! radial_depth   u32
 //! readout_hidden u32
-//! global_heads   u32       v005 only: 1 with the global heads (paper Eq. 21)
+//! global_heads   u32       v005, v006: 1 with the global heads (paper Eq. 21)
 //! cutoff         f64       BOHR
 //! avg_neighbors  f64
 //! n_species      u32
@@ -42,7 +43,7 @@
 //! n_elements     u32
 //! elements       n × u8    covered atomic numbers, ascending
 //! n_parameters   u64
-//! parameters     n × f64   little-endian bit patterns
+//! parameters     n × f64   little-endian bit patterns (v006: n × f32)
 //! n_metadata     u32       0 when the model carries none
 //! metadata       n × (u32 key_len, key bytes, u32 value_len, value bytes)
 //! ```
@@ -55,6 +56,14 @@
 //! v005 records whether the model carries the GLOBAL heads; their weights come
 //! after everything else, so a v004 file loads as the same model without them
 //! (its per-atom layout is unchanged) and can be grown into one with them.
+//!
+//! v006 is the format for distributing a finished model at half the size
+//! ([`save_compact`]): the weights are rounded to `f32` ONCE, and every reader
+//! computes with exactly those values. Training keeps writing v005.
+//!
+//! v007 and v008 are v005 and v006 of a model with a density head
+//! ([`super::density`]), whose weights end the parameter list. Models without
+//! one keep their format, byte for byte.
 //!
 //! Fixed-width and self-describing, so a truncated or foreign file is rejected
 //! at the header rather than producing a model of the wrong size.
@@ -84,6 +93,11 @@ use crate::error::{GxtbError, Result};
 use super::model::{Architecture, NnModel, ReadoutMode};
 
 const MAGIC: &[u8; 8] = b"GXNNv005";
+/// [`MAGIC`] with `f32` weights.
+const COMPACT_MAGIC: &[u8; 8] = b"GXNNv006";
+/// [`MAGIC`] and [`COMPACT_MAGIC`] of a model with a density head.
+const DENSITY_MAGIC: &[u8; 8] = b"GXNNv007";
+const COMPACT_DENSITY_MAGIC: &[u8; 8] = b"GXNNv008";
 /// Independent heads without the global flag (read only).
 const INDEPENDENT_V004_MAGIC: &[u8; 8] = b"GXNNv004";
 const MACE_LEGACY_MAGIC: &[u8; 8] = b"GXNNv003";
@@ -210,6 +224,43 @@ pub fn save_with_metadata(
     save_with_hex_vectors(model, metadata, &[], path.as_ref())
 }
 
+/// Write a finished model with single-precision weights, half the file.
+///
+/// The rounding changes the predictions in the seventh digit of the weights;
+/// the returned model holds the rounded weights, which are what every load of
+/// the file gives. Optimizer state in the metadata is left out.
+///
+/// # Errors
+/// A write failure, a weight beyond the range of `f32`, or a model with the
+/// legacy layer-sum readout.
+pub fn save_compact(
+    model: &NnModel,
+    metadata: &CheckpointMetadata,
+    path: impl AsRef<Path>,
+) -> Result<NnModel> {
+    if model.architecture.readout_mode != ReadoutMode::FinalIndependent {
+        return Err(GxtbError::InvalidInput(
+            "the compact checkpoint holds models with independent final heads only".to_string(),
+        ));
+    }
+    let mut rounded = model.clone();
+    for value in &mut rounded.parameters {
+        let single = *value as f32;
+        if !single.is_finite() {
+            return Err(GxtbError::InvalidInput(format!(
+                "the weight {value} has no single-precision value"
+            )));
+        }
+        *value = f64::from(single);
+    }
+    let mut metadata = metadata.clone();
+    metadata
+        .entries
+        .retain(|key, _| !key.starts_with("adam.") && key != "training_contract");
+    write_file(path.as_ref(), &rounded, &metadata, &[], true)?;
+    Ok(rounded)
+}
+
 /// Write the existing GXNN bytes without materializing optimizer strings or
 /// the complete file. Vector entries use exactly the legacy lowercase,
 /// sixteen-hex-digits-per-f64 encoding, including signed zero.
@@ -219,15 +270,33 @@ pub(crate) fn save_with_hex_vectors(
     vectors: &[(&str, &[f64])],
     path: &Path,
 ) -> Result<()> {
+    write_file(path, model, metadata, vectors, false)
+}
+
+fn write_file(
+    path: &Path,
+    model: &NnModel,
+    metadata: &CheckpointMetadata,
+    vectors: &[(&str, &[f64])],
+    compact: bool,
+) -> Result<()> {
     let write_error = |e| {
         GxtbError::InvalidInput(format!(
             "cannot write GXNN checkpoint {}: {e}",
             path.display(),
         ))
     };
+    // The reader refuses such a file; do not overwrite a good one with it.
+    if let Some(index) = model.parameters.iter().position(|value| !value.is_finite()) {
+        return Err(GxtbError::InvalidInput(format!(
+            "cannot write GXNN checkpoint {}: weight {index} is {}",
+            path.display(),
+            model.parameters[index]
+        )));
+    }
     let file = std::fs::File::create(path).map_err(write_error)?;
     let mut writer = BufWriter::with_capacity(64 * 1024, file);
-    write_checkpoint(&mut writer, model, metadata, vectors)
+    write_checkpoint(&mut writer, model, metadata, vectors, compact)
         .and_then(|()| writer.flush())
         .map_err(write_error)
 }
@@ -237,9 +306,15 @@ fn write_checkpoint(
     model: &NnModel,
     metadata: &CheckpointMetadata,
     vectors: &[(&str, &[f64])],
+    compact: bool,
 ) -> std::io::Result<()> {
     writer.write_all(match model.architecture.readout_mode {
-        ReadoutMode::FinalIndependent => MAGIC,
+        ReadoutMode::FinalIndependent => match (model.has_density_head(), compact) {
+            (false, false) => MAGIC,
+            (false, true) => COMPACT_MAGIC,
+            (true, false) => DENSITY_MAGIC,
+            (true, true) => COMPACT_DENSITY_MAGIC,
+        },
         ReadoutMode::LegacyLayerSum => MACE_LEGACY_MAGIC,
     })?;
     let architecture = &model.architecture;
@@ -281,7 +356,11 @@ fn write_checkpoint(
     writer.write_all(&model.covered_elements)?;
     writer.write_all(&(model.parameters.len() as u64).to_le_bytes())?;
     for value in &model.parameters {
-        writer.write_all(&value.to_le_bytes())?;
+        if compact {
+            writer.write_all(&(*value as f32).to_le_bytes())?;
+        } else {
+            writer.write_all(&value.to_le_bytes())?;
+        }
     }
     enum Value<'a> {
         Text(&'a str),
@@ -342,7 +421,7 @@ pub fn load_with_metadata(path: impl AsRef<Path>) -> Result<(NnModel, Checkpoint
     let _scope = crate::profiler::profile_scope("nn.checkpoint.load");
     let path = path.as_ref();
     if path == Path::new(BUNDLED_SELECTOR) {
-        return Err(no_bundled_weights());
+        return load_bytes(BUNDLED_MODEL);
     }
     let file = std::fs::File::open(path).map_err(|e| {
         GxtbError::InvalidInput(format!(
@@ -350,33 +429,51 @@ pub fn load_with_metadata(path: impl AsRef<Path>) -> Result<(NnModel, Checkpoint
             path.display()
         ))
     })?;
-    read_checkpoint(std::io::BufReader::new(file), path)
+    let length = file.metadata().map_or(u64::MAX, |entry| entry.len());
+    read_checkpoint(std::io::BufReader::new(file), length, path)
 }
 
 /// Parse a checkpoint from bytes using the same format validation as a file.
 pub fn load_bytes(bytes: &[u8]) -> Result<(NnModel, CheckpointMetadata)> {
-    read_checkpoint(std::io::Cursor::new(bytes), Path::new("<GXNN bytes>"))
-}
-
-/// The selector that named the installed weights in 0.4.4–0.4.6.
-///
-/// No NN-xTB weights are bundled any more: the 250 MB checkpoint was removed
-/// in 0.4.7 to keep the distribution small. The name stays reserved so that
-/// an old command line fails with directions instead of a bare "cannot
-/// read"; a real file of that name is reachable as `./bundled`.
-pub const BUNDLED_SELECTOR: &str = "bundled";
-
-/// The error every surface returns for [`BUNDLED_SELECTOR`].
-pub fn no_bundled_weights() -> GxtbError {
-    GxtbError::InvalidInput(
-        "no NN-xTB weights are bundled with this build (removed in 0.4.7); pass the path of \
-         a GXNN checkpoint instead (a file literally named `bundled` is reachable as \
-         `./bundled`)"
-            .to_string(),
+    read_checkpoint(
+        std::io::Cursor::new(bytes),
+        bytes.len() as u64,
+        Path::new("<GXNN bytes>"),
     )
 }
 
-fn read_checkpoint(mut cursor: impl Read, path: &Path) -> Result<(NnModel, CheckpointMetadata)> {
+/// The path that names the model that ships with the crate: `--nn bundled`,
+/// `nn_model="bundled"`, [`load`]`("bundled")`. A file of that name is
+/// reachable as `./bundled`.
+pub const BUNDLED_SELECTOR: &str = "bundled";
+
+/// The model that ships with the crate, for molecules. What it was trained on
+/// and where it helps and where it does not: `docs/nn-xtb.md`, "The bundled
+/// model".
+const BUNDLED_MODEL: &[u8] = include_bytes!("../../data/nn/nn-xtb.gxnn");
+
+/// Parse a checkpoint of `length` bytes.
+///
+/// Every count the file declares is compared with `length` before memory is
+/// reserved for it, so a damaged header is an error and not an allocation.
+fn read_checkpoint(
+    mut cursor: impl Read,
+    length: u64,
+    path: &Path,
+) -> Result<(NnModel, CheckpointMetadata)> {
+    let fits = |what: &str, count: u64, width: u64| -> Result<()> {
+        if count
+            .checked_mul(width)
+            .is_some_and(|bytes| bytes <= length)
+        {
+            return Ok(());
+        }
+        Err(GxtbError::InvalidInput(format!(
+            "truncated GXNN checkpoint {}: it declares {count} {what}, more than its {length} \
+             bytes can hold",
+            path.display()
+        )))
+    };
     let mut magic = [0u8; 8];
     cursor.read_exact(&mut magic).map_err(|_| {
         GxtbError::InvalidInput(format!(
@@ -393,7 +490,14 @@ fn read_checkpoint(mut cursor: impl Read, path: &Path) -> Result<(NnModel, Check
             String::from_utf8_lossy(&magic)
         )));
     }
-    if &magic != MAGIC && &magic != INDEPENDENT_V004_MAGIC && &magic != MACE_LEGACY_MAGIC {
+    let compact = [COMPACT_MAGIC, COMPACT_DENSITY_MAGIC].contains(&&magic);
+    let density_head = [DENSITY_MAGIC, COMPACT_DENSITY_MAGIC].contains(&&magic);
+    if &magic != MAGIC
+        && !density_head
+        && !compact
+        && &magic != INDEPENDENT_V004_MAGIC
+        && &magic != MACE_LEGACY_MAGIC
+    {
         return Err(GxtbError::InvalidInput(format!(
             "{} is not a GXNN checkpoint (magic {:?})",
             path.display(),
@@ -410,7 +514,7 @@ fn read_checkpoint(mut cursor: impl Read, path: &Path) -> Result<(NnModel, Check
     let radial_hidden = read_u32(&mut cursor)? as usize;
     let radial_depth = read_u32(&mut cursor)? as usize;
     let readout_hidden = read_u32(&mut cursor)? as usize;
-    let global_heads = if &magic == MAGIC {
+    let global_heads = if &magic == MAGIC || compact || density_head {
         match read_u32(&mut cursor)? {
             0 => false,
             1 => true,
@@ -442,24 +546,36 @@ fn read_checkpoint(mut cursor: impl Read, path: &Path) -> Result<(NnModel, Check
         cutoff: read_f64(&mut cursor)?,
         avg_neighbors: read_f64(&mut cursor)?,
         global_heads,
+        density_head,
     };
     architecture.validate()?;
 
     let species_count = read_u32(&mut cursor)? as usize;
+    fits("species", species_count as u64, 1)?;
     let mut species = vec![0u8; species_count];
     cursor
         .read_exact(&mut species)
         .map_err(|e| GxtbError::InvalidInput(format!("truncated species list: {e}")))?;
 
     let element_count = read_u32(&mut cursor)? as usize;
+    fits("covered elements", element_count as u64, 1)?;
     let mut covered_elements = vec![0u8; element_count];
     cursor
         .read_exact(&mut covered_elements)
         .map_err(|e| GxtbError::InvalidInput(format!("truncated element coverage: {e}")))?;
 
+    // `try_from` rather than `as`: on a 32-bit target a huge (corrupt) count
+    // would otherwise truncate and could collide with the expected length.
+    let declared = read_u64(&mut cursor)?;
+    fits("parameters", declared, if compact { 4 } else { 8 })?;
+    let parameter_count = usize::try_from(declared).map_err(|_| {
+        GxtbError::InvalidInput(
+            "GXNN checkpoint: the parameter count does not fit this platform's usize".to_string(),
+        )
+    })?;
     let mut model = {
         let _scope = crate::profiler::profile_scope("nn.checkpoint.layout");
-        NnModel::for_checkpoint(architecture, &species)?
+        NnModel::for_checkpoint(architecture, &species, parameter_count)?
     };
     if model.species() != species.as_slice() {
         return Err(GxtbError::InvalidInput(format!(
@@ -467,27 +583,27 @@ fn read_checkpoint(mut cursor: impl Read, path: &Path) -> Result<(NnModel, Check
             path.display()
         )));
     }
-    // `try_from` rather than `as`: on a 32-bit target a huge (corrupt) count
-    // would otherwise truncate and could collide with the expected length.
-    let parameter_count = usize::try_from(read_u64(&mut cursor)?).map_err(|_| {
-        GxtbError::InvalidInput(
-            "GXNN checkpoint: the parameter count does not fit this platform's usize".to_string(),
-        )
-    })?;
-    if parameter_count != model.parameters.len() {
-        return Err(GxtbError::DimensionMismatch {
-            context: format!("GXNN checkpoint {}", path.display()),
-            expected: format!(
-                "{} parameters for this architecture",
-                model.parameters.len()
-            ),
-            actual: format!("{parameter_count} parameters"),
-        });
+    if let Some(element) = covered_elements.iter().find(|z| !species.contains(z)) {
+        return Err(GxtbError::InvalidInput(format!(
+            "GXNN checkpoint {}: element {element} is listed as trained and has no weights",
+            path.display()
+        )));
     }
     {
         let _scope = crate::profiler::profile_scope("nn.checkpoint.weights");
-        for slot in model.parameters.iter_mut() {
-            *slot = read_f64(&mut cursor)?;
+        for (index, slot) in model.parameters.iter_mut().enumerate() {
+            let value = if compact {
+                f64::from(f32::from_bits(read_u32(&mut cursor)?))
+            } else {
+                read_f64(&mut cursor)?
+            };
+            if !value.is_finite() {
+                return Err(GxtbError::InvalidInput(format!(
+                    "GXNN checkpoint {}: weight {index} is {value}",
+                    path.display()
+                )));
+            }
+            *slot = value;
         }
     }
     model.covered_elements = covered_elements;
@@ -495,16 +611,26 @@ fn read_checkpoint(mut cursor: impl Read, path: &Path) -> Result<(NnModel, Check
     let mut metadata = CheckpointMetadata::default();
     let count = read_u32(&mut cursor)? as usize;
     for _ in 0..count {
-        let key = read_string(&mut cursor)?;
-        let value = read_string(&mut cursor)?;
+        let mut text = || -> Result<String> {
+            let bytes = read_u32(&mut cursor)?;
+            fits("metadata bytes", u64::from(bytes), 1)?;
+            read_string(&mut cursor, bytes as usize)
+        };
+        let (key, value) = (text()?, text()?);
         metadata.set(&key, &value);
+    }
+    let mut rest = [0u8; 1];
+    if !matches!(cursor.read(&mut rest), Ok(0)) {
+        return Err(GxtbError::InvalidInput(format!(
+            "GXNN checkpoint {} goes on after its end",
+            path.display()
+        )));
     }
     Ok((model, metadata))
 }
 
-/// A `u32`-length-prefixed UTF-8 string.
-fn read_string(reader: &mut impl Read) -> Result<String> {
-    let length = read_u32(reader)? as usize;
+/// A UTF-8 string of `length` bytes.
+fn read_string(reader: &mut impl Read, length: usize) -> Result<String> {
     let mut buffer = vec![0u8; length];
     reader
         .read_exact(&mut buffer)
@@ -518,21 +644,17 @@ mod tests {
     use super::*;
     use crate::nn::layers::SplitMix64;
 
-    /// The selector of the removed bundled weights fails with directions,
-    /// and only the bare name is reserved: `./bundled` is an ordinary path.
+    /// `bundled` is the model in `data/nn`, and only the bare name is
+    /// reserved: `./bundled` is an ordinary path.
     #[test]
-    fn the_removed_bundled_selector_is_refused_with_directions() {
-        let message = match load_with_metadata(BUNDLED_SELECTOR) {
-            Err(GxtbError::InvalidInput(message)) => message,
-            Err(other) => panic!("expected InvalidInput, got {other:?}"),
-            Ok(_) => panic!("`bundled` must not load a model"),
-        };
-        assert!(
-            message.contains("no NN-xTB weights are bundled"),
-            "{message}"
-        );
-        assert!(message.contains("GXNN checkpoint"), "{message}");
-        assert!(message.contains("./bundled"), "{message}");
+    fn the_bundled_selector_loads_the_model_of_the_crate() {
+        let (model, metadata) = load_with_metadata(BUNDLED_SELECTOR).expect("bundled model");
+        let (file, _) = load_with_metadata("data/nn/nn-xtb.gxnn").expect("model file");
+        assert_eq!(model, file);
+        assert!(model.covered_elements.contains(&6));
+        for key in ["license", "training_data", "measured_errors", "gxtb_rs_version"] {
+            assert!(metadata.get(key).is_some_and(|text| !text.is_empty()), "{key}");
+        }
         match load_with_metadata("./bundled") {
             Err(GxtbError::InvalidInput(message)) => {
                 assert!(
@@ -545,35 +667,150 @@ mod tests {
         }
     }
 
-    /// An independently generated v003 fixture pins values AND position VJP.
-    /// The expected bits came from the pre-head-change library, not this loader.
+    /// The compact file is half the size, holds the weights rounded once, and
+    /// survives another save and load unchanged.
     #[test]
-    fn v003_preserves_the_original_predictions_and_position_vjp() {
+    fn a_compact_checkpoint_rounds_the_weights_once() {
+        let mut model = NnModel::with_species(Architecture::lite(), &[1, 6, 8], 5).expect("model");
+        let mut rng = SplitMix64::new(9);
+        for value in &mut model.parameters {
+            *value += 0.1 * rng.next_symmetric();
+        }
+        let mut metadata = CheckpointMetadata::default();
+        metadata.set(keys::DATASET, "corpus");
+        metadata.set("adam.step", "12");
+        let directory = std::env::temp_dir();
+        let stem = format!("gxtb-compact-{}", std::process::id());
+        let (full, small) = (
+            directory.join(format!("{stem}.gxnn")),
+            directory.join(format!("{stem}.v006.gxnn")),
+        );
+        save_with_metadata(&model, &metadata, &full).expect("v005");
+        let rounded = save_compact(&model, &metadata, &small).expect("v006");
+        let (loaded, kept) = load_with_metadata(&small).expect("load");
+        assert_eq!(loaded, rounded);
+        assert_eq!(kept.get(keys::DATASET), Some("corpus"));
+        assert_eq!(kept.get("adam.step"), None);
+        for (a, b) in model.parameters.iter().zip(&loaded.parameters) {
+            assert!((a - b).abs() <= 6.0e-8 * a.abs() + 1.0e-45, "{a} {b}");
+        }
+        let size = |path: &Path| std::fs::metadata(path).expect("file").len() as usize;
+        assert!(size(&small) + 4 * model.parameters.len() <= size(&full));
+        // Saving the loaded model in double precision loses nothing.
+        save(&loaded, &full).expect("again");
+        assert_eq!(load(&full).expect("load"), loaded);
+
+        model.parameters[0] = 1.0e200;
+        assert!(save_compact(&model, &metadata, &small).is_err());
+        std::fs::remove_file(&full).expect("clean up");
+        std::fs::remove_file(&small).expect("clean up");
+    }
+
+    /// What a finished model weighs on disk, by width and by the number of
+    /// elements it has a row for. The rows are the only part that grows with
+    /// the elements, so the size is linear in them, and a small network that
+    /// covers every element stays a few megabytes.
+    #[test]
+    fn a_small_model_stays_small_over_every_element() {
+        let path = std::env::temp_dir().join(format!("gxtb-size-{}.gxnn", std::process::id()));
+        let narrow = Architecture {
+            channels: 16,
+            global_heads: false,
+            density_head: false,
+            ..Architecture::lite()
+        };
+        let presets = [
+            ("16 channels", narrow.clone()),
+            (
+                "16 channels, 1 layer",
+                Architecture {
+                    layers: 1,
+                    ..narrow
+                },
+            ),
+            ("lite", Architecture::lite()),
+            ("medium", Architecture::medium()),
+            ("mace", Architecture::mace()),
+        ];
+        let every: Vec<u8> = (1..=103).collect();
+        for (name, architecture) in presets {
+            let size = |elements: usize| {
+                let model =
+                    NnModel::with_species(architecture.clone(), &every[..elements], 1).expect("m");
+                save_compact(&model, &CheckpointMetadata::default(), &path).expect("save");
+                let bytes = std::fs::metadata(&path).expect("file").len() as usize;
+                assert!(bytes < 4 * model.parameters.len() + 1024, "{name}: header");
+                (bytes, model.parameters.len())
+            };
+            let sizes = [2, 10, 40, 103].map(size);
+            println!("{name}: {sizes:?}");
+            let row = (sizes[1].1 - sizes[0].1) / 8;
+            assert_eq!(sizes[3].1 - sizes[2].1, 63 * row, "{name}: linear");
+            if ["16 channels", "lite"].contains(&name) {
+                assert!(sizes[3].0 < 4_000_000, "{name}: {} bytes", sizes[3].0);
+            }
+        }
+        std::fs::remove_file(&path).expect("clean up");
+    }
+
+    /// The recorded v003 fixture: values AND position VJP, bits from the
+    /// library that wrote the format, not from this loader.
+    ///
+    /// Since 0.5.0 the cutoff envelope multiplies the whole edge message, on
+    /// purpose, so a v003 model no longer predicts the recorded numbers: 59 of
+    /// 90 move, by at most 2.8e-5. The record is therefore compared with the
+    /// ungated messages it was made with — that pins the format and the rest
+    /// of the network — and the size of the deliberate change is pinned beside
+    /// it. The recorded bits must not be regenerated.
+    #[test]
+    fn v003_reproduces_its_record_up_to_the_edge_envelope() {
         use crate::molecule::{CoordinateUnit, Molecule};
         let path = "tests/fixtures/nn/mace-v003.gxnn";
         let (model, metadata) = load_with_metadata(path).unwrap();
         assert_eq!(model.architecture.readout_mode, ReadoutMode::LegacyLayerSum);
         let molecule = Molecule::from_xyz_file("data/water.xyz", CoordinateUnit::Angstrom).unwrap();
-        let (shifts, cache) = model.forward(&molecule, true).unwrap();
-        let mut cotangent = crate::nn::shifts::NnParameterShifts::zeros(molecule.len(), 4);
-        cotangent
-            .set("h0_selfenergy", vec![0.3; molecule.len() * 4])
-            .unwrap();
-        let mut positions = vec![[0.0; 3]; molecule.len()];
-        model
-            .backward_positions(&molecule, &cache, &cotangent, &mut positions)
-            .unwrap();
-        for row in include_str!("../../tests/fixtures/nn/mace-v003-water-bits.txt").lines() {
-            let fields: Vec<_> = row.split_whitespace().collect();
-            let slot: usize = fields[1].parse().unwrap();
-            let expected = u64::from_str_radix(fields[2], 16).unwrap();
-            let actual = if fields[0] == "position" {
-                positions[slot / 3][slot % 3]
-            } else {
-                shifts.raw(fields[0]).unwrap()[slot]
-            };
-            assert_eq!(actual.to_bits(), expected, "{}[{slot}]", fields[0]);
+        // `(actual, recorded)` of every fixture row.
+        let compare = || {
+            let (shifts, cache) = model.forward(&molecule, true).unwrap();
+            let mut cotangent = crate::nn::shifts::NnParameterShifts::zeros(molecule.len(), 4);
+            cotangent
+                .set("h0_selfenergy", vec![0.3; molecule.len() * 4])
+                .unwrap();
+            let mut positions = vec![[0.0; 3]; molecule.len()];
+            model
+                .backward_positions(&molecule, &cache, &cotangent, &mut positions)
+                .unwrap();
+            include_str!("../../tests/fixtures/nn/mace-v003-water-bits.txt")
+                .lines()
+                .map(|row| {
+                    let fields: Vec<_> = row.split_whitespace().collect();
+                    let slot: usize = fields[1].parse().unwrap();
+                    let recorded = f64::from_bits(u64::from_str_radix(fields[2], 16).unwrap());
+                    let actual = if fields[0] == "position" {
+                        positions[slot / 3][slot % 3]
+                    } else {
+                        shifts.raw(fields[0]).unwrap()[slot]
+                    };
+                    (actual, recorded)
+                })
+                .collect::<Vec<_>>()
+        };
+        let rows = crate::nn::radial::with_ungated_messages(compare);
+        assert_eq!(rows.len(), 90);
+        for (k, (actual, recorded)) in rows.iter().enumerate() {
+            // Not bits: the sweeps were batched and the activation is inlined
+            // since the record was made.
+            assert!(
+                (actual - recorded).abs() <= 1.0e-13 * recorded.abs(),
+                "row {k}: {actual:e} against the recorded {recorded:e}"
+            );
         }
+        let gated = compare();
+        let moved = gated.iter().filter(|(a, r)| a.to_bits() != r.to_bits());
+        assert_eq!(moved.count(), 59);
+        let worst = gated.iter().map(|(a, r)| (a - r).abs()).fold(0.0, f64::max);
+        assert!((2.7e-5..2.9e-5).contains(&worst), "{worst:e}");
+        let shifts = model.predict(&molecule).unwrap();
         let out = std::env::temp_dir().join("gxtb_nn_v003_compat.gxnn");
         save_with_metadata(&model, &metadata, &out).unwrap();
         assert_eq!(std::fs::read(path).unwrap(), std::fs::read(&out).unwrap());
@@ -607,6 +844,7 @@ mod tests {
                 readout_mode: crate::nn::model::ReadoutMode::FinalIndependent,
                 avg_neighbors: 6.5,
                 global_heads: true,
+                density_head: false,
             },
             &[1, 6, 7, 8],
             17,
@@ -657,6 +895,7 @@ mod tests {
         use crate::molecule::{CoordinateUnit, Molecule};
         let architecture = Architecture {
             global_heads: false,
+            density_head: false,
             ..Architecture::lite()
         };
         let mut model = NnModel::with_species(architecture, &[1, 8], 5).expect("model");

@@ -31,8 +31,8 @@
 //! The term `Σ_A v_A d²q_A/dR_a dR_b` with `v_A = ∂ΔG/∂q_A` at the converged
 //! charges needs the SECOND-order density response. Solving it pairwise
 //! (`3N(3N+1)/2` second-order coupled-perturbed solves) is exact and is kept
-//! as the cross gate and as the open-shell route; the production closed-shell
-//! route does not solve it at all. With the fixed shell potential
+//! as the cross gate. The production route does not solve it at all, for
+//! closed shells, open shells and thermal ensembles alike. With the fixed shell potential
 //! `λ Σ_A v_A q_A(P; R)` added to the SCF functional,
 //!
 //! ```text
@@ -55,17 +55,37 @@
 //!   d²ΔG/dR_a dR_b = [ the Jet with the charges seeded to FIRST order ]  +  E^{(abλ)}
 //! ```
 //!
+//! On an open shell the two spin channels carry the same `h^v`, because the
+//! charges read the total density, and the per-spin 2n+1 assembly sums them.
+//!
+//! At a finite electronic temperature the density is the Fermi matrix
+//! function at fixed particle numbers, and the 2n+1 projector identities do
+//! not apply. The second-order density of `response::thermal_nuclear` is
+//!
+//! ```text
+//!   P^(ab) = P_known^(ab) + χ[ F_known^(ab) + K[P_known^(ab)] ]
+//! ```
+//!
+//! with the coupled isothermal response `χ` of the fixed metric. `χ` and `K`
+//! are symmetric, so one adjoint solve `P^λ = χ[h^v]` replaces every pair
+//! solve:
+//!
+//! ```text
+//!   Tr(h^v P^(ab)) = Tr((h^v + K[P^λ]) P_known^(ab)) + Tr(P^λ F_known^(ab))
+//! ```
+//!
 //! # Cost, stated
 //!
-//! The gradient needs the `3N` first-order legs (one CPSCF solve each); the
-//! closed-shell Hessian needs one more solve (`U^λ`) plus one frozen-Jet
-//! evaluation per coordinate pair; the open-shell Hessian keeps the pairwise
-//! second-order route (`3N(3N+1)/2` pair solves) until the unrestricted
-//! 2n+1 assembly accepts mixed tuples (the open-shell frozen-kernel engine).
+//! The gradient needs the `3N` first-order legs (one CPSCF solve each). The
+//! Hessian needs one more solve (`U^λ` or `P^λ`) plus one frozen-Jet
+//! evaluation per coordinate pair.
 
 use std::sync::Arc;
 
-use crate::hessian::cpscf::{cphf_geometry_rhs, cpscf_analytic_kernel_apply};
+use rayon::prelude::*;
+
+use crate::hessian::cpscf::{OccVirtResponsePropagator, cpscf_analytic_kernel_apply};
+use crate::hessian::cpscf_uhf::ucphf_analytic_kernel_apply;
 use crate::integrals::GeneratedScfState;
 use crate::jet::Jet;
 use crate::jet::seed::Direction;
@@ -73,25 +93,30 @@ use crate::matrix::Matrix;
 use crate::response::ResponseSolverConfig;
 use crate::response::assembly_2np1::{
     AssemblyOptions, SolveStatus, ThirdOrderFrozenRef, nuclear_first_order_legs,
-    nuclear_first_order_legs_unrestricted, restricted_system, third_derivative_view,
-    unrestricted_system,
+    nuclear_first_order_legs_unrestricted, restricted_system, third_derivative_unrestricted_view,
+    third_derivative_view, unrestricted_system,
 };
 use crate::response::cubic_force::{TripleDensities, triple_frozen_directions};
 use crate::response::kernel_jet::FrozenKernelJet;
 use crate::response::dynamic_beta::damped::equilibrium::nuclear::NuclearResponse;
 use crate::response::observables::PerturbationKind;
 use crate::response::perturbation::{PerturbationId, Provenance};
+use crate::response::quartic_force::Slot;
 use crate::response::second_order::{
     FirstOrderLeg, FrozenPair, frozen_pair_objects_unrestricted_nuclear,
     second_order_pair_response, second_order_pair_response_unrestricted,
 };
 use crate::response::solver::{self, Amplitude, Density, ResponseReport, ResponseSystem};
 use crate::response::strain_frozen::FrozenContext;
-use crate::response::third_derivative::restricted_g_bilinear;
+use crate::response::third_derivative::{
+    SpinDensities, restricted_g_bilinear, unrestricted_g_bilinear,
+};
 use crate::{GeneratedScfOptions, GxtbCalculator, GxtbError, Molecule, Result};
 
 #[path = "cpcmx_post_electric.rs"]
 pub(crate) mod electric;
+#[path = "cpcmx_post_raman.rs"]
+pub(crate) mod raman;
 
 /// The post-SCF non-electrostatic correction and its total derivatives.
 pub(crate) struct Correction {
@@ -109,11 +134,12 @@ pub(crate) struct Correction {
 /// How the second-order charge response of the Hessian is obtained.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PostScfHessianRoute {
-    /// The mixed `(R, R, λ)` third derivative by the symmetric 2n+1 assembly:
-    /// one extra first-order solve. Production for closed shells.
+    /// The mixed `(R, R, λ)` derivative with one extra first-order solve: the
+    /// symmetric 2n+1 assembly at integer occupations, the adjoint of the
+    /// isothermal response at a finite electronic temperature. Production.
     TwoNPlusOne,
-    /// One second-order pair response per coordinate pair. Production for open
-    /// shells, and the cross gate of the 2n+1 route.
+    /// One second-order pair response per coordinate pair, the cross gate.
+    #[cfg_attr(not(test), allow(dead_code))]
     PairResponse,
 }
 
@@ -268,11 +294,13 @@ pub(crate) fn nuclear_taylor_correction(
         .solvation
         .as_ref()
         .ok_or_else(|| failure("no solvent request"))?;
-    let full = super::cpcmx::energy_jet(request, &positions, &numbers, &charges, true)?;
-    let conductor = super::cpcmx::energy_jet(request, &positions, &numbers, &charges, false)?;
-    let correction = full - conductor;
+    let correction =
+        super::cpcmx::restoring_energy_jet(request, &positions, &numbers, &charges)?;
     Ok(*correction.taylor_coefficients())
 }
+
+/// A displacement pattern and a field direction moving along one variable.
+type Line = (Vec<[f64; 3]>, [f64; 3]);
 
 /// Polarization of the homogeneous directional derivative. This is an
 /// analytic identity, not a geometry difference: all signs seed Taylor
@@ -285,21 +313,43 @@ pub(crate) fn mixed_nuclear_derivatives<const ORDER: usize>(
     tuples: &[[usize; ORDER]],
     solver: &ResponseSolverConfig,
 ) -> Result<(Vec<f64>, usize, f64)> {
-    if !(ORDER == 3 || ORDER == 4) || tuples.is_empty() || patterns.is_empty() {
+    let slots: Vec<[Slot; ORDER]> = tuples.iter().map(|tuple| tuple.map(Slot::Pattern)).collect();
+    mixed_slot_derivatives(calculator, molecule, options, patterns, &slots, solver)
+}
+
+/// The mixed second to fourth energy derivatives in displacement patterns and
+/// uniform-field axes, `E = E(R, F)` with the field coupled as in the SCF.
+///
+/// A tuple is the polarization of the directional derivative along lines
+/// `R + t·Σ±v`, `F + t·Σ±e`, which is an algebraic identity for a symmetric
+/// form of the tuple's degree.
+pub(crate) fn mixed_slot_derivatives<const ORDER: usize>(
+    calculator: &GxtbCalculator,
+    molecule: &Molecule,
+    options: &GeneratedScfOptions,
+    patterns: &[Vec<[f64; 3]>],
+    tuples: &[[Slot; ORDER]],
+    solver: &ResponseSolverConfig,
+) -> Result<(Vec<f64>, usize, f64)> {
+    if !(2..=4).contains(&ORDER) || tuples.is_empty() {
         return Err(failure(
-            "mixed nuclear response requires nonempty cubic or quartic tuples",
+            "mixed nuclear response requires nonempty tuples of order two to four",
         ));
     }
     if patterns
         .iter()
         .any(|p| p.len() != molecule.len() || p.iter().flatten().any(|x| !x.is_finite()))
-        || tuples.iter().flatten().any(|&i| i >= patterns.len())
+        || tuples.iter().flatten().any(|slot| match *slot {
+            Slot::Pattern(index) => index >= patterns.len(),
+            Slot::Field(axis) => axis >= 3,
+            Slot::Strain(_) => true,
+        })
     {
         return Err(failure(
             "invalid nuclear response patterns or tuple indices",
         ));
     }
-    if let Some(request) = options.solvation.as_ref() {
+    if let Some(request) = options.solvation.as_ref().filter(|r| r.cpcmx.is_some()) {
         let positions: Vec<_> = molecule.atoms().iter().map(|atom| atom.position).collect();
         let numbers: Vec<_> = molecule.atoms().iter().map(|atom| atom.atomic_number).collect();
         super::cpcmx::require_regular_nuclear_geometry(request, &positions, &numbers)?;
@@ -308,9 +358,7 @@ pub(crate) fn mixed_nuclear_derivatives<const ORDER: usize>(
     scf.include_derivative_buffers = true;
     let mut generated = calculator.generate_scf_state(molecule, scf.clone())?;
     require_converged(generated.scc_converged, "nuclear Taylor reference SCF")?;
-    let unrestricted = generated.reference_class().is_unrestricted()
-        && scf.solvation.as_ref().and_then(|request| request.cpcmx.as_ref())
-            .is_some();
+    let unrestricted = generated.reference_class().is_unrestricted();
     let controls = crate::response::taylor_response::TaylorResponseOptions {
         solver: *solver,
         ..Default::default()
@@ -319,21 +367,22 @@ pub(crate) fn mixed_nuclear_derivatives<const ORDER: usize>(
     let mut solves = 0;
     let mut residual = 0.0_f64;
     let factorial = (1..=ORDER).product::<usize>();
-    let mut evaluate = |pattern: Vec<[f64; 3]>| -> Result<f64> {
-        if pattern.iter().flatten().all(|&v| v == 0.0) {
-            return Ok(0.0);
-        }
+    let mut evaluate = |(pattern, field): Line| -> Result<f64> {
         let key: Vec<_> = pattern
             .iter()
             .flatten()
+            .chain(&field)
             .map(|&v| if v == 0.0 { 0 } else { v.to_bits() })
             .collect();
+        if key.iter().all(|&bits| bits == 0) {
+            return Ok(0.0);
+        }
         if let Some(&value) = cache.get(&key) {
             return Ok(value);
         }
         if unrestricted {
             let (energy, report) = crate::response::taylor_response::spin_nuclear_taylor(
-                calculator, molecule, &scf, &mut generated, &pattern, ORDER, solver,
+                calculator, molecule, &scf, &mut generated, &pattern, field, ORDER, solver,
             )?;
             require_converged(report.converged, "open-shell polarized Taylor response")?;
             solves += report.solves.len();
@@ -342,12 +391,13 @@ pub(crate) fn mixed_nuclear_derivatives<const ORDER: usize>(
             cache.insert(key, value);
             return Ok(value);
         }
-        let response = crate::response::taylor_response::taylor_response_along_pattern_from_state(
+        let response = crate::response::taylor_response::taylor_response_along_line_from_state(
             calculator,
             molecule,
             &scf,
             &mut generated,
             &pattern,
+            field,
             ORDER,
             &controls,
         )?;
@@ -358,17 +408,26 @@ pub(crate) fn mixed_nuclear_derivatives<const ORDER: usize>(
         cache.insert(key, value);
         Ok(value)
     };
+    let line = |slot: Slot| -> Line {
+        match slot {
+            Slot::Pattern(index) => (patterns[index].clone(), [0.0; 3]),
+            Slot::Field(axis) | Slot::Strain(axis) => (
+                vec![[0.0; 3]; molecule.len()],
+                std::array::from_fn(|i| if i == axis { 1.0 } else { 0.0 }),
+            ),
+        }
+    };
     let mut values = Vec::with_capacity(tuples.len());
     for tuple in tuples {
-        if tuple.iter().all(|&i| i == tuple[0]) {
-            values.push(evaluate(patterns[tuple[0]].clone())?);
+        if tuple.iter().all(|slot| *slot == tuple[0]) {
+            values.push(evaluate(line(tuple[0]))?);
             continue;
         }
         let mut sum = 0.0;
         // Fix the first sign positive: flipping all signs gives the same
         // contribution because the directional form has degree ORDER.
         for mask in 0..(1usize << (ORDER - 1)) {
-            let mut pattern = patterns[tuple[0]].clone();
+            let mut point = line(tuple[0]);
             let mut weight = 1.0;
             for leg in 1..ORDER {
                 let sign = if mask & (1 << (leg - 1)) == 0 {
@@ -377,13 +436,18 @@ pub(crate) fn mixed_nuclear_derivatives<const ORDER: usize>(
                     -1.0
                 };
                 weight *= sign;
-                for (row, input) in pattern.iter_mut().zip(&patterns[tuple[leg]]) {
-                    for axis in 0..3 {
-                        row[axis] += sign * input[axis];
-                    }
+                let (pattern, field) = line(tuple[leg]);
+                for (value, input) in point
+                    .0
+                    .iter_mut()
+                    .flatten()
+                    .chain(&mut point.1)
+                    .zip(pattern.iter().flatten().chain(&field))
+                {
+                    *value += sign * input;
                 }
             }
-            sum += weight * evaluate(pattern)?;
+            sum += weight * evaluate(point)?;
         }
         values.push(sum / ((1usize << (ORDER - 1)) * factorial) as f64);
     }
@@ -451,8 +515,7 @@ fn jet_mixed_second_derivative(
     b: usize,
 ) -> Result<f64> {
     let seeded = seeded_positions_second_order(positions, a, b);
-    let delta = super::cpcmx::energy_jet(request, &seeded, numbers, charges, true)?
-        - super::cpcmx::energy_jet(request, &seeded, numbers, charges, false)?;
+    let delta = super::cpcmx::restoring_energy_jet(request, &seeded, numbers, charges)?;
     Ok(delta.hessian()[0][1])
 }
 
@@ -466,6 +529,19 @@ pub(crate) fn energy_correction(
         return Err(failure("molecular systems only"));
     }
     require_converged(generated.scc_converged && generated.scf.converged, "conductor SCF")?;
+    energy_at_state(molecule, options, generated)
+}
+
+/// [`energy_correction`] at the charges the state carries, whichever
+/// stationary density they belong to; the caller answers for its convergence.
+pub(crate) fn energy_at_state(
+    molecule: &Molecule,
+    options: &GeneratedScfOptions,
+    generated: &GeneratedScfState,
+) -> Result<f64> {
+    if molecule.cell().is_some() {
+        return Err(failure("molecular systems only"));
+    }
     let request = options
         .solvation
         .as_ref()
@@ -485,6 +561,139 @@ pub(crate) fn energy_correction(
     Ok(restoring.energy(charges) + constant)
 }
 
+/// `dq_A/dR` from both legs of the Mulliken charge, `(dP, S)` and `(P, dS)`,
+/// indexed `[coordinate][atom]`.
+fn nuclear_charge_response(
+    density: &Matrix,
+    overlap: &Matrix,
+    density_response: &[Matrix],
+    overlap_derivatives: &[Matrix],
+    potential: &crate::integrals::GeneratedSccPotential,
+    nat: usize,
+) -> Result<Vec<Vec<f64>>> {
+    density_response
+        .iter()
+        .zip(overlap_derivatives)
+        .map(|(dp, ds)| {
+            let mut dq = atomic_charge_response(dp, overlap, potential, nat)?;
+            for (value, extra) in dq
+                .iter_mut()
+                .zip(atomic_charge_response(density, ds, potential, nat)?)
+            {
+                *value += extra;
+            }
+            Ok(dq)
+        })
+        .collect()
+}
+
+/// `ΔG` and `dΔG/dR`: one three-direction Jet per atom, the charges seeded
+/// with their first-order response so the Jet carries the chain rule.
+fn restoring_energy_gradient(
+    request: &super::SolvationRequest,
+    positions: &[[f64; 3]],
+    numbers: &[u8],
+    charges: &[f64],
+    dq: &[Vec<f64>],
+) -> Result<(f64, Vec<[f64; 3]>)> {
+    type J = Jet<3, 1, 4>;
+    let mut energy = 0.0;
+    let mut gradient = vec![[0.0; 3]; positions.len()];
+    let mut cache = super::cpcm::JetSurfaceValueCache::new();
+    for (atom, slot) in gradient.iter_mut().enumerate() {
+        let seeded: Vec<[J; 3]> = positions
+            .iter()
+            .enumerate()
+            .map(|(index, row)| {
+                std::array::from_fn(|axis| {
+                    if index == atom {
+                        J::variable(row[axis], axis)
+                    } else {
+                        J::constant(row[axis])
+                    }
+                })
+            })
+            .collect();
+        let seeded_charges: Vec<J> = charges
+            .iter()
+            .enumerate()
+            .map(|(index, &charge)| {
+                let mut value = J::constant(charge);
+                for axis in 0..3 {
+                    value += J::variable(0.0, axis) * dq[3 * atom + axis][index];
+                }
+                value
+            })
+            .collect();
+        // Every atom seeds the same base point, so the value factorization of
+        // the cavity operator is shared.
+        let delta = super::cpcmx::energy_jet_cached(
+            request,
+            &seeded,
+            numbers,
+            &seeded_charges,
+            super::cpcmx::Terms::Restoring,
+            Some(&mut cache),
+            None,
+            None,
+        )?;
+        energy = delta.value();
+        *slot = delta.gradient();
+    }
+    Ok((energy, gradient))
+}
+
+/// The correction's energy and gradient at a density whose first-order nuclear
+/// response the caller solved — the route of references whose orbital response
+/// is not one of the closed-shell / UHF systems above (ROKS). `generated`
+/// carries that density, its charges and the overlap derivative table;
+/// `density_response` is the spin-summed `dP/dR` per coordinate.
+pub(crate) fn correction_at_density_response(
+    molecule: &Molecule,
+    options: &GeneratedScfOptions,
+    generated: &GeneratedScfState,
+    density_response: &[Matrix],
+) -> Result<Correction> {
+    if molecule.cell().is_some() {
+        return Err(failure("molecular systems only"));
+    }
+    let request = options
+        .solvation
+        .as_ref()
+        .ok_or_else(|| failure("the options carry no solvation request"))?;
+    let state = &generated.electronic_state;
+    let missing = |what: &str| failure(&format!("the state carries no {what}"));
+    let density = state.density.as_ref().ok_or_else(|| missing("density"))?;
+    let charges = state
+        .atomic_charges
+        .as_ref()
+        .ok_or_else(|| missing("atomic charges"))?;
+    let overlap_derivatives = state
+        .overlap_derivatives
+        .as_ref()
+        .filter(|table| table.len() == density_response.len())
+        .ok_or_else(|| missing("overlap derivative per coordinate"))?;
+    let nat = molecule.len();
+    let positions: Vec<_> = molecule.atoms().iter().map(|atom| atom.position).collect();
+    let numbers = molecule.atomic_numbers();
+    let dq = nuclear_charge_response(
+        density,
+        &generated.overlap,
+        density_response,
+        overlap_derivatives,
+        &generated.scc_potential,
+        nat,
+    )?;
+    let (energy, gradient) =
+        restoring_energy_gradient(request, &positions, &numbers, charges, &dq)?;
+    Ok(Correction {
+        energy,
+        gradient,
+        hessian: Matrix::zeros(3 * nat, 3 * nat),
+        thermal_report: None,
+    })
+}
+
 /// Evaluate the correction on a converged state (the production route).
 pub(crate) fn correction(
     calculator: &GxtbCalculator,
@@ -494,19 +703,14 @@ pub(crate) fn correction(
     second: bool,
     config: &ResponseSolverConfig,
 ) -> Result<Correction> {
-    // Closed shell: the (R, R, λ) 2n+1 route. Open shell: the pairwise
-    // second-order route, until the unrestricted 2n+1 assembly accepts mixed
-    // tuples (the open-shell frozen-kernel engine) — chosen HERE, by the state, so that asking the 2n+1
-    // route for an open shell is a typed refusal rather than a silent switch.
-    let route = if generated.electronic_state.alpha_density.is_some()
-        || crate::response::dynamic_beta::damped::is_thermal(generated)
-    {
-        PostScfHessianRoute::PairResponse
-    } else {
-        PostScfHessianRoute::TwoNPlusOne
-    };
     correction_with_route(
-        calculator, molecule, options, generated, second, config, route,
+        calculator,
+        molecule,
+        options,
+        generated,
+        second,
+        config,
+        PostScfHessianRoute::TwoNPlusOne,
     )
 }
 
@@ -515,8 +719,7 @@ pub(crate) fn correction(
 ///
 /// `second` asks for the Hessian as well; the energy and the gradient are
 /// always produced (a single point in this mode always carries a gradient,
-/// as everywhere else in the crate). Open-shell and thermal Hessians
-/// require the pair route.
+/// as everywhere else in the crate).
 pub(crate) fn correction_with_route(
     calculator: &GxtbCalculator,
     molecule: &Molecule,
@@ -576,12 +779,6 @@ fn correction_with_solver_configs(
     let nuclear_response = if second {
         match (thermal, conductor.as_ref()) {
             (Some(kt), Some(conductor)) => {
-                if matches!(route, PostScfHessianRoute::TwoNPlusOne) {
-                    return Err(GxtbError::NotImplemented {
-                        feature: "the 2n+1 post-SCF CPCM-X Hessian at finite electronic temperature".into(),
-                        stage: "the thermal pair response is the analytic post-SCF Hessian route".into(),
-                    });
-                }
                 Some(NuclearResponse::new(
                     calculator, molecule, conductor, generated, kt, first_order,
                 )?)
@@ -674,24 +871,14 @@ fn correction_with_solver_configs(
     // dq/dR: both legs of the Mulliken charge, `(dP, S)` and `(P, dS)`. The
     // SCC potential is re-borrowed at each call rather than held: the
     // responses below take the state mutably.
-    let mut dq = vec![vec![0.0; nat]; ndof];
-    for coordinate in 0..ndof {
-        let from_density = atomic_charge_response(
-            &density_response[coordinate],
-            &overlap,
-            &generated.scc_potential,
-            nat,
-        )?;
-        let from_overlap = atomic_charge_response(
-            &density,
-            &overlap_derivatives[coordinate],
-            &generated.scc_potential,
-            nat,
-        )?;
-        for atom in 0..nat {
-            dq[coordinate][atom] = from_density[atom] + from_overlap[atom];
-        }
-    }
+    let dq = nuclear_charge_response(
+        &density,
+        &overlap,
+        &density_response,
+        &overlap_derivatives,
+        &generated.scc_potential,
+        nat,
+    )?;
 
     // Energy and gradient: one three-direction Jet per atom, charges seeded
     // with their first-order response so the Jet carries the chain rule.
@@ -701,71 +888,80 @@ fn correction_with_solver_configs(
         hessian: Matrix::zeros(ndof, ndof),
         thermal_report,
     };
-    for atom in 0..nat {
-        type J = Jet<3, 1, 4>;
-        let seeded: Vec<[J; 3]> = positions
-            .iter()
-            .enumerate()
-            .map(|(index, row)| {
-                std::array::from_fn(|axis| {
-                    if index == atom {
-                        J::variable(row[axis], axis)
-                    } else {
-                        J::constant(row[axis])
-                    }
-                })
-            })
-            .collect();
-        let seeded_charges: Vec<J> = charges
-            .iter()
-            .enumerate()
-            .map(|(index, &charge)| {
-                let mut value = J::constant(charge);
-                for axis in 0..3 {
-                    value += J::variable(0.0, axis) * dq[3 * atom + axis][index];
-                }
-                value
-            })
-            .collect();
-        let delta = super::cpcmx::energy_jet(request, &seeded, &numbers, &seeded_charges, true)?
-            - super::cpcmx::energy_jet(request, &seeded, &numbers, &seeded_charges, false)?;
-        result.energy = delta.value();
-        result.gradient[atom] = delta.gradient();
-    }
+    (result.energy, result.gradient) =
+        restoring_energy_gradient(request, &positions, &numbers, &charges, &dq)?;
     if !second {
         return Ok(result);
     }
 
     result.hessian = match route {
         PostScfHessianRoute::TwoNPlusOne => {
-            let (propagator, system) =
-                restricted
-                    .as_ref()
-                    .ok_or_else(|| GxtbError::NotImplemented {
-                        feature: "the (R, R, lambda) 2n+1 route of the open-shell post-SCF CPCM-X \
-                              Hessian (the unrestricted 2n+1 assembly accepts field tuples \
-                              only; the pairwise second-order route serves open shells)"
-                            .to_string(),
-                        stage: "the open-shell frozen-kernel engine (design section 5, mixed tuples on per-spin legs)".to_string(),
-                    })?;
-            hessian_two_n_plus_one(
-                calculator,
-                molecule,
-                options,
-                generated,
+            let operator = RestoringOperator::new(
+                generated, request, &positions, &numbers, &charges,
+            )?;
+            // d²ΔG at the first-order charges: the geometry seeds every atom
+            // pair, the charges move with their response.
+            let first_order_charges: Vec<Vec<[f64; 3]>> = (0..nat)
+                .map(|target| {
+                    (0..nat)
+                        .map(|moved| std::array::from_fn(|axis| dq[3 * moved + axis][target]))
+                        .collect()
+                })
+                .collect();
+            let explicit = super::cpcmx::charge_seeded_hessian(
                 request,
-                propagator,
-                system,
-                &closed_legs,
-                status,
-                higher_order,
-                &density,
-                &overlap_derivatives,
-                &charges,
-                &dq,
                 &positions,
                 &numbers,
-            )?
+                &charges,
+                &first_order_charges,
+                super::cpcmx::Terms::Restoring,
+            )?;
+            match (&nuclear_response, &restricted, &spin, &spin_response) {
+                (Some(response), _, _, _) => hessian_thermal_adjoint(
+                    calculator,
+                    molecule,
+                    conductor.as_ref().expect("thermal conductor options"),
+                    generated,
+                    response,
+                    result.thermal_report.as_mut(),
+                    higher_order,
+                    &operator,
+                    [&density, &overlap],
+                    &overlap_derivatives,
+                    &explicit,
+                )?,
+                (None, Some((propagator, system)), _, _) => hessian_two_n_plus_one(
+                    calculator,
+                    molecule,
+                    options,
+                    generated,
+                    &[propagator],
+                    system,
+                    &[&closed_legs],
+                    status,
+                    higher_order,
+                    &operator,
+                    [&density, &overlap],
+                    &overlap_derivatives,
+                    &explicit,
+                )?,
+                (None, None, Some(system), Some(response_system)) => hessian_two_n_plus_one(
+                    calculator,
+                    molecule,
+                    options,
+                    generated,
+                    &[&system.alpha, &system.beta],
+                    response_system,
+                    &[&spin_legs[0], &spin_legs[1]],
+                    status,
+                    higher_order,
+                    &operator,
+                    [&density, &overlap],
+                    &overlap_derivatives,
+                    &explicit,
+                )?,
+                _ => return Err(failure("no response system could be built for this state")),
+            }
         }
         PostScfHessianRoute::PairResponse => hessian_pair_response(
             calculator,
@@ -794,112 +990,158 @@ fn correction_with_solver_configs(
     Ok(result)
 }
 
-/// The closed-shell Hessian by the `(R, R, λ)` 2n+1 route (module docs).
-#[allow(clippy::too_many_arguments)]
-fn hessian_two_n_plus_one(
-    calculator: &GxtbCalculator,
-    molecule: &Molecule,
-    options: &GeneratedScfOptions,
-    generated: &mut GeneratedScfState,
-    request: &crate::solvation::SolvationRequest,
-    propagator: &crate::hessian::cpscf::OccVirtResponsePropagator,
-    system: &ResponseSystem<f64>,
-    legs: &[FirstOrderLeg],
-    legs_status: SolveStatus,
-    config: &ResponseSolverConfig,
-    density: &Matrix,
-    overlap_derivatives: &[Matrix],
-    charges: &[f64],
-    dq: &[Vec<f64>],
-    positions: &[[f64; 3]],
-    numbers: &[u8],
+/// `h^v`: the restoring potential `v_A = ∂ΔG/∂q_A` of the converged charges
+/// mapped onto the AO basis. The SMD, ring and constant terms carry no charge.
+struct RestoringOperator {
+    ao_shell: Vec<usize>,
+    shell_potential: Vec<f64>,
+    population_sign: bool,
+}
+
+impl RestoringOperator {
+    fn new(
+        generated: &GeneratedScfState,
+        request: &crate::solvation::SolvationRequest,
+        positions: &[[f64; 3]],
+        numbers: &[u8],
+        charges: &[f64],
+    ) -> Result<Self> {
+        let cpcmx = request
+            .cpcmx
+            .as_deref()
+            .ok_or_else(|| failure("the request carries no CPCM-X options"))?;
+        let response =
+            super::cpcm::conductor_response(&request.model, positions, numbers, request.grid_size)?;
+        let coupling = super::restoring_charge::RestoringCoupling::new(
+            &response,
+            Arc::clone(&cpcmx.inputs),
+            cpcmx.temperature,
+        )?;
+        let potential = &generated.scc_potential;
+        Ok(Self {
+            ao_shell: potential.ao_shell.clone(),
+            shell_potential: atomic_to_shell(potential, &coupling.charge_potential(charges)),
+            population_sign: potential.use_population_sign_for_charge_potential_ao_mapping,
+        })
+    }
+
+    /// `h^v` on an overlap-like matrix (`S`, `S^(a)` or `S^(ab)`).
+    fn on(&self, overlap_like: &Matrix) -> Result<Matrix> {
+        charge_potential_operator(
+            overlap_like,
+            &self.ao_shell,
+            &self.shell_potential,
+            self.population_sign,
+        )
+    }
+}
+
+fn atomic_to_shell(
+    potential: &crate::integrals::GeneratedSccPotential,
+    atomic: &[f64],
+) -> Vec<f64> {
+    potential.shell_atoms.iter().map(|&atom| atomic[atom]).collect()
+}
+
+/// The production AO map of a shell charge potential, the one the SCF uses
+/// for the solvation potential.
+fn charge_potential_operator(
+    overlap_like: &Matrix,
+    ao_shell: &[usize],
+    shell_potential: &[f64],
+    population_sign: bool,
 ) -> Result<Matrix> {
-    let nat = positions.len();
-    let ndof = 3 * nat;
-    let nao = density.nrows();
+    let mut mapped = Matrix::zeros(overlap_like.nrows(), overlap_like.ncols());
+    if population_sign {
+        crate::scf::add_shell_population_potential_to_ao(
+            &mut mapped, overlap_like, ao_shell, shell_potential,
+        )?;
+    } else {
+        crate::scf::add_shell_potential_to_ao(
+            &mut mapped, overlap_like, ao_shell, shell_potential,
+        )?;
+    }
+    Ok(mapped)
+}
 
-    // v_A = ∂ΔG/∂q_A at the converged charges: the restoring potential of THIS
-    // geometry (the SMD, ring and constant terms carry no charge).
-    let cpcmx = request
-        .cpcmx
-        .as_deref()
-        .ok_or_else(|| failure("the request carries no CPCM-X options"))?;
-    let response =
-        super::cpcm::conductor_response(&request.model, positions, numbers, request.grid_size)?;
-    let coupling = super::restoring_charge::RestoringCoupling::new(
-        &response,
-        Arc::clone(&cpcmx.inputs),
-        cpcmx.temperature,
-    )?;
-    let restoring_potential = coupling.charge_potential(charges);
-
-    // h^v on an overlap-like matrix: the production charge-potential AO map
-    // of `v` (the same helper and the same sign flag the SCF used for the
-    // solvation potential), applied to `S`, `S^{(a)}` or `S^{(ab)}`.
-    let ao_shell = generated.scc_potential.ao_shell.clone();
-    let shell_potential: Vec<f64> = generated
-        .scc_potential
-        .shell_atoms
-        .iter()
-        .map(|&atom| restoring_potential[atom])
-        .collect();
-    let population_sign = generated
-        .scc_potential
-        .use_population_sign_for_charge_potential_ao_mapping;
-    let operator = |overlap_like: &Matrix| -> Result<Matrix> {
-        let mut mapped = Matrix::zeros(nao, nao);
-        if population_sign {
-            crate::scf::add_shell_population_potential_to_ao(
-                &mut mapped,
-                overlap_like,
-                &ao_shell,
-                &shell_potential,
-            )?;
-        } else {
-            crate::scf::add_shell_potential_to_ao(
-                &mut mapped,
-                overlap_like,
-                &ao_shell,
-                &shell_potential,
-            )?;
-        }
-        Ok(mapped)
+/// `U^λ`: the one extra first-order solve, on the propagators and the kernel
+/// of the nuclear legs. The operator moves no metric, so there is no oo block.
+fn restoring_legs(
+    generated: &mut GeneratedScfState,
+    options: &GeneratedScfOptions,
+    propagators: &[&OccVirtResponsePropagator],
+    system: &ResponseSystem<f64>,
+    operator: &Matrix,
+    config: &ResponseSolverConfig,
+) -> Result<(Vec<FirstOrderLeg>, SolveStatus)> {
+    let state = &generated.electronic_state;
+    let base = match (&state.alpha_density, &state.beta_density) {
+        (Some(alpha), Some(beta)) => Some([alpha.clone(), beta.clone()]),
+        _ => None,
     };
-    let overlap = generated
-        .electronic_state
-        .overlap
-        .clone()
-        .ok_or_else(|| failure("the state carries no overlap"))?;
-    let h_v = operator(&overlap)?;
-
-    // U^λ: the one extra first-order solve, on the same propagator and
-    // kernel as the nuclear legs; no metric response, so no oo block.
-    let (leg_lambda, lambda_status) = {
-        let state = &generated.electronic_state;
-        let mut kernel = |dp: &Matrix| {
-            cpscf_analytic_kernel_apply(state, &mut generated.scc_potential, options, dp)
+    let mut kernel = |densities: &[Matrix]| -> Result<Vec<Matrix>> {
+        let potential = &mut generated.scc_potential;
+        match &base {
+            None => Ok(vec![cpscf_analytic_kernel_apply(
+                state, potential, options, &densities[0],
+            )?]),
+            Some([alpha, beta]) => {
+                let (a, b) = ucphf_analytic_kernel_apply(
+                    state, potential, options, alpha, beta, &densities[0], &densities[1],
+                )?;
+                Ok(vec![a, b])
+            }
+        }
+    };
+    let rhs: Vec<Matrix> = propagators
+        .iter()
+        .map(|propagator| {
+            let mo = propagator.fock_to_mo(operator)?;
+            let norb = propagator.num_orbitals();
+            let mut rhs = Matrix::zeros(norb, norb);
+            for &v in propagator.virtuals() {
+                for &i in propagator.occupied() {
+                    rhs[(v, i)] = -mo[(v, i)];
+                }
+            }
+            Ok(rhs)
+        })
+        .collect::<Result<_>>()?;
+    let solution = {
+        let mut solver_kernel = |dp: &Density<f64>| -> Result<Density<f64>> {
+            if propagators.len() == 1 {
+                let image = kernel(std::slice::from_ref(dp.single()?))?.remove(0);
+                Ok(Density::restricted(image))
+            } else {
+                let (alpha, beta) = dp.pair()?;
+                let mut image = kernel(&[alpha.clone(), beta.clone()])?;
+                let beta = image.remove(1);
+                Ok(Density::unrestricted(image.remove(0), beta))
+            }
         };
-        let zero = Matrix::zeros(nao, nao);
-        let rhs = cphf_geometry_rhs(propagator, &mut kernel, &h_v, &zero)?.scaled(-1.0);
-        let solution = {
-            let mut solver_kernel = |dp: &Density<f64>| -> Result<Density<f64>> {
-                Ok(Density::restricted(kernel(dp.single()?)?))
-            };
-            solver::solve(
-                system,
-                &mut solver_kernel,
-                &Amplitude::from_ov_matrices(system, &[&rhs])?,
-                "U^lambda (CPCM-X restoring potential)",
-                config,
-            )?
-        };
-        let mut report = ResponseReport::new();
-        report.absorb(&solution);
-        let u = solution.amplitudes.to_ov_matrices(system)?.remove(0);
-        let density_lambda = propagator.amplitudes_to_ao_density(&u)?;
-        let mut fock_ao = h_v.clone();
-        fock_ao.add_assign(&kernel(&density_lambda)?)?;
-        let fock_mo = propagator.fock_to_mo(&fock_ao)?;
+        solver::solve(
+            system,
+            &mut solver_kernel,
+            &Amplitude::from_ov_matrices(system, &rhs.iter().collect::<Vec<_>>())?,
+            "U^lambda (CPCM-X restoring potential)",
+            config,
+        )?
+    };
+    let mut report = ResponseReport::new();
+    report.absorb(&solution);
+    let amplitudes = solution.amplitudes.to_ov_matrices(system)?;
+    let densities: Vec<Matrix> = propagators
+        .iter()
+        .zip(&amplitudes)
+        .map(|(propagator, u)| propagator.amplitudes_to_ao_density(u))
+        .collect::<Result<_>>()?;
+    let images = kernel(&densities)?;
+    let mut legs = Vec::with_capacity(propagators.len());
+    for (((propagator, u), density), image) in
+        propagators.iter().zip(&amplitudes).zip(densities).zip(images)
+    {
+        let mut fock_ao = operator.clone();
+        fock_ao.add_assign(&image)?;
         let norb = propagator.num_orbitals();
         let mut rotation = Matrix::zeros(norb, norb);
         for &v in propagator.virtuals() {
@@ -907,105 +1149,223 @@ fn hessian_two_n_plus_one(
                 rotation[(v, i)] = u[(v, i)];
             }
         }
-        (
-            FirstOrderLeg::new(
-                propagator,
-                PerturbationId::ShellPotential { index: 0 },
-                rotation,
-                fock_mo,
-                Matrix::zeros(norb, norb),
-                density_lambda,
-            )?,
-            SolveStatus::from_report(&report),
-        )
-    };
+        legs.push(FirstOrderLeg::new(
+            propagator,
+            PerturbationId::ShellPotential { index: 0 },
+            rotation,
+            propagator.fock_to_mo(&fock_ao)?,
+            Matrix::zeros(norb, norb),
+            density,
+        )?);
+    }
+    Ok((legs, SolveStatus::from_report(&report)))
+}
+
+/// The integer-occupation Hessian by the `(R, R, λ)` 2n+1 route (module docs).
+/// `propagators` and `nuclear` hold one channel of a closed shell or the two
+/// of an open shell.
+#[allow(clippy::too_many_arguments)]
+fn hessian_two_n_plus_one(
+    calculator: &GxtbCalculator,
+    molecule: &Molecule,
+    options: &GeneratedScfOptions,
+    generated: &mut GeneratedScfState,
+    propagators: &[&OccVirtResponsePropagator],
+    system: &ResponseSystem<f64>,
+    nuclear: &[&[FirstOrderLeg]],
+    legs_status: SolveStatus,
+    config: &ResponseSolverConfig,
+    operator: &RestoringOperator,
+    [density, overlap]: [&Matrix; 2],
+    overlap_derivatives: &[Matrix],
+    explicit: &Matrix,
+) -> Result<Matrix> {
+    let nat = molecule.len();
+    let ndof = 3 * nat;
+    let h_v = operator.on(overlap)?;
+    let (lambda, lambda_status) =
+        restoring_legs(generated, options, propagators, system, &h_v, config)?;
     require_converged(lambda_status.converged, "shell-potential response U^lambda")?;
     let status = legs_status.and(lambda_status);
 
     // The frozen functional and the second kernel of the converged state.
     let context = FrozenContext::gather(calculator, molecule, options, generated, density)?;
-    let mut g = |x: &Matrix, y: &Matrix| -> Result<Matrix> {
-        restricted_g_bilinear(
-            &generated.electronic_state,
-            &generated.scc_potential,
-            options,
-            x,
-            y,
-        )
-    };
+    let state = &generated.electronic_state;
     let unit = |dof: usize| -> Direction {
         let mut pattern = vec![[0.0; 3]; nat];
         pattern[dof / 3][dof % 3] = 1.0;
         Direction::Cartesian(pattern)
     };
+    let operator_derivatives: Vec<Matrix> = overlap_derivatives
+        .iter()
+        .map(|derivative| operator.on(derivative))
+        .collect::<Result<_>>()?;
+    // Tr(h^{v,b} P^a), summed over spin.
+    let leg_trace = |dof: usize, other: usize| -> Result<f64> {
+        nuclear
+            .iter()
+            .map(|legs| legs[dof].density.trace_product(&operator_derivatives[other]))
+            .sum()
+    };
     let assembly = AssemblyOptions::default();
 
-    let mut hessian = Matrix::zeros(ndof, ndof);
-    for a in 0..ndof {
-        let h_a = operator(&overlap_derivatives[a])?;
-        for b in a..ndof {
-            let h_b = operator(&overlap_derivatives[b])?;
-            // The frozen tuple on (R_a, R_b, ∅) with the densities
-            // (P^a, P^b, P^λ): every coefficient touching the empty slot is
-            // zero, and the λ-term's own pieces are added below.
-            // No pair cache here: the third slot is a field-free placeholder
-            // with no slot identity in the caller's direction table, and this
-            // loop already walks each unordered (a, b) pair exactly once, so
-            // there is nothing for a pair-keyed memo to save.
-            let parts = triple_frozen_directions(
-                &context,
-                [unit(a), unit(b), Direction::Field([0.0; 3])],
-                TripleDensities::Restricted([
-                    &legs[a].density,
-                    &legs[b].density,
-                    &leg_lambda.density,
-                ]),
-                None,
-            )?;
-            let h_ab = operator(&parts.s_ab[2])?;
-            let frozen = ThirdOrderFrozenRef {
-                kinds: [
-                    PerturbationKind::NuclearDisplacement,
-                    PerturbationKind::NuclearDisplacement,
-                    PerturbationKind::ShellPotential,
-                ],
-                // E^{(abλ)}_frozen = Tr(P h^{v,ab})
-                e_abc: Some(parts.e_abc + density.trace_product(&h_ab)?),
-                f_ab: [None, None, None],
-                s_ab: [None, None, Some(parts.s_ab[2].as_ref())],
-                s_abc: None,
-                fp: [Some(parts.fp[0]), Some(parts.fp[1]), None],
-                // Tr(F^{(bλ)} P^a) = Tr(h^{v,b} P^a), Tr(F^{(aλ)} P^b) = Tr(h^{v,a} P^b),
-                // Tr(F^{(ab)}_frozen P^λ) from the functional.
-                f_ab_trace: [
-                    Some(parts.f_ab_trace[0] + legs[a].density.trace_product(&h_b)?),
-                    Some(parts.f_ab_trace[1] + legs[b].density.trace_product(&h_a)?),
-                    Some(parts.f_ab_trace[2]),
-                ],
-                w_s_abc: Some(parts.w_s_abc),
-                provenance: Provenance::Analytic,
-            };
-            let charge_second_order = third_derivative_view(
+    let generated = &*generated;
+    symmetric_from_pairs(ndof, |a, b| {
+        // The frozen tuple on (R_a, R_b, ∅) with the densities
+        // (P^a, P^b, P^λ): every coefficient touching the empty slot is
+        // zero, and the λ-term's own pieces are added below.
+        // No pair cache here: the third slot is a field-free placeholder
+        // with no slot identity in the caller's direction table, and this
+        // loop already walks each unordered (a, b) pair exactly once, so
+        // there is nothing for a pair-keyed memo to save.
+        let densities = match (nuclear, lambda.as_slice()) {
+            ([legs], [leg]) => TripleDensities::Restricted([
+                &legs[a].density,
+                &legs[b].density,
+                &leg.density,
+            ]),
+            ([alpha, beta], [leg_alpha, leg_beta]) => TripleDensities::Unrestricted([
+                (&alpha[a].density, &beta[a].density),
+                (&alpha[b].density, &beta[b].density),
+                (&leg_alpha.density, &leg_beta.density),
+            ]),
+            _ => return Err(failure("inconsistent spin channels of the response legs")),
+        };
+        let parts = triple_frozen_directions(
+            &context,
+            [unit(a), unit(b), Direction::Field([0.0; 3])],
+            densities,
+            None,
+        )?;
+        let h_ab = operator.on(&parts.s_ab[2])?;
+        let frozen = ThirdOrderFrozenRef {
+            kinds: [
+                PerturbationKind::NuclearDisplacement,
+                PerturbationKind::NuclearDisplacement,
+                PerturbationKind::ShellPotential,
+            ],
+            // E^{(abλ)}_frozen = Tr(P h^{v,ab})
+            e_abc: Some(parts.e_abc + density.trace_product(&h_ab)?),
+            f_ab: [None, None, None],
+            s_ab: [None, None, Some(parts.s_ab[2].as_ref())],
+            s_abc: None,
+            fp: [Some(parts.fp[0]), Some(parts.fp[1]), None],
+            // Tr(F^{(bλ)} P^a) = Tr(h^{v,b} P^a), Tr(F^{(aλ)} P^b) = Tr(h^{v,a} P^b),
+            // Tr(F^{(ab)}_frozen P^λ) from the functional.
+            f_ab_trace: [
+                Some(parts.f_ab_trace[0] + leg_trace(a, b)?),
+                Some(parts.f_ab_trace[1] + leg_trace(b, a)?),
+                Some(parts.f_ab_trace[2]),
+            ],
+            w_s_abc: Some(parts.w_s_abc),
+            provenance: Provenance::Analytic,
+        };
+        let charge_second_order = match (propagators, nuclear, lambda.as_slice()) {
+            ([propagator], [legs], [leg]) => third_derivative_view(
                 propagator,
-                [&legs[a], &legs[b], &leg_lambda],
+                [&legs[a], &legs[b], leg],
                 frozen,
-                &mut g,
+                &mut |x: &Matrix, y: &Matrix| {
+                    restricted_g_bilinear(state, &generated.scc_potential, options, x, y)
+                },
                 status,
                 &assembly,
-            )?;
-            let seeded_charges = seeded_charges_second_order(charges, &dq[a], &dq[b], None);
-            let value =
-                jet_mixed_second_derivative(request, positions, numbers, &seeded_charges, a, b)?
-                    + charge_second_order;
-            hessian[(a, b)] = value;
-            hessian[(b, a)] = value;
-        }
-    }
-    Ok(hessian)
+            )?,
+            ([alpha, beta], [alpha_legs, beta_legs], [alpha_lambda, beta_lambda]) => {
+                let (Some(base_alpha), Some(base_beta)) =
+                    (&state.alpha_density, &state.beta_density)
+                else {
+                    return Err(failure("the state carries no spin densities"));
+                };
+                let (g_alpha, g_beta) = unrestricted_g_bilinear(
+                    state,
+                    &generated.scc_potential,
+                    options,
+                    SpinDensities { alpha: base_alpha, beta: base_beta },
+                    SpinDensities {
+                        alpha: &alpha_legs[b].density,
+                        beta: &beta_legs[b].density,
+                    },
+                    SpinDensities {
+                        alpha: &alpha_lambda.density,
+                        beta: &beta_lambda.density,
+                    },
+                )?;
+                third_derivative_unrestricted_view(
+                    [*alpha, *beta],
+                    [
+                        [&alpha_legs[a], &alpha_legs[b], alpha_lambda],
+                        [&beta_legs[a], &beta_legs[b], beta_lambda],
+                    ],
+                    frozen,
+                    [&g_alpha, &g_beta],
+                    status,
+                    &assembly,
+                )?
+            }
+            _ => return Err(failure("inconsistent spin channels of the response legs")),
+        };
+        Ok(explicit[(a, b)] + charge_second_order)
+    })
 }
 
-/// The Hessian by one second-order pair response per coordinate pair — the
-/// open-shell route, and the cross gate of the 2n+1 route.
+/// The symmetric matrix of `value(a, b)` over `a ≤ b`, the pairs in parallel.
+fn symmetric_from_pairs(
+    n: usize,
+    value: impl Fn(usize, usize) -> Result<f64> + Sync,
+) -> Result<Matrix> {
+    let pairs: Vec<(usize, usize)> = (0..n).flat_map(|a| (a..n).map(move |b| (a, b))).collect();
+    let values = pairs.par_iter().map(|&(a, b)| value(a, b)).collect::<Result<Vec<f64>>>()?;
+    let mut matrix = Matrix::zeros(n, n);
+    for (&(a, b), &value) in pairs.iter().zip(&values) {
+        matrix[(a, b)] = value;
+        matrix[(b, a)] = value;
+    }
+    Ok(matrix)
+}
+
+/// The finite-temperature Hessian through the adjoint of the isothermal
+/// response (module docs): one solve for all coordinate pairs.
+#[allow(clippy::too_many_arguments)]
+fn hessian_thermal_adjoint(
+    calculator: &GxtbCalculator,
+    molecule: &Molecule,
+    conductor: &GeneratedScfOptions,
+    generated: &mut GeneratedScfState,
+    response: &NuclearResponse,
+    report: Option<&mut ResponseReport>,
+    config: &ResponseSolverConfig,
+    operator: &RestoringOperator,
+    [density, overlap]: [&Matrix; 2],
+    overlap_derivatives: &[Matrix],
+    explicit: &Matrix,
+) -> Result<Matrix> {
+    let ndof = 3 * molecule.len();
+    let h_v = operator.on(overlap)?;
+    let adjoint = response.adjoint(conductor, generated, &h_v, config)?;
+    require_converged(adjoint.summary.converged, "shell-potential response P^lambda")?;
+    if let Some(report) = report {
+        report.absorb_summary(adjoint.summary.clone(), &adjoint.warnings);
+    }
+    let operator_derivatives: Vec<Matrix> = overlap_derivatives
+        .iter()
+        .map(|derivative| operator.on(derivative))
+        .collect::<Result<_>>()?;
+    let first = &response.density_derivatives;
+    let generated = &*generated;
+    symmetric_from_pairs(ndof, |a, b| {
+        let (trace, overlap_ab) =
+            response.pair_trace(calculator, molecule, conductor, generated, [a, b], &adjoint)?;
+        Ok(explicit[(a, b)]
+            + trace
+            + first[a].trace_product(&operator_derivatives[b])?
+            + first[b].trace_product(&operator_derivatives[a])?
+            + density.trace_product(&operator.on(&overlap_ab)?)?)
+    })
+}
+
+/// The Hessian by one second-order pair response per coordinate pair, the cross
+/// gate of the 2n+1 and adjoint routes.
 #[allow(clippy::too_many_arguments)]
 fn hessian_pair_response(
     calculator: &GxtbCalculator,
@@ -1260,36 +1620,26 @@ mod tests {
         }
     }
 
-    /// HARD gate: the `(R, R, λ)` 2n+1 route and the pairwise second-order
-    /// route give the SAME post-SCF Hessian.
-    ///
-    /// Two different derivations of `Σ_A v_A d²q_A/dR²` — one from a mixed
-    /// third derivative with one extra first-order solve, one from
-    /// `3N(3N+1)/2` second-order pair responses — agreeing to the solver
-    /// tolerance is what licenses the cheap route as production. The
-    /// distorted water leaves no coordinate on a symmetry zero.
-    #[test]
-    fn the_2n1_route_reproduces_the_pair_response_route() {
+    /// The one-solve route and the pairwise second-order route are different
+    /// derivations of `Σ_A v_A d²q_A/dR²`. They must agree to the solver
+    /// tolerance for closed and open shells at integer and thermal
+    /// occupations. The distorted geometries leave no coordinate on a
+    /// symmetry zero.
+    fn routes_agree(numbers: [u8; 3], multiplicity: usize, kelvin: f64) {
         let calculator =
             GxtbCalculator::new(ParameterStore::from_path("data/parameters").expect("parameters"));
-        let molecule = Molecule::new(
-            vec![
-                Atom {
-                    atomic_number: 8,
-                    position: [0.03, 0.07, -0.143],
-                },
-                Atom {
-                    atomic_number: 1,
-                    position: [0.08, 1.489, 1.136],
-                },
-                Atom {
-                    atomic_number: 1,
-                    position: [-0.04, -1.43, 1.10],
-                },
-            ],
-            0,
-        )
-        .expect("water");
+        let positions = [
+            [0.03, 0.07, -0.143],
+            [0.08, 1.489, 1.136],
+            [-0.04, -1.43, 1.10],
+        ];
+        let atoms = numbers
+            .into_iter()
+            .zip(positions)
+            .map(|(atomic_number, position)| Atom { atomic_number, position })
+            .collect();
+        let molecule =
+            Molecule::with_charge_and_multiplicity(atoms, 0, multiplicity as _).expect("molecule");
         let mut request = SolvationRequest::cpcmx_from_solvent_name(
             "data/parameters",
             "water",
@@ -1300,34 +1650,32 @@ mod tests {
         let mut options = GeneratedScfOptions::default();
         options.solvation = Some(request);
         options.include_derivative_buffers = true;
+        if kelvin > 0.0 {
+            options.scf.electronic_kt = Some(kelvin * crate::scf::KT_PER_KELVIN);
+        }
         options.scf.energy_tolerance = 1.0e-11;
         options.scf.density_tolerance = 1.0e-9;
         options.scf.residual_tolerance = 1.0e-9;
         let config = ResponseSolverConfig::default();
-
         let mut generated = calculator
             .generate_scf_state(&molecule, options.clone())
             .expect("scf");
-        let cheap = correction_with_route(
-            &calculator,
-            &molecule,
-            &options,
-            &mut generated,
-            true,
-            &config,
-            PostScfHessianRoute::TwoNPlusOne,
-        )
-        .expect("2n+1 route");
-        let reference = correction_with_route(
-            &calculator,
-            &molecule,
-            &options,
-            &mut generated,
-            true,
-            &config,
-            PostScfHessianRoute::PairResponse,
-        )
-        .expect("pair-response route");
+        assert_eq!(
+            generated.reference_class().is_unrestricted(),
+            multiplicity > 1
+        );
+        assert_eq!(
+            crate::response::dynamic_beta::damped::is_thermal(&generated),
+            kelvin > 0.0
+        );
+        let mut run = |route| {
+            correction_with_route(
+                &calculator, &molecule, &options, &mut generated, true, &config, route,
+            )
+            .unwrap_or_else(|error| panic!("{route:?}: {error}"))
+        };
+        let cheap = run(PostScfHessianRoute::TwoNPlusOne);
+        let reference = run(PostScfHessianRoute::PairResponse);
 
         let n = 3 * molecule.len();
         let mut worst = 0.0f64;
@@ -1338,26 +1686,215 @@ mod tests {
                 scale = scale.max(reference.hessian[(a, b)].abs());
             }
         }
-        let energy_gap = (cheap.energy - reference.energy).abs();
-        let gradient_gap = cheap
-            .gradient
-            .iter()
-            .zip(reference.gradient.iter())
-            .flat_map(|(a, b)| (0..3).map(move |axis| (a[axis] - b[axis]).abs()))
-            .fold(0.0f64, f64::max);
         println!(
-            "post-SCF Hessian, 2n+1 vs pair response: max |Delta| {worst:.3e} on {scale:.3e} \
-             Eh/bohr^2 (energy gap {energy_gap:.1e}, gradient gap {gradient_gap:.1e})"
+            "post-SCF Hessian Z={numbers:?} multiplicity {multiplicity} T={kelvin} K: one solve \
+             vs pairs max |delta| {worst:.3e} on {scale:.3e} Eh/bohr^2"
         );
         assert!(scale > 1.0e-3, "the correction Hessian is numerically zero");
-        assert_eq!(energy_gap, 0.0, "the two routes share the energy assembly");
-        assert_eq!(
-            gradient_gap, 0.0,
-            "the two routes share the gradient assembly"
-        );
-        assert!(
-            worst <= 1.0e-8 * scale.max(1.0),
-            "the two routes disagree by {worst:.3e} Eh/bohr^2 on a scale of {scale:.3e}"
-        );
+        assert_eq!(cheap.energy, reference.energy);
+        assert_eq!(cheap.gradient, reference.gradient);
+        assert!(worst <= 1.0e-8 * scale.max(1.0), "{worst:.3e} on {scale:.3e}");
+    }
+
+    fn small_fixture(
+        central: u8,
+        multiplicity: usize,
+        solvation: Option<SolvationRequest>,
+    ) -> (GxtbCalculator, Molecule, GeneratedScfOptions) {
+        let calculator =
+            GxtbCalculator::new(ParameterStore::from_path("data/parameters").expect("parameters"));
+        let atoms = [central, 1, 1]
+            .into_iter()
+            .zip([
+                [0.03, 0.07, -0.143],
+                [0.08, 1.489, 1.136],
+                [-0.04, -1.43, 1.10],
+            ])
+            .map(|(atomic_number, position)| Atom { atomic_number, position })
+            .collect();
+        let molecule =
+            Molecule::with_charge_and_multiplicity(atoms, 0, multiplicity as _).expect("molecule");
+        let mut options = GeneratedScfOptions::default();
+        options.solvation = solvation.map(|mut request| {
+            request.grid_size = 110;
+            request
+        });
+        options.scf.energy_tolerance = 1.0e-12;
+        options.scf.density_tolerance = 1.0e-10;
+        options.scf.residual_tolerance = 1.0e-10;
+        (calculator, molecule, options)
+    }
+
+    fn cpcmx(mode: CpcmxMode) -> Option<SolvationRequest> {
+        Some(
+            SolvationRequest::cpcmx_from_solvent_name("data/parameters", "water", mode)
+                .expect("request"),
+        )
+    }
+
+    /// Two displacement patterns that move every atom.
+    fn patterns() -> Vec<Vec<[f64; 3]>> {
+        vec![
+            vec![[0.3, -0.2, 0.5], [0.1, 0.4, -0.3], [-0.6, 0.2, 0.1]],
+            vec![[-0.1, 0.4, 0.2], [0.5, -0.3, 0.2], [0.2, 0.1, -0.7]],
+        ]
+    }
+
+    fn assert_close(label: &str, left: &[f64], right: &[f64], tolerance: f64) {
+        let size = right.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+        let error = left.iter().zip(right).fold(0.0_f64, |m, (a, b)| m.max((a - b).abs()));
+        eprintln!("{label}: max difference {error:.3e} of {size:.3e}");
+        assert!(size > 1.0e-3, "{label}: the fixture carries no signal");
+        assert!(error <= tolerance * size, "{label}: {left:?} vs {right:?}");
+    }
+
+    /// The polarized lines and the stationary `2n+1`, `2n+2` assemblies are
+    /// separate derivations of the mixed nuclear and field derivatives.
+    #[test]
+    fn mixed_lines_reproduce_the_assembled_field_and_nuclear_derivatives() {
+        use Slot::{Field, Pattern};
+        let alpb = SolvationRequest::from_solvent_name("data/parameters", "water").expect("ALPB");
+        let (calculator, molecule, options) = small_fixture(8, 1, Some(alpb));
+        let solver = ResponseSolverConfig::default();
+        let triples = [
+            [Pattern(0), Pattern(1), Field(1)],
+            [Pattern(0), Field(1), Field(2)],
+            [Field(1), Field(1), Field(2)],
+        ];
+        let lines = mixed_slot_derivatives(
+            &calculator, &molecule, &options, &patterns(), &triples, &solver,
+        )
+        .expect("lines")
+        .0;
+        let assembled = crate::response::cubic_force::analytic_third_derivatives_along(
+            &calculator, &molecule, &options, &Default::default(), &patterns(), &triples,
+        )
+        .expect("2n+1")
+        .values;
+        assert_close("third order", &lines, &assembled, 1.0e-6);
+        let quadruples = [[Pattern(0), Pattern(1), Field(1), Field(2)]];
+        let lines = mixed_slot_derivatives(
+            &calculator, &molecule, &options, &patterns(), &quadruples, &solver,
+        )
+        .expect("lines")
+        .0;
+        let assembled = crate::response::quartic_force::analytic_fourth_derivatives_along(
+            &calculator, &molecule, &options, &Default::default(), &patterns(), &quadruples,
+        )
+        .expect("2n+2")
+        .values;
+        assert_close("fourth order", &lines, &assembled, 1.0e-6);
+    }
+
+    /// `dα/dR` along a pattern from the Raman assembly and from the lines.
+    fn raman_agrees_with_the_lines(
+        central: u8,
+        multiplicity: usize,
+        solvation: Option<SolvationRequest>,
+    ) {
+        let (calculator, molecule, options) = small_fixture(central, multiplicity, solvation);
+        let raman = crate::response::raman::analytic_raman_tensor(&calculator, &molecule, &options)
+            .expect("Raman");
+        assert!(raman.converged);
+        let pattern = &patterns()[0];
+        let axes = [[1, 1], [1, 2], [0, 2]];
+        let assembled = axes.map(|[a, b]| {
+            pattern
+                .iter()
+                .flatten()
+                .zip(&raman.dalpha_dr)
+                .map(|(step, tensor)| step * tensor[a][b])
+                .sum::<f64>()
+        });
+        let triples = axes.map(|[a, b]| [Slot::Pattern(0), Slot::Field(a), Slot::Field(b)]);
+        let lines = mixed_slot_derivatives(
+            &calculator,
+            &molecule,
+            &options,
+            &patterns(),
+            &triples,
+            &ResponseSolverConfig::default(),
+        )
+        .expect("lines")
+        .0
+        .iter()
+        .map(|value| -value)
+        .collect::<Vec<_>>();
+        assert_close("dalpha/dR", &assembled, &lines, 1.0e-6);
+    }
+
+    /// `dμ/dR` along a pattern against the second-order lines of the total
+    /// energy. The closed shell takes the assembly with `R` as the
+    /// Hellmann–Feynman index, the doublet the strength slope.
+    #[test]
+    fn the_polar_tensor_matches_the_lines() {
+        for (central, multiplicity) in [(8, 1), (7, 2)] {
+            let (calculator, molecule, options) =
+                small_fixture(central, multiplicity, cpcmx(CpcmxMode::PostScf));
+            let tensor =
+                crate::response::apt::analytic_apt(&calculator, &molecule, &options).expect("APT");
+            let pattern = &patterns()[0];
+            let assembled: Vec<f64> = (0..3)
+                .map(|axis| {
+                    pattern.iter().flatten().zip(&tensor).map(|(step, row)| step * row[axis]).sum()
+                })
+                .collect();
+            let lines: Vec<f64> = mixed_slot_derivatives(
+                &calculator,
+                &molecule,
+                &options,
+                &patterns(),
+                &[0, 1, 2].map(|axis| [Slot::Pattern(0), Slot::Field(axis)]),
+                &ResponseSolverConfig::default(),
+            )
+            .expect("lines")
+            .0
+            .iter()
+            .map(|value| -value)
+            .collect();
+            assert_close("dmu/dR", &assembled, &lines, 1.0e-6);
+        }
+    }
+
+    #[test]
+    fn raman_matches_the_lines_for_conductor_like_solvent() {
+        let request =
+            SolvationRequest::cpcm_from_solvent_name("data/parameters", "water").expect("CPCM");
+        raman_agrees_with_the_lines(8, 1, Some(request));
+    }
+
+    #[test]
+    fn raman_matches_the_lines_for_self_consistent_restoring() {
+        raman_agrees_with_the_lines(8, 1, cpcmx(CpcmxMode::SelfConsistent));
+    }
+
+    #[test]
+    fn raman_matches_the_lines_for_post_scf_restoring() {
+        raman_agrees_with_the_lines(8, 1, cpcmx(CpcmxMode::PostScf));
+    }
+
+    #[test]
+    fn raman_matches_the_lines_for_a_solvated_doublet() {
+        raman_agrees_with_the_lines(7, 2, cpcmx(CpcmxMode::SelfConsistent));
+    }
+
+    #[test]
+    fn the_one_solve_hessian_reproduces_the_pairs_for_a_closed_shell() {
+        routes_agree([8, 1, 1], 1, 0.0);
+    }
+
+    #[test]
+    fn the_one_solve_hessian_reproduces_the_pairs_for_a_doublet() {
+        routes_agree([7, 1, 1], 2, 0.0);
+    }
+
+    #[test]
+    fn the_one_solve_hessian_reproduces_the_pairs_for_a_thermal_closed_shell() {
+        routes_agree([8, 1, 1], 1, 15_000.0);
+    }
+
+    #[test]
+    fn the_one_solve_hessian_reproduces_the_pairs_for_a_thermal_doublet() {
+        routes_agree([7, 1, 1], 2, 15_000.0);
     }
 }

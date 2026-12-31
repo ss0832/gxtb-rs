@@ -111,7 +111,17 @@ pub fn to_json(model: &NnModel, metadata: &CheckpointMetadata) -> Result<String>
             number(architecture.avg_neighbors)
         )
         .expect("String write");
-        writeln!(out, "    \"global_heads\": {}", architecture.global_heads).expect("String write");
+        // Written only when set: a file without the key has no density head.
+        let more = if architecture.density_head { "," } else { "" };
+        writeln!(
+            out,
+            "    \"global_heads\": {}{more}",
+            architecture.global_heads
+        )
+        .expect("String write");
+        if architecture.density_head {
+            out.push_str("    \"density_head\": true\n");
+        }
     } else {
         writeln!(
             out,
@@ -626,6 +636,10 @@ pub fn from_json(text: &str) -> Result<(NnModel, CheckpointMetadata)> {
                 .boolean("architecture.global_heads")?
         } else {
             false
+        },
+        density_head: match field(architecture_map, "density_head", "architecture") {
+            Ok(value) => value.boolean("architecture.density_head")?,
+            Err(_) => false,
         },
     };
     architecture.validate()?;

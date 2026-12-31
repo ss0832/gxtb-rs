@@ -80,14 +80,13 @@
 //!
 //! # Derivatives
 //!
-//! **Energy only.** `geometry_gradient` is a typed
-//! [`GxtbError::NotImplemented`]: `μ` is the solution of a fixed-point problem
-//! whose analytic `dμ/dR` needs the derivative of the whole `E_dd` matrix
-//! through the σ-averaging AND `dσ/dR` of the conductor-limit cavity charges,
-//! and this crate does not ship finite differences into production values. The
-//! term is therefore reported as a free-energy CORRECTION and is deliberately
-//! not added to the SCF energy, so no force is ever inconsistent with an
-//! energy that contains it.
+//! [`geometry_gradient_at`] and [`geometry_hessian_at`] differentiate the term
+//! at fixed charges by Jets through the cavity, the conductor solve, the
+//! σ-averaging and the pair sum. The solvent potential `μ` belongs to the
+//! solvent alone, so it is a constant of these derivatives. The charge
+//! response is added by the two CPCM-X modes (`super::cpcmx`,
+//! `super::cpcmx_post`). The free-energy REPORT of this module stays a
+//! correction beside the SCF energy.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -122,7 +121,7 @@ pub const DEFAULT_MAX_CYCLES: usize = 500;
 /// The value is not arbitrary. Writing the map in `x = exp(mu)` gives
 /// `x_j (Sum_i A_i w_ij x_i) = A`, whose Jacobian has `x` itself as an
 /// eigenvector with eigenvalue exactly `-1` (the reference's own SAC routines
-/// meet the same mode and kill it with a hard `(new + old)/2`,
+/// meet the same mode and remove it with a hard `(new + old)/2`,
 /// `sac.f90:207`). Any damping in `(0, 1)` contracts that mode; 0.4 is kept
 /// because it is what the reference uses.
 const MIXING_DAMPING: f64 = 0.4;
@@ -797,7 +796,7 @@ where
     let threshold = parameters.shb.abs();
     let width = hinge_width(parameters);
     // `acceptor = max(σa, σb)` and `donor = min(σa, σb)` is itself a hinge, and
-    // it is the one that would bite hardest: it fires wherever the two
+    // it is the one that would matter most: it fires wherever the two
     // densities cross, which on a real cavity is everywhere. Smooth it with
     // the same width.
     let gap = sigma_a - sigma_b;
@@ -946,7 +945,7 @@ pub struct SacConvergence {
 /// would ACCEPT a NaN, since every comparison with a NaN is false.) A residual
 /// that goes non-finite, or that grows by six orders of magnitude above the
 /// best seen, stops the loop with a typed error naming the cycle, instead of
-/// running out the iteration budget and returning garbage.
+/// running out the iteration budget and returning unconverged values.
 pub fn converge_solvent_potential(
     parameters: &CosmoRsParameters,
     surface: &SurfaceSegments,
@@ -1752,13 +1751,10 @@ pub fn restoring_free_energy(
 pub struct NonElectrostaticReport {
     /// The COSMO-RS restoring free energy and everything around it.
     pub cosmors: CosmoRsReport,
-    /// The SMD/CDS term (Eh), when its inputs are available. `None` carries the
-    /// reason in [`NonElectrostaticReport::cds_refusal`].
-    pub cds: Option<f64>,
-    /// The CDS gradient (Eh/bohr), when the term was computed.
-    pub cds_gradient: Option<Vec<[f64; 3]>>,
-    /// Why the CDS term was not computed, verbatim from its typed refusal.
-    pub cds_refusal: Option<String>,
+    /// The SMD/CDS term (Eh).
+    pub cds: f64,
+    /// The CDS gradient (Eh/bohr).
+    pub cds_gradient: Vec<[f64; 3]>,
     /// Everything a caller must print. Starts with the provenance transfer.
     pub warnings: Vec<String>,
     /// Did the self-consistent part converge?
@@ -1766,12 +1762,12 @@ pub struct NonElectrostaticReport {
 }
 
 impl NonElectrostaticReport {
-    /// The sum of the non-electrostatic terms that were actually computed (Eh).
+    /// The sum of the non-electrostatic terms (Eh).
     ///
     /// Not a complete `ΔG_solv`: see [`CosmoRsReport::partial_total`].
     #[must_use]
     pub fn total(&self) -> f64 {
-        self.cosmors.partial_total() + self.cds.unwrap_or(0.0)
+        self.cosmors.partial_total() + self.cds
     }
 
     /// The report block a CLI or a Python caller prints, provenance first.
@@ -1805,13 +1801,7 @@ impl NonElectrostaticReport {
             format!("  state dG_ss            {:>14.8} Eh", report.state),
             format!("  empirical shift        {:>14.8} Eh", report.shift),
         ];
-        match (self.cds, &self.cds_refusal) {
-            (Some(value), _) => lines.push(format!("  SMD/CDS dG_cds         {value:>14.8} Eh")),
-            (None, Some(reason)) => {
-                lines.push(format!("  SMD/CDS dG_cds         not computed: {reason}"));
-            }
-            (None, None) => {}
-        }
+        lines.push(format!("  SMD/CDS dG_cds         {:>14.8} Eh", self.cds));
         lines.push(format!(
             "  sum of the above       {:>14.8} Eh   (NOT a complete dG_solv -- the ideal-screening \
              E_COSMO - E_gas leg is missing)",
@@ -1887,7 +1877,7 @@ pub fn non_electrostatic_free_energy(
     let cosmors =
         restoring_free_energy(&directory, solvent_name, &solute, provenance, temperature)?;
 
-    let (cds, cds_gradient, cds_refusal) = match crate::solvation::smd::cds_energy(
+    let (cds, cds_gradient) = crate::solvation::smd::cds_energy(
         &directory,
         provenance,
         solvent_name,
@@ -1899,28 +1889,19 @@ pub fn non_electrostatic_free_energy(
         crate::solvation::smd_complete::SMD_PROBE_RADIUS_BOHR
             * crate::solvation::sigma_profile::BOHR_TO_ANGSTROM,
         crate::solvation::cpcmx::SMD_LEBEDEV_GRID,
-    ) {
-        Ok((energy, gradient)) => (Some(energy), Some(gradient), None),
-        Err(GxtbError::NotImplemented { feature, .. }) => (None, None, Some(feature)),
-        Err(other) => return Err(other),
-    };
+    )?;
 
     let mut warnings = cosmors.warnings.clone();
-    if let Some(reason) = &cds_refusal {
-        warnings.push(format!("CPCM-X SMD/CDS term not computed: {reason}"));
-    } else {
-        warnings.push(format!(
-            "[experimental] CPCM-X SMD/CDS surface tensions are the '{}' set, {}.",
-            provenance.tag(),
-            provenance.description()
-        ));
-    }
+    warnings.push(format!(
+        "[experimental] CPCM-X SMD/CDS surface tensions are the '{}' set, {}.",
+        provenance.tag(),
+        provenance.description()
+    ));
     let converged = cosmors.converged;
     Ok(NonElectrostaticReport {
         cosmors,
         cds,
         cds_gradient,
-        cds_refusal,
         warnings,
         converged,
     })
@@ -2280,20 +2261,6 @@ pub fn geometry_hessian_at(
     Ok(hessian)
 }
 
-/// The geometry gradient of the restoring free energy.
-///
-/// Not implemented, and deliberately a typed refusal rather than a finite
-/// difference: `dΔG_res/dR` needs `dμ/dR` of a fixed point, the derivative of
-/// the σ-averaging kernel, and `dσ/dR` of the conductor-limit cavity charges.
-/// The term is not added to the SCF energy, so no production force is
-/// inconsistent with an energy that contains it.
-pub fn geometry_gradient() -> Result<Vec<[f64; 3]>> {
-    Err(GxtbError::NotImplemented {
-        feature: "the geometry gradient of the CPCM-X restoring free energy".to_string(),
-        stage: "the CPCM-X restoration term (design §11b (vi))".to_string(),
-    })
-}
-
 /// The default CPCM-X data directory under a parameter directory.
 #[must_use]
 pub fn data_directory(parameter_directory: impl AsRef<Path>) -> PathBuf {
@@ -2575,7 +2542,7 @@ mod tests {
 
     /// The gtb and xtb sets are genuinely different numbers — a gate against
     /// accidentally shipping one file twice, which would make the provenance
-    /// statement a lie.
+    /// statement incorrect.
     #[test]
     fn the_two_parameter_sets_differ() {
         let gtb = CosmoRsParameters::load(directory(), ParameterProvenance::Gtb, true).unwrap();
@@ -2998,18 +2965,5 @@ mod tests {
         // and such an atom forms no bonds, exactly as DICT_NULL makes it do.
         let bonded = bonds(&[26u8, 26], &[[0.0; 3], [2.0, 0.0, 0.0]]);
         assert!(!bonded[0][1] && !bonded[1][0]);
-    }
-
-    /// The gradient is a typed deferral naming its roadmap stage, never a
-    /// finite difference.
-    #[test]
-    fn the_gradient_is_a_typed_deferral() {
-        let error = geometry_gradient().unwrap_err();
-        match error {
-            GxtbError::NotImplemented { stage, .. } => {
-                assert!(stage.contains("the CPCM-X restoration term"))
-            }
-            other => panic!("{other}"),
-        }
     }
 }

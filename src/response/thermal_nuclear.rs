@@ -41,6 +41,23 @@ struct NuclearLeg {
     orthonormal: Vec<SpinLeg>,
 }
 
+/// The known terms of one second-order density, per spin.
+struct PairSources {
+    /// Second-order density terms fixed by the first-order response (AO).
+    known: Vec<Matrix>,
+    /// Frozen second-order Fock source without the kernel image of `known`.
+    fock: Vec<Matrix>,
+    overlap: Matrix,
+}
+
+/// `P^λ = χ[h]` for a fixed one-electron operator, with `h + K[P^λ]`.
+pub(crate) struct AdjointResponse {
+    density: Vec<Matrix>,
+    dressed: Vec<Matrix>,
+    pub summary: SolveSummary,
+    pub warnings: Vec<String>,
+}
+
 pub(crate) struct NuclearResponse {
     density: Matrix,
     spin_density: Vec<Matrix>,
@@ -218,15 +235,14 @@ impl NuclearResponse {
         })
     }
 
-    pub(crate) fn pair(
+    fn pair_sources(
         &self,
         calculator: &GxtbCalculator,
         molecule: &Molecule,
         options: &GeneratedScfOptions,
-        generated: &mut GeneratedScfState,
+        generated: &GeneratedScfState,
         axes: [usize; 2],
-        config: &ResponseSolverConfig,
-    ) -> Result<(Matrix, Matrix, SolveSummary, Vec<String>)> {
+    ) -> Result<PairSources> {
         let [a, b] = axes;
         let first = &self.legs[a];
         let second = &self.legs[b];
@@ -279,6 +295,84 @@ impl NuclearResponse {
             terms.density.add_assign(&cross.transpose())?;
             known.push(transform(&terms.density, &spin.c.transpose())?);
         }
+        Ok(PairSources {
+            known,
+            fock: rhs,
+            overlap,
+        })
+    }
+
+    /// The coupled isothermal response to a fixed spin-free operator. It is
+    /// the adjoint state of every pair contraction with that operator.
+    pub(crate) fn adjoint(
+        &self,
+        options: &GeneratedScfOptions,
+        generated: &mut GeneratedScfState,
+        operator: &Matrix,
+        config: &ResponseSolverConfig,
+    ) -> Result<AdjointResponse> {
+        let mut functional = MolecularFunctional {
+            state: generated,
+            options,
+            base: self.spin_density.clone(),
+        };
+        let label = "equilibrium thermal response to the restoring potential";
+        let rhs = vec![operator.clone(); self.spins.len()];
+        let (density, status, warnings) =
+            self.reference
+                .solve(&mut functional, &rhs, &self.zero, label, config)?;
+        let mut dressed = functional.kernel(&density)?;
+        for image in &mut dressed {
+            image.add_assign(operator)?;
+        }
+        Ok(AdjointResponse {
+            density,
+            dressed,
+            summary: SolveSummary {
+                perturbation: label.into(),
+                residual: status.max_residual,
+                iterations: status.iterations,
+                converged: status.converged,
+            },
+            warnings,
+        })
+    }
+
+    /// `Tr(h P^(ab))` and `S^(ab)` without a pair solve. With
+    /// `P^(ab) = known + χ[fock + K[known]]` and symmetric `χ` and `K`, the
+    /// trace is `Tr((h + K[P^λ]) known) + Tr(P^λ fock)`.
+    pub(crate) fn pair_trace(
+        &self,
+        calculator: &GxtbCalculator,
+        molecule: &Molecule,
+        options: &GeneratedScfOptions,
+        generated: &GeneratedScfState,
+        axes: [usize; 2],
+        adjoint: &AdjointResponse,
+    ) -> Result<(f64, Matrix)> {
+        let sources = self.pair_sources(calculator, molecule, options, generated, axes)?;
+        let mut trace = 0.0;
+        for spin in 0..self.spins.len() {
+            trace += adjoint.dressed[spin].trace_product(&sources.known[spin])?;
+            trace += adjoint.density[spin].trace_product(&sources.fock[spin])?;
+        }
+        Ok((trace, sources.overlap))
+    }
+
+    pub(crate) fn pair(
+        &self,
+        calculator: &GxtbCalculator,
+        molecule: &Molecule,
+        options: &GeneratedScfOptions,
+        generated: &mut GeneratedScfState,
+        axes: [usize; 2],
+        config: &ResponseSolverConfig,
+    ) -> Result<(Matrix, Matrix, SolveSummary, Vec<String>)> {
+        let PairSources {
+            known,
+            fock: mut rhs,
+            overlap,
+        } = self.pair_sources(calculator, molecule, options, generated, axes)?;
         let mut functional = MolecularFunctional {
             state: generated,
             options,

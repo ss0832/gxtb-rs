@@ -597,7 +597,11 @@ pub(crate) fn relaxed_density_hessian_fd_fr_with_occupation_response(
         OccVirtResponsePropagator::from_converged_restricted(&fock, &overlap, electrons)?;
     // The unified response system over the propagator (design §2.2 (the unified response solver):
     // the same Jacobi-PCG loop as the retired `solve_cphf`, bit-identical).
-    let system = ResponseSystem::molecular_restricted(&propagator)?;
+    let system = crate::response::axial_null::molecular_restricted_with_axial_modes(
+        molecule, generated, &propagator,
+    )?;
+    let soft_mode =
+        crate::response::soft_reference::near_axial_mode(molecule, generated, &[&propagator], &system)?;
     let mut report = ResponseReport::new();
 
     // --- Per-coordinate response ingredients ---------------------------------
@@ -611,6 +615,25 @@ pub(crate) fn relaxed_density_hessian_fd_fr_with_occupation_response(
     let prepared =
         super::cpscf::PreparedCpscfKernel::new(state, &mut generated.scc_potential, options)?;
     let kernel = |dp: &Matrix| prepared.apply(dp);
+    // A nearly linear molecule whose π-shell turn the reference does not
+    // resolve: solve in its complement so a value comes out, and flag it.
+    let mut unresolved_soft: Option<f64> = None;
+    let system = {
+        let mut solver_kernel = |dp: &Density<f64>| -> Result<Density<f64>> {
+            Ok(Density::restricted(kernel(dp.single()?)?))
+        };
+        match crate::response::soft_reference::unresolved_soft_mode(
+            soft_mode.as_ref(),
+            &system,
+            &mut solver_kernel,
+        )? {
+            Some((mode, curvature)) => {
+                unresolved_soft = Some(curvature);
+                system.with_soft_space(vec![mode])?
+            }
+            None => system,
+        }
+    };
     let mut rhs_all = Vec::with_capacity(ndof);
     let mut amplitudes_all = Vec::with_capacity(ndof);
     // (ii) metric term, MEMORY-FUSED: instead of storing the ndof AO-sized
@@ -692,6 +715,31 @@ pub(crate) fn relaxed_density_hessian_fd_fr_with_occupation_response(
             "HESSIAN TIMING: CPHF RHS+solve loop = {:.2?}",
             t_cphf.elapsed()
         );
+    }
+    if soft_mode.is_some() {
+        let rhs_amplitudes: Vec<Amplitude<f64>> = rhs_all
+            .iter()
+            .map(|rhs| Amplitude::from_ov_matrices(&system, &[rhs]))
+            .collect::<Result<_>>()?;
+        let mut solver_kernel = |dp: &Density<f64>| -> Result<Density<f64>> {
+            Ok(Density::restricted(kernel(dp.single()?)?))
+        };
+        if let Some(warning) = crate::response::soft_reference::check_unresolved_soft_response(
+            molecule,
+            soft_mode,
+            &system,
+            &mut solver_kernel,
+            &rhs_amplitudes,
+        )? {
+            if unresolved_soft.is_none() {
+                report.warnings.push(warning);
+                report.converged = false;
+            }
+        }
+    }
+    if let Some(curvature) = unresolved_soft {
+        report.warnings.push(crate::response::soft_reference::unresolved_orientation_warning(curvature));
+        report.converged = false;
     }
 
     // --- Assembly: H_raw = L + (i) + (ii), report antisymmetry, symmetrize ---
@@ -934,7 +982,17 @@ pub(crate) fn relaxed_density_hessian_unrestricted_with_frozen(
         alpha_electrons,
         beta_electrons,
     )?;
-    let response_system = ResponseSystem::molecular_unrestricted(&system)?;
+    // A linear open-shell molecule carries the axial rotation zero mode
+    // (`response::axial_null`); the solves run in its complement.
+    let response_system = crate::response::axial_null::molecular_unrestricted_with_axial_modes(
+        molecule, generated, &system,
+    )?;
+    let soft_mode = crate::response::soft_reference::near_axial_mode(
+        molecule,
+        generated,
+        &[&system.alpha, &system.beta],
+        &response_system,
+    )?;
     let mut report = ResponseReport::new();
     // FULLY-ANALYTIC coupled UCPHF kernel (spin-free channels at dP_tot +
     // per-spin exchange swap + W_spin; the FD `SpinFockKernelAction` remains
@@ -950,6 +1008,48 @@ pub(crate) fn relaxed_density_hessian_unrestricted_with_frozen(
         &p_beta,
     )?;
     let mut kernel = |dpa: &Matrix, dpb: &Matrix| prepared.apply(dpa, dpb);
+    // The π-shell turn of a nearly linear molecule, too soft for the CG
+    // (curvature below `NULL_MODE_CURVATURE`). On a reference the SCF entry
+    // put on a symmetric orientation (converged to a residual of 1e-9) its
+    // curvature is resolved down to about 1e-13 Eh, and it is solved exactly
+    // by block elimination; otherwise, or below `RESOLVED_SOFT_CURVATURE`,
+    // it is solved around and the result is flagged as below.
+    let oriented_reference = crate::response::soft_reference::is_oriented(generated.pi_orientation.as_ref());
+    let mut unresolved_soft: Option<f64> = None;
+    let response_system = {
+        let mut solver_kernel = |dp: &Density<f64>| -> Result<Density<f64>> {
+            let (da, db) = dp.pair()?;
+            let (ka, kb) = kernel(da, db)?;
+            Ok(Density::unrestricted(ka, kb))
+        };
+        match crate::response::soft_reference::unresolved_soft_mode(
+            soft_mode.as_ref(),
+            &response_system,
+            &mut solver_kernel,
+        )? {
+            Some((mode, curvature)) => {
+                let deflated = if oriented_reference {
+                    let (system, schur) =
+                        response_system.clone().with_deflated_mode(&mut solver_kernel, &mode, solver)?;
+                    crate::response::orientation_rules::soft_mode_is_resolved(
+                        schur,
+                        crate::response::soft_reference::RESOLVED_SOFT_CURVATURE,
+                    )
+                    .then_some(system)
+                } else {
+                    None
+                };
+                match deflated {
+                    Some(system) => system,
+                    None => {
+                        unresolved_soft = Some(curvature);
+                        response_system.with_soft_space(vec![mode])?
+                    }
+                }
+            }
+            None => response_system,
+        }
+    };
 
     // ---- open-shell metallic DFPT: the Fermi-smeared OPEN-SHELL route (theory §17) -----
     //
@@ -1181,6 +1281,42 @@ pub(crate) fn relaxed_density_hessian_unrestricted_with_frozen(
             }
             rhs_all.push(rhs);
             amplitudes_all.push(u);
+        }
+    }
+
+    if soft_mode.is_some() {
+        let rhs_amplitudes: Vec<Amplitude<f64>> = rhs_all
+            .iter()
+            .map(|rhs| Amplitude::from_ov_matrices(&response_system, &[&rhs.alpha, &rhs.beta]))
+            .collect::<Result<_>>()?;
+        let mut solver_kernel = |dp: &Density<f64>| -> Result<Density<f64>> {
+            let (da, db) = dp.pair()?;
+            let (ka, kb) = kernel(da, db)?;
+            Ok(Density::unrestricted(ka, kb))
+        };
+        let contribution = crate::response::soft_reference::check_unresolved_soft_response(
+            molecule,
+            soft_mode,
+            &response_system,
+            &mut solver_kernel,
+            &rhs_amplitudes,
+        )?;
+        let flags = crate::response::orientation_rules::soft_mode_flags(
+            unresolved_soft.is_some(),
+            oriented_reference,
+            contribution.is_some(),
+        );
+        if flags.contribution
+            && let Some(warning) = contribution
+        {
+            report.warnings.push(warning);
+            report.converged = false;
+        }
+        if flags.unresolved_orientation
+            && let Some(curvature) = unresolved_soft
+        {
+            report.warnings.push(crate::response::soft_reference::unresolved_orientation_warning(curvature));
+            report.converged = false;
         }
     }
 

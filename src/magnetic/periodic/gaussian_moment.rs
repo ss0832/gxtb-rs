@@ -16,7 +16,7 @@ use crate::periodic::complex::{ComplexMetric, bloch_matrix};
 use faer::{Mat, c64};
 
 pub(super) struct GaussianMomentImages {
-    position: [Vec<Matrix>; 3],
+    pub(super) position: [Vec<Matrix>; 3],
     angular: [Vec<Matrix>; 3],
 }
 

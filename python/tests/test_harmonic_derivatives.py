@@ -432,8 +432,18 @@ def test_aligned_hf_field_librations_across_surfaces(tmp_path):
     assert spectra["rigid_body"] == [True] * 3 + [False] * 3
     assert spectra["rigid_body_rank"] == direct_spectra["rigid_body_rank"] == 3
     assert direct_spectra["rigid_body"] == spectra["rigid_body"]
-    for key in ("projected_norm", "coupling_norm", "hessian_asr_residual", "hessian_antisymmetry"):
-        assert spectra[key] == pytest.approx(direct_spectra[key], abs=1e-12)
+    # The two Hessian residuals are in eV/angstrom^2 on the ASE surface (0.5.1
+    # unit boundary); the two norms are dimensionless.
+    from gxtb_rs import _ase_units as _au
+
+    hessian_to_ase = _au._factor(*_au._HESSIAN[:2])
+    for key, scale in (
+        ("projected_norm", 1.0),
+        ("coupling_norm", 1.0),
+        ("hessian_asr_residual", hessian_to_ase),
+        ("hessian_antisymmetry", hessian_to_ase),
+    ):
+        assert spectra[key] == pytest.approx(direct_spectra[key] * scale, abs=1e-12 * scale)
     for report in (ase_report, spectra, direct_spectra):
         np.testing.assert_allclose(frequencies, report["frequencies_cm"], rtol=0, atol=1e-7)
     zero_field = GxTB().get_frequencies(atoms)

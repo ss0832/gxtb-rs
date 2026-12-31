@@ -3,7 +3,7 @@
 // See docs/floquet-validation.md for the equations, primary sources and independently measured errors.
 //! Molecular coherent time evolution under continuous or pulsed fields.
 
-use super::{capture_solver_warnings, molecular_setup, set_solve_report, to_py_err};
+use super::{capture_solver_warnings, property_setup, set_solve_report, to_py_err};
 use crate::floquet::FrozenFloquetModel;
 use crate::floquet::dynamics::{DynamicsOptions, Envelope, FieldTone};
 use numpy::{PyReadonlyArray1, PyReadonlyArray2};
@@ -16,7 +16,7 @@ use pyo3::types::PyDict;
 #[pyo3(signature=(numbers, positions, frequencies, fields, polarizations, *, duration, steps,
     phases=None, dc_field=[0.,0.,0.], envelopes=None, initial_orbitals=None, analysis_frequencies=None,
     relaxation_time=None, dephasing_time=None, charge=0, uhf=0, params=None, scf_max_cycles=None, scf_energy_tol=None,
-    scf_density_tol=None, scf_residual_tol=None,mixer=None,etemp=None,solvent=None,solvent_params=None))]
+    scf_density_tol=None, scf_residual_tol=None,mixer=None,etemp=None,solvent=None,solvent_params=None, cpcmx=None, cpcmx_mode=None, keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
 #[allow(clippy::too_many_arguments)]
 pub(in crate::python) fn floquet_dynamics<'py>(
     py: Python<'py>,
@@ -45,6 +45,11 @@ pub(in crate::python) fn floquet_dynamics<'py>(
     etemp: Option<f64>,
     solvent: Option<String>,
     solvent_params: Option<String>,
+    cpcmx: Option<String>,
+    cpcmx_mode: Option<String>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     let count = frequencies.len();
     let phases = phases.unwrap_or_else(|| vec![0.; count]);
@@ -90,7 +95,7 @@ pub(in crate::python) fn floquet_dynamics<'py>(
         initial_orbitals,
         analysis_frequencies,
     };
-    let (calc, mol, scf) = molecular_setup(
+    let (calc, mol, scf) = property_setup(
         &numbers,
         &positions,
         charge,
@@ -105,6 +110,12 @@ pub(in crate::python) fn floquet_dynamics<'py>(
         Some(etemp.unwrap_or(0.)),
         solvent,
         solvent_params,
+        cpcmx,
+        cpcmx_mode,
+        Some("floquet_dynamics"),
+        keep_degenerate_state,
+        saddle_check.clone(),
+        descend_saddle,
     )?;
     let (result, warnings) = capture_solver_warnings(|| {
         let state = calc.generate_scf_state(&mol, scf.clone())?;

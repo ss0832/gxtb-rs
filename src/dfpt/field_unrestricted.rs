@@ -761,6 +761,8 @@ pub struct SpinDisplacementColumns {
     /// set serves both channels; the assembly ASSERTS that the two phasings
     /// of it agree rather than assuming it.
     pub overlap: Vec<Matrix>,
+    /// As [`super::field::DisplacementColumns`]'.
+    pub(super) atomic_dipoles: Option<Vec<[f64; 3]>>,
     /// [`Provenance::Analytic`], or the retired the periodic AES F_R FD row's step under the
     /// `DIAG_PERIODIC_AES_FR_FD` switch — the same rule
     /// [`super::field::DisplacementColumns`] applies, since the AES channel is
@@ -830,10 +832,15 @@ impl SpinDisplacementColumns {
                 Some(step) => Provenance::FiniteDifference { step },
                 None => Provenance::Analytic,
             };
+        let mut total = p_alpha;
+        total.add_assign(&p_beta)?;
         Ok(Self {
             alpha,
             beta,
             overlap,
+            atomic_dipoles: super::field::following_atomic_dipoles(
+                calculator, molecule, options, generated, &total,
+            )?,
             provenance,
         })
     }
@@ -935,7 +942,12 @@ pub fn unrestricted_born_effective_charges_with_columns(
 
     // Closed-form AES frozen term on the TOTAL density (the AES channel is
     // spin-blind), shared with the closed-shell route.
-    let aes_frozen = super::field::aes_field_frozen_derivative(generated, primitive_atoms, cells)?;
+    let aes_frozen = super::field::aes_field_frozen_derivative(
+        generated,
+        primitive_atoms,
+        cells,
+        columns.atomic_dipoles.as_deref(),
+    )?;
 
     let operator_amplitudes: Vec<Amplitude<c64>> = (0..3)
         .map(|axis| stack.operator_amplitude(axis, 1.0))

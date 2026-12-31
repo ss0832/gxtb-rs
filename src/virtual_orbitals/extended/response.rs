@@ -15,8 +15,6 @@ use crate::matrix::Matrix;
 use crate::response::TdMethod;
 use crate::{Result, virtual_orbitals::symmetric_eigen};
 
-const MAX_PAIRS: usize = 768;
-
 #[derive(Clone, Copy)]
 pub(super) struct Pair {
     pub spin: usize,
@@ -45,7 +43,7 @@ pub(super) struct RpaSpectrum {
 impl RpaSpectrum {
     /// Lehmann spectral representation of the retarded linear response.
     /// See the molecular generalized response formulation in Olsen and
-    /// Jørgensen, <https://doi.org/10.1063/1.449686>.
+    /// Jørgensen, <https://doi.org/10.1063/1.448223>.
     pub fn polarizability(&self, frequency: f64) -> Result<[[f64; 3]; 3]> {
         if !frequency.is_finite() || frequency < 0.0 || !frequency.powi(2).is_finite() {
             return Err(invalid(
@@ -127,7 +125,7 @@ pub(super) fn blocks(
         let defect = block.sub(&block.transpose())?.max_abs();
         if !defect.is_finite() || defect > 1e-9 * block.max_abs().max(1.0) {
             return Err(invalid(format!(
-                "the response block lost pair symmetry by {defect:.3e} Eh"
+                "the response block lost pair symmetry by {defect:.3e} Eh, as near-dependent added functions amplify the rounding of the integrals; raise the metric cutoff or remove layers"
             )));
         }
         block.symmetrize();
@@ -268,10 +266,8 @@ fn character(
 pub(super) fn pairs(model: &Functional, counts: &[usize]) -> Result<Vec<Pair>> {
     let n = model.basis.ncols();
     let dimension: usize = counts.iter().map(|&occ| occ * (n - occ)).sum();
-    if dimension == 0 || dimension > MAX_PAIRS {
-        return Err(invalid(format!(
-            "the dense response requires 1–{MAX_PAIRS} pairs, got {dimension}"
-        )));
+    if dimension == 0 {
+        return Err(invalid("the response has no particle–hole pair"));
     }
     Ok(counts
         .iter()

@@ -80,11 +80,7 @@ impl Matrix {
 
     pub fn transpose(&self) -> Self {
         let mut out = Self::zeros(self.ncols, self.nrows);
-        for i in 0..self.nrows {
-            for j in 0..self.ncols {
-                out[(j, i)] = self[(i, j)];
-            }
-        }
+        for_each_tile(self.nrows, self.ncols, |i, j| out[(j, i)] = self[(i, j)]);
         out
     }
 
@@ -283,14 +279,31 @@ impl Matrix {
 
     pub fn symmetrize(&mut self) {
         let n = self.nrows.min(self.ncols);
-        for i in 0..n {
-            for j in (i + 1)..n {
+        for_each_tile(n, n, |i, j| {
+            if i < j {
                 let avg = 0.5 * (self[(i, j)] + self[(j, i)]);
                 self[(i, j)] = avg;
                 self[(j, i)] = avg;
             }
-        }
+        });
     }
+}
+
+/// `M ← M − Mᵀ` of a square matrix.
+pub(crate) fn antisymmetrize(matrix: &mut Matrix) {
+    let n = matrix.nrows().min(matrix.ncols());
+    for_each_tile(n, n, |i, j| {
+        if i <= j {
+            let difference = matrix[(i, j)] - matrix[(j, i)];
+            matrix[(i, j)] = difference;
+            matrix[(j, i)] = -difference;
+        }
+    });
+}
+
+/// `f(i, j)` for every element, tile by tile ([`crate::index_maps::for_each_tile`]).
+pub(crate) fn for_each_tile(rows: usize, columns: usize, f: impl FnMut(usize, usize)) {
+    crate::index_maps::for_each_tile::<32>(rows, columns, f);
 }
 
 impl Index<(usize, usize)> for Matrix {

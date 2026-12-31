@@ -58,7 +58,7 @@ pub fn rocksalt_nacl() -> Molecule {
 /// Rocksalt NaCl with the Cl sublattice pushed off its inversion centre by
 /// `displacement` bohr along `x`.
 ///
-/// This breaks the inversion symmetry that kills the charge-flow term, so a
+/// This breaks the inversion symmetry that removes the charge-flow term, so a
 /// defect in that term becomes visible in `Z*` — and, because the distortion
 /// is a pure sublattice shift, the CUBIC degeneracies of the ideal cell are
 /// deliberately destroyed too: this fixture is for the Born charges and the

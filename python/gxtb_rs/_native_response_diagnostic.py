@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any, Mapping
 
 import numpy as np
@@ -25,35 +26,46 @@ def periodic_magnetic_gamma_scf(
     numbers: Any,
     positions: Any,
     cell: Any,
-    flux_numerator: int,
+    flux_numerator: int | Sequence[int],
     flux_denominator: int,
     plane: tuple[int, int] = (0, 1),
     *,
+    mesh: tuple[int, int, int] | list[int] = (1, 1, 1),
     include_acp: bool = False,
+    include_multipoles: bool = False,
     params: str | None = None,
     **controls: Any,
 ) -> dict[str, Any]:
-    """Re-converge an orbital state at magnetic Γ in a 3D bulk cell.
+    """Re-converge the orbital state of a bulk crystal in a magnetic field.
 
-    Positions and lattice rows are in bohr. The signed fraction is the flux
-    through the ordered lattice plane. Energies are in Hartree and reported
-    per magnetic and primitive cell. The density and overlap are complex
-    matrices encoded as pairs of real and imaginary components. This
-    zero-temperature fixed-basis model uses pair-midpoint magnetic kinetic
-    integrals, shell-charge SCC and unified exchange. Set ``include_acp`` to
-    include the phased atomic correction potential. Open-shell references
-    carry fixed collinear populations and return both spin densities.
-    The model excludes spin Zeeman coupling, AES,
-    zeroth-order anisotropy and dispersion.
+    Positions and lattice rows are in bohr. An integer ``flux_numerator`` over
+    ``flux_denominator`` is the signed flux through the ordered lattice
+    ``plane``. Three integers are the fluxes through the faces opposite to the
+    three lattice vectors, which reaches every commensurate field direction;
+    ``plane`` does not apply then. ``mesh`` samples the momenta along the
+    vectors of the magnetic cell.
+
+    Energies are in Hartree, per magnetic and per primitive cell. The density
+    and overlap are complex matrices of the whole Born-von Karman cell,
+    encoded as pairs of real and imaginary components.
+
+    The model uses pair-midpoint magnetic kinetic integrals, shell-charge SCC
+    and unified exchange. Set ``include_acp`` for the phased atomic correction
+    potential and ``include_multipoles`` for the multipole electrostatics and
+    the zeroth-order anisotropy. ``etemp`` gives Fermi occupations. Open-shell
+    references carry fixed collinear populations and return both spin
+    densities. Spin Zeeman coupling and dispersion are not included.
     """
     result = gxtb_rs.periodic_magnetic_gamma_scf(
         np.ascontiguousarray(numbers, dtype=np.int64),
         np.ascontiguousarray(positions, dtype=np.float64),
         np.ascontiguousarray(cell, dtype=np.float64),
-        flux_numerator,
+        flux_numerator if isinstance(flux_numerator, int) else list(flux_numerator),
         flux_denominator,
         plane,
+        mesh=list(mesh),
         include_acp=include_acp,
+        include_multipoles=include_multipoles,
         params=parameter_argument(params),
         **controls,
     )

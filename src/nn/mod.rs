@@ -84,7 +84,9 @@ pub mod clebsch;
 pub mod cli;
 /// Dataset preparation, validation and ingestion with TOML manifests.
 pub mod dataset;
+pub mod density;
 pub mod driver;
+pub mod following;
 pub mod force_adjoint;
 pub mod force_adjoint_jet;
 pub mod force_training;
@@ -93,13 +95,19 @@ pub mod kernel_hubbard;
 pub mod layers;
 pub mod metrics;
 pub mod model;
+pub mod path;
+pub(crate) mod path_hessian;
 pub mod radial;
 pub mod registry;
+pub mod fit_state;
+pub mod response_fit;
 pub mod shifts;
-mod simd;
+pub(crate) mod simd;
+pub mod spectra;
 pub mod spherical;
 pub mod symmetric;
 pub mod train;
+pub mod unverified;
 pub mod weights;
 
 pub use adjoint::{
@@ -116,19 +124,26 @@ pub use checkpoint::{
     CheckpointMetadata, load as load_model, load_with_metadata as load_model_with_metadata,
     save as save_model, save_with_metadata as save_model_with_metadata,
 };
+pub use density::{DensityEnergy, DensityFunctional};
 pub use driver::{
     PreparedForward, consistent_calculate, consistent_calculate_materialized,
-    consistent_calculate_prepared, install_shifts, prepare_forward, uncovered_atoms, with_model,
+    ConsistentPoint, consistent_energy, consistent_periodic_calculate, consistent_periodic_stress,
+    consistent_periodic_stress_numerical,
+    consistent_calculate_prepared, consistent_roks_calculate, coverage_warning, install_shifts,
+    prepare_forward,
+    uncovered_atoms, with_model,
 };
 pub use force_adjoint::{
     FORCE_ADJOINT_CLASSES, ForceAdjointReport, force_adjoint, force_adjoint_class,
 };
 pub use force_adjoint_jet::JET_FORCE_ADJOINT_CLASSES;
-pub use hessian::{NnHessianReport, consistent_analytic_hessian};
+pub use hessian::{NnHessianReport, consistent_analytic_hessian, consistent_hessian};
 pub use kernel_hubbard::{KernelCertification, KernelParameterLegs};
 pub use metrics::{Deviation, SubsetEnergies, Wtmad2Report, wtmad2};
 pub use model::{Architecture, NnModel};
+pub use path::NnPath;
 pub use registry::{
     Layout, Mechanism, NN_PARAMETER_CLASSES, NnParameterClass, class, implemented_classes,
 };
 pub use shifts::{NnParameterShifts, ShiftView};
+pub use spectra::{consistent_vibrational_analysis, consistent_vibrational_analysis_from_report};

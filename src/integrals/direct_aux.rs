@@ -49,8 +49,9 @@ const NEWTON_MAX_TRUST: f64 = 2.0;
 pub(crate) enum DensityDerivative {
     /// Molecular Fermi fillings, one channel per spin, each with its level.
     Fermi(Vec<RealChannel>),
-    /// The `k`-split filling of the BvK supercell (one level for the grid).
-    Kpoint(super::kscf::KpointDensityDerivative),
+    /// The `k`-split filling of the BvK supercell, one channel per spin, each
+    /// with one level for the grid.
+    Kpoint(Vec<super::kscf::KpointDensityDerivative>),
     /// Divide and conquer, one channel per spin.
     Dc {
         solver: std::sync::Arc<crate::dc::DcSolver>,
@@ -67,7 +68,11 @@ impl DensityDerivative {
                 .zip(directions.iter())
                 .map(|(channel, direction)| channel.apply(direction))
                 .collect(),
-            Self::Kpoint(derivative) => Ok(vec![derivative.apply(&directions[0])?]),
+            Self::Kpoint(channels) => channels
+                .iter()
+                .zip(directions.iter())
+                .map(|(channel, direction)| channel.apply(direction))
+                .collect(),
             Self::Dc { solver, channels } => channels
                 .iter()
                 .zip(directions.iter())
@@ -713,14 +718,14 @@ impl AuxiliaryMap for KpointMap<'_> {
         hamiltonians: &[Matrix],
     ) -> Result<(Vec<Matrix>, f64, DensityDerivative)> {
         let (mut density, derivative) = self.metric.density_with_derivative(
-            &hamiltonians[0], self.input.electrons, self.kt,
+            &hamiltonians[0], self.input.electrons, 2, self.kt,
         )?;
         density.symmetrize();
         let entropy = derivative.weighted_entropy();
         Ok((
             vec![density],
             2.0 * self.metric.spec.n_cells() as f64 * entropy,
-            DensityDerivative::Kpoint(derivative),
+            DensityDerivative::Kpoint(vec![derivative]),
         ))
     }
 
@@ -747,6 +752,78 @@ impl AuxiliaryMap for KpointMap<'_> {
             variables,
         )?;
         Ok(vec![fock])
+    }
+
+    fn variational(&self) -> bool {
+        true
+    }
+
+    fn potential(&mut self) -> &mut GeneratedSccPotential {
+        self.potential
+    }
+}
+
+/// The `k`-split filling of both spin channels, each against its own count;
+/// `−TS = n_cells Σ_σ Σ_k w_k Σ_b s(f^σ_kb)`.
+pub(crate) struct UnrestrictedKpointMap<'a> {
+    pub(crate) input: &'a UnrestrictedScfInput,
+    pub(crate) potential: &'a mut GeneratedSccPotential,
+    pub(crate) metric: super::kscf::PreparedKpointMetric<'a>,
+    pub(crate) kt: f64,
+}
+
+impl AuxiliaryMap for UnrestrictedKpointMap<'_> {
+    fn densities(
+        &mut self,
+        hamiltonians: &[Matrix],
+    ) -> Result<(Vec<Matrix>, f64, DensityDerivative)> {
+        let mut densities = Vec::with_capacity(2);
+        let mut channels = Vec::with_capacity(2);
+        let mut entropy = 0.0;
+        for (h, electrons) in hamiltonians
+            .iter()
+            .zip([self.input.alpha_electrons, self.input.beta_electrons])
+        {
+            let (mut density, derivative) =
+                self.metric.density_with_derivative(h, electrons, 1, self.kt)?;
+            density.symmetrize();
+            entropy += derivative.weighted_entropy();
+            densities.push(density);
+            channels.push(derivative);
+        }
+        Ok((
+            densities,
+            self.metric.spec.n_cells() as f64 * entropy,
+            DensityDerivative::Kpoint(channels),
+        ))
+    }
+
+    fn focks(&mut self, densities: &[Matrix]) -> Result<(Vec<Matrix>, f64)> {
+        let total = summed_spin_density(&densities[0], &densities[1])?;
+        let variables = self.potential.scc_variables_from_density(&total)?;
+        let (alpha, beta, energy) = build_generated_unrestricted_focks_for_variables(
+            self.input,
+            self.potential,
+            &densities[0],
+            &densities[1],
+            &variables,
+        )?;
+        Ok((vec![alpha, beta], energy))
+    }
+
+    fn initial_focks(
+        &mut self,
+        densities: &[Matrix],
+        variables: &GeneratedSccVariables,
+    ) -> Result<Vec<Matrix>> {
+        let (alpha, beta, _) = build_generated_unrestricted_focks_for_variables(
+            self.input,
+            self.potential,
+            &densities[0],
+            &densities[1],
+            variables,
+        )?;
+        Ok(vec![alpha, beta])
     }
 
     fn variational(&self) -> bool {

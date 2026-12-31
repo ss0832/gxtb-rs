@@ -56,7 +56,7 @@
 //! dynamic-OFX `λ` response, and it follows from ONE differentiation:
 //! `P_eff = Re P ∘ cos θ + Im P ∘ sin θ` gives `∂P_eff,μν/∂θ_μν = P_eff′_μν`
 //! termwise, so `∂E_pl/∂θ_μν = (∂E/∂P_eff)_μν P_eff′_μν = F_pl,μν P_eff′_μν`.
-//! Two facts make that legitimate where it looks suspicious. `dθ` stays
+//! Two facts make that legitimate where it may look doubtful. `dθ` stays
 //! ANTISYMMETRIC under any nuclear displacement (it is `θ` of a moved
 //! geometry), so `dP_eff = P_eff′ ∘ dθ` is a Hadamard product of two
 //! antisymmetric matrices and is therefore SYMMETRIC — which is exactly the
@@ -124,14 +124,23 @@
 //! | N1 rigid-translation covariance | 2.3389e-13 Eh/bohr |
 //! | translational sum rule `Σ_κ dE/dR_κ = 0` | 5.6091e-14 (and 1.3553e-20 for the spin-Zeeman leg alone) |
 //!
-//! # What it does NOT cover
+//! # The operator-valued phase
 //!
-//! [`crate::magnetic::LondonPhaseModel::FullOperator`], refused BY NAME at
-//! the imaginary response and magnetizability with the reason stated at the refusal: the two-contraction
-//! identity replaces the single real-slot Fock this assembly is built on, and
-//! the operator factor `W` would itself have to be differentiated with respect
-//! to the nuclear centres and the pair midpoint. Under PBC there is no
-//! London-phased Bloch Hamiltonian at all (the periodic magnetism stages).
+//! Under [`crate::magnetic::LondonPhaseModel::FullOperator`] every block is
+//! `Θ ∘ W` with `W` complex Hermitian. The populations and multipoles then
+//! carry two contractions, and two terms join the assembly above
+//! ([`crate::magnetic::field::MagneticOperatorSeeds`]):
+//!
+//! - the phase adjoint of a pair-local family is
+//!   `F^R ∘ P_eff′ − F^I ∘ P_eff`, with `F^I = ∂E/∂P_eff′`;
+//! - the operator leg `⟨∂E/∂W, d(W − W(0))/dR⟩` over the metric, the H0 scaled
+//!   overlap and anisotropy, the AES moments and the ACP rows.
+//!
+//! `tests/full_operator_gradient.rs` compares both references with
+//! directional differences of the same total energy, with s, p and d shells.
+//!
+//! A periodic cell has no London-phased Bloch Hamiltonian at a general field,
+//! so the periodic magnetism stages refuse it.
 
 use crate::error::{GxtbError, Result};
 use crate::integrals::GeneratedSccPotential;
@@ -274,8 +283,37 @@ pub fn phase_adjoint(seeds: &MagneticGeometrySeeds, overlap: &Matrix) -> Result<
             }
         }
     }
+    // (1b) The operator-valued phase also has `F^I = ∂E/∂P_eff′`, and
+    //      `∂P_eff′/∂θ = −P_eff`.
+    if let Some(operator) = seeds.full_operator.as_ref() {
+        let mut subtract = |fock: &Matrix, density: &Matrix| {
+            for mu in 0..n {
+                for nu in 0..n {
+                    out[(mu, nu)] -= fock[(mu, nu)] * density[(mu, nu)];
+                }
+            }
+        };
+        match (seeds.spin.as_ref(), operator.spin_imaginary_focks.as_ref()) {
+            (Some(spin), Some([alpha, beta])) => {
+                subtract(alpha, &spin.alpha_effective_density);
+                subtract(beta, &spin.beta_effective_density);
+            }
+            _ => subtract(&operator.imaginary_fock, &seeds.effective_density),
+        }
+    }
     // (2) The unified exchange, through the phased metric.
-    if let Some(exchange) = seeds.exchange.as_ref() {
+    if let (Some(exchange), Some(operator)) =
+        (seeds.exchange.as_ref(), seeds.full_operator.as_ref())
+    {
+        // `∂S(B)/∂θ = i S(B)` for the complete metric `S(B) = Θ ∘ W^S`.
+        let metric = phase.apply_complex(&operator.blocks.overlap);
+        for mu in 0..n {
+            for nu in 0..n {
+                out[(mu, nu)] += exchange.overlap.im[(mu, nu)] * metric.re[(mu, nu)]
+                    - exchange.overlap.re[(mu, nu)] * metric.im[(mu, nu)];
+            }
+        }
+    } else if let Some(exchange) = seeds.exchange.as_ref() {
         for mu in 0..n {
             for nu in 0..n {
                 let (cos, sin) = (phase.cos[(mu, nu)], phase.sin[(mu, nu)]);
@@ -340,6 +378,23 @@ pub fn pulay_phase_adjoint(
     for mu in 0..n {
         for nu in 0..n {
             out[(mu, nu)] = -weighted_imaginary[(mu, nu)] * overlap[(mu, nu)];
+        }
+    }
+    Ok(out)
+}
+
+/// [`pulay_phase_adjoint`] for `S(B) = Θ ∘ W` with a complex factor:
+/// `−(W_eff′ ∘ Re W − W_eff ∘ Im W)`.
+fn pulay_phase_adjoint_of_factor(
+    phase: &LondonPhase,
+    energy_weighted: &crate::magnetic::scf_complex::ComplexMatrix,
+    factor: &crate::magnetic::scf_complex::ComplexMatrix,
+) -> Result<Matrix> {
+    let mut out = pulay_phase_adjoint(phase, energy_weighted, &factor.re)?;
+    let real = phase.effective_real_density(energy_weighted);
+    for mu in 0..phase.len() {
+        for nu in 0..phase.len() {
+            out[(mu, nu)] += real[(mu, nu)] * factor.im[(mu, nu)];
         }
     }
     Ok(out)
@@ -458,73 +513,6 @@ pub fn acp_phase_gradient(
     Ok(out)
 }
 
-/// The two `T^mag` cores of one shell pair, in the SPHERICAL AO basis, built
-/// from an ARBITRARY pair of contraction-coefficient vectors.
-///
-/// The coefficient slot is what makes this reusable for the q-vSZP RESPONSE
-/// channel: substituting `dcoeff_dq` (or `dcoeff_dcn`) for one side's
-/// coefficients gives `∂(block)/∂q` (or `∂/∂CN`) exactly, because the
-/// contracted integral is LINEAR in each side's coefficient vector. That is
-/// the same construction `integrals::raw_basis_pair_response_blocks` makes for
-/// the overlap, and it is used here for the same reason: production folds the
-/// coefficient chain into the derivative buffers per shell pair, it does not
-/// apply it as a separate gradient leg.
-fn tmag_pair_blocks(
-    left: &crate::integrals::ShellBasis,
-    right: &crate::integrals::ShellBasis,
-    left_coefficients: &[f64],
-    right_coefficients: &[f64],
-    origin: [f64; 3],
-    diamagnetic: &[f64; 6],
-    paramagnetic: &[[f64; 3]; 3],
-) -> Result<(Matrix, Matrix)> {
-    use crate::formula::overlap::moment_grad_cgto_multi;
-    use crate::magnetic::giao::{DIPOLE_POWERS, SECOND_POWERS};
-
-    let left_functions = left.cartesian_functions(left_coefficients);
-    let right_functions = right.cartesian_functions(right_coefficients);
-    let (rows, cols) = (left_functions.len(), right_functions.len());
-    let mut real = Matrix::zeros(rows, cols);
-    let mut imaginary = Matrix::zeros(rows, cols);
-    let mut values = vec![0.0; SECOND_POWERS.len()];
-    for (row, lf) in left_functions.iter().enumerate() {
-        for (col, rf) in right_functions.iter().enumerate() {
-            crate::formula::overlap::moment_cgto_multi(
-                lf,
-                rf,
-                origin,
-                &SECOND_POWERS,
-                &mut values,
-            )?;
-            let mut acc = 0.0;
-            for (index, &value) in values.iter().enumerate() {
-                acc += diamagnetic[index] * value;
-            }
-            real[(row, col)] = acc;
-            // `T^I = Σ_βγ g_βγ ∂m_β/∂B_γ` (see `tmag_integral_gradient`).
-            let batch = moment_grad_cgto_multi(lf, rf, origin, &DIPOLE_POWERS)?;
-            let mut acc = 0.0;
-            for beta in 0..3 {
-                for gamma in 0..3 {
-                    acc += paramagnetic[beta][gamma] * batch.d_center_b[beta][gamma];
-                }
-            }
-            imaginary[(row, col)] = acc;
-        }
-    }
-    let real = crate::formula::diatomic::spherical_overlap_from_cartesian(
-        &real,
-        left.angular_momentum,
-        right.angular_momentum,
-    )?;
-    let imaginary = crate::formula::diatomic::spherical_overlap_from_cartesian(
-        &imaginary,
-        left.angular_momentum,
-        right.angular_momentum,
-    )?;
-    Ok((real, imaginary))
-}
-
 /// `⟨adjoint, block⟩` over one shell pair's slot of a full AO matrix.
 fn contract_pair(adjoint: &Matrix, block: &Matrix, row_offset: usize, col_offset: usize) -> f64 {
     let mut sum = 0.0;
@@ -604,264 +592,392 @@ pub fn tmag_integral_gradient(
     effective: &Matrix,
     effective_imaginary: &Matrix,
 ) -> Result<TmagIntegralGradient> {
-    use crate::formula::overlap::moment_block_second_derivatives;
-    use crate::magnetic::giao::{DIPOLE_POWERS, SECOND_POWERS, second_power_index};
+    let mut out = tmag_image_gradient(
+        potential,
+        options,
+        coordination_derivatives,
+        effective,
+        &[(field, effective_imaginary)],
+        potential.shells.len(),
+        &[[0.0; 3]],
+    )?;
+    Ok(out.remove(0))
+}
+
+/// The Cartesian components of the two cores of `T^mag` for one pair: the six
+/// second moments, and `∂m_β/∂B_γ` for `β ≠ γ` in the order of
+/// [`ANGULAR_PAIRS`].
+const TMAG_COMPONENTS: usize = 12;
+const ANGULAR_PAIRS: [(usize, usize); 6] = [(0, 1), (0, 2), (1, 0), (1, 2), (2, 0), (2, 1)];
+
+/// Contractions of component blocks: the second moments with the real
+/// density, the angular components with the imaginary density of every field.
+fn contract_components(
+    blocks: &[Matrix],
+    pair: [&crate::integrals::ShellBasis; 2],
+    effective: &Matrix,
+    fields: &[([f64; 3], &Matrix)],
+) -> Result<Vec<[f64; TMAG_COMPONENTS]>> {
+    let mut out = vec![[0.0; TMAG_COMPONENTS]; fields.len()];
+    for (component, block) in blocks.iter().enumerate() {
+        let block = crate::formula::diatomic::spherical_overlap_from_cartesian(
+            block,
+            pair[0].angular_momentum,
+            pair[1].angular_momentum,
+        )?;
+        let contract =
+            |density: &Matrix| contract_pair(density, &block, pair[0].ao_offset, pair[1].ao_offset);
+        if component < 6 {
+            let value = contract(effective);
+            for row in &mut out {
+                row[component] = value;
+            }
+        } else {
+            for (row, (_, density)) in out.iter_mut().zip(fields) {
+                row[component] = contract(density);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// `∂/∂B_axis` of a contracted Gaussian with the centre `B`.
+fn centre_derivative(
+    function: &crate::formula::overlap::ContractedGaussian,
+    axis: usize,
+) -> crate::formula::overlap::ContractedGaussian {
+    use crate::formula::overlap::cartesian_primitive_normalization;
+    let mut primitives = Vec::with_capacity(2 * function.primitives.len());
+    for primitive in &function.primitives {
+        let norm = cartesian_primitive_normalization(primitive.exponent, primitive.angular);
+        let mut shifted = |angular: [usize; 3], factor: f64| {
+            let mut term = *primitive;
+            term.angular = angular;
+            term.coefficient *=
+                factor * norm / cartesian_primitive_normalization(primitive.exponent, angular);
+            primitives.push(term);
+        };
+        let mut angular = primitive.angular;
+        angular[axis] += 1;
+        shifted(angular, 2.0 * primitive.exponent);
+        if primitive.angular[axis] > 0 {
+            let mut angular = primitive.angular;
+            angular[axis] -= 1;
+            shifted(angular, -(primitive.angular[axis] as f64));
+        }
+    }
+    crate::formula::overlap::ContractedGaussian {
+        center: function.center,
+        primitives,
+    }
+}
+
+/// The weights of the components in `T^mag` of a field.
+fn component_weights(field: [f64; 3]) -> [f64; TMAG_COMPONENTS] {
+    use crate::magnetic::giao::second_power_index;
+    let square = field[0] * field[0] + field[1] * field[1] + field[2] * field[2];
+    let diamagnetic = 1.0 / (8.0 * SPEED_OF_LIGHT_AU * SPEED_OF_LIGHT_AU);
+    let mut out = [0.0; TMAG_COMPONENTS];
+    for a in 0..3 {
+        for b in 0..3 {
+            let diagonal = if a == b { square } else { 0.0 };
+            out[second_power_index(a, b)] += diamagnetic * (diagonal - field[a] * field[b]);
+        }
+    }
+    for (slot, &(b, c)) in ANGULAR_PAIRS.iter().enumerate() {
+        out[6 + slot] = (0..3)
+            .map(|a| field[a] * levi_civita(a, b, c) / (2.0 * SPEED_OF_LIGHT_AU))
+            .sum();
+    }
+    out
+}
+
+/// [`tmag_integral_gradient`] of several fields with their imaginary
+/// densities. In a crystal the pairs are those of the first `rows` shells with
+/// every shell moved by each of the lattice `translations`, which include
+/// zero.
+pub(super) fn tmag_image_gradient(
+    potential: &GeneratedSccPotential,
+    options: &crate::integrals::GeneratedScfOptions,
+    coordination_derivatives: &[Vec<[f64; 3]>],
+    effective: &Matrix,
+    fields: &[([f64; 3], &Matrix)],
+    rows: usize,
+    translations: &[[f64; 3]],
+) -> Result<Vec<TmagIntegralGradient>> {
+    use crate::formula::overlap::{ContractedGaussian, moment_grad_cgto_multi};
+    use crate::magnetic::giao::{DIPOLE_POWERS, SECOND_POWERS};
+    use rayon::prelude::*;
 
     let nat = potential.molecule.len();
     let nao = potential.overlap.nrows();
-    if effective.nrows() != nao || effective_imaginary.nrows() != nao {
-        return Err(GxtbError::DimensionMismatch {
-            context: "T^mag integral gradient adjoints".to_string(),
-            expected: format!("two {nao}x{nao} effective densities"),
-            actual: format!(
-                "{}x{} and {}x{}",
-                effective.nrows(),
-                effective.ncols(),
-                effective_imaginary.nrows(),
-                effective_imaginary.ncols()
-            ),
-        });
-    }
-
-    // The two coefficient tables, in the SAME combinations `tmag_blocks` uses.
-    let field_square = field[0] * field[0] + field[1] * field[1] + field[2] * field[2];
-    let diamagnetic_scale = 1.0 / (8.0 * SPEED_OF_LIGHT_AU * SPEED_OF_LIGHT_AU);
-    let mut diamagnetic = [0.0_f64; 6];
-    for alpha in 0..3 {
-        for beta in 0..3 {
-            let weight = if alpha == beta {
-                field_square - field[alpha] * field[beta]
-            } else {
-                -field[alpha] * field[beta]
-            };
-            diamagnetic[second_power_index(alpha, beta)] += diamagnetic_scale * weight;
+    for matrix in std::iter::once(effective).chain(fields.iter().map(|(_, matrix)| *matrix)) {
+        if matrix.nrows() != nao || matrix.ncols() != nao {
+            return Err(GxtbError::DimensionMismatch {
+                context: "T^mag integral gradient adjoints".to_string(),
+                expected: format!("{nao}x{nao} effective densities"),
+                actual: format!("{}x{}", matrix.nrows(), matrix.ncols()),
+            });
         }
     }
-    let mut paramagnetic = [[0.0_f64; 3]; 3];
-    let scale = 1.0 / (2.0 * SPEED_OF_LIGHT_AU);
-    for alpha in 0..3 {
-        if field[alpha] == 0.0 {
-            continue;
-        }
-        for beta in 0..3 {
-            for gamma in 0..3 {
-                let eps = levi_civita(alpha, beta, gamma);
-                if eps != 0.0 {
-                    paramagnetic[beta][gamma] += scale * field[alpha] * eps;
-                }
-            }
-        }
-    }
-
-    let mut out = vec![[0.0_f64; 3]; nat];
-    let mut midpoint_channel = vec![[0.0_f64; 3]; nat];
-    let mut coefficient_channel = vec![[0.0_f64; 3]; nat];
     let shells = &potential.shells;
-    for left in shells.iter() {
-        for right in shells.iter() {
-            let origin = [
-                0.5 * (left.center[0] + right.center[0]),
-                0.5 * (left.center[1] + right.center[1]),
-                0.5 * (left.center[2] + right.center[2]),
-            ];
-            let left_functions = left.cartesian_functions(&left.coefficients);
-            let right_functions = right.cartesian_functions(&right.coefficients);
-            let (rows, cols) = (left_functions.len(), right_functions.len());
-            // Cartesian derivative blocks, one per (slot, axis) with the slots
-            // `A`, `B`, `O` kept SEPARATE — the midpoint chain rule below is
-            // what mixes them, and mixing them earlier is how the `½ ∂/∂O`
-            // halves get lost.
-            let mut real: [[Matrix; 3]; 3] =
-                std::array::from_fn(|_| std::array::from_fn(|_| Matrix::zeros(rows, cols)));
-            let mut imaginary: [[Matrix; 3]; 3] =
-                std::array::from_fn(|_| std::array::from_fn(|_| Matrix::zeros(rows, cols)));
-            for (row, lf) in left_functions.iter().enumerate() {
-                for (col, rf) in right_functions.iter().enumerate() {
-                    let batch = crate::formula::overlap::moment_grad_cgto_multi(
-                        lf,
-                        rf,
-                        origin,
-                        &SECOND_POWERS,
-                    )?;
-                    for axis in 0..3 {
-                        let mut da = 0.0;
-                        let mut db = 0.0;
-                        let mut r#do = 0.0;
-                        for index in 0..SECOND_POWERS.len() {
-                            let weight = diamagnetic[index];
-                            if weight == 0.0 {
-                                continue;
-                            }
-                            da += weight * batch.d_center_a[index][axis];
-                            db += weight * batch.d_center_b[index][axis];
-                            r#do += weight * batch.d_origin[index][axis];
-                        }
-                        real[0][axis][(row, col)] = da;
-                        real[1][axis][(row, col)] = db;
-                        real[2][axis][(row, col)] = r#do;
+    let cutoff = crate::integrals::periodic_band_cutoff(shells);
+    let weights: Vec<[f64; TMAG_COMPONENTS]> = fields
+        .iter()
+        .map(|(field, _)| component_weights(*field))
+        .collect();
+    let combine = |components: &[[f64; TMAG_COMPONENTS]]| -> Vec<f64> {
+        components
+            .iter()
+            .zip(&weights)
+            .map(|(row, weights)| row.iter().zip(weights).map(|(a, b)| a * b).sum())
+            .collect()
+    };
+
+    /// Per field: the direct forces of the pairs, their midpoint halves, and
+    /// the contractions with the coefficient derivatives `[q, CN]` by shell.
+    struct Partial {
+        direct: Vec<[f64; 3]>,
+        midpoint: Vec<[f64; 3]>,
+        response: Vec<[f64; 2]>,
+    }
+    let empty = || -> Vec<Partial> {
+        fields
+            .iter()
+            .map(|_| Partial {
+                direct: vec![[0.0; 3]; nat],
+                midpoint: vec![[0.0; 3]; nat],
+                response: vec![[0.0; 2]; shells.len()],
+            })
+            .collect()
+    };
+    let have_dq = options.initial_charge_derivatives.is_some();
+    let row = |left_index: usize| -> Result<Vec<Partial>> {
+        let left = &shells[left_index];
+        let mut out = empty();
+        for right_index in 0..shells.len() {
+            for translation in translations {
+                let mut moved = shells[right_index].clone();
+                for axis in 0..3 {
+                    moved.center[axis] += translation[axis];
+                }
+                let right = &moved;
+                if translations.len() > 1 {
+                    let distance2 = (0..3)
+                        .map(|axis| (right.center[axis] - left.center[axis]).powi(2))
+                        .sum::<f64>();
+                    if !crate::integrals::band_pair_image_included(
+                        left,
+                        right,
+                        *translation == [0.0; 3] && right_index < rows,
+                        distance2.sqrt(),
+                        distance2,
+                        cutoff,
+                    ) {
+                        continue;
                     }
-                    for (beta, power) in DIPOLE_POWERS.iter().enumerate() {
-                        if paramagnetic[beta].iter().all(|value| *value == 0.0) {
-                            continue;
-                        }
-                        let second = moment_block_second_derivatives(lf, rf, origin, *power)?;
+                }
+                let origin: [f64; 3] =
+                    std::array::from_fn(|axis| 0.5 * (left.center[axis] + right.center[axis]));
+                let left_functions = left.cartesian_functions(&left.coefficients);
+                let right_functions = right.cartesian_functions(&right.coefficients);
+                let (nrows, ncols) = (left_functions.len(), right_functions.len());
+                let slopes: Vec<[ContractedGaussian; 3]> = right_functions
+                    .iter()
+                    .map(|ket| std::array::from_fn(|gamma| centre_derivative(ket, gamma)))
+                    .collect();
+                // Derivatives with respect to `A`, `B` and `O`, which stay
+                // separate until the midpoint chain rule below.
+                let mut blocks: [[Vec<Matrix>; 3]; 3] = std::array::from_fn(|_| {
+                    std::array::from_fn(|_| vec![Matrix::zeros(nrows, ncols); TMAG_COMPONENTS])
+                });
+                for (r, lf) in left_functions.iter().enumerate() {
+                    for (c, rf) in right_functions.iter().enumerate() {
+                        let batch = moment_grad_cgto_multi(lf, rf, origin, &SECOND_POWERS)?;
                         for axis in 0..3 {
-                            let mut da = 0.0;
-                            let mut db = 0.0;
-                            let mut r#do = 0.0;
-                            for gamma in 0..3 {
-                                let weight = paramagnetic[beta][gamma];
-                                if weight == 0.0 {
+                            for index in 0..SECOND_POWERS.len() {
+                                blocks[0][axis][index][(r, c)] = batch.d_center_a[index][axis];
+                                blocks[1][axis][index][(r, c)] = batch.d_center_b[index][axis];
+                                blocks[2][axis][index][(r, c)] = batch.d_origin[index][axis];
+                            }
+                        }
+                        for (gamma, ket) in slopes[c].iter().enumerate() {
+                            let batch = moment_grad_cgto_multi(lf, ket, origin, &DIPOLE_POWERS)?;
+                            for (slot, &(beta, g)) in ANGULAR_PAIRS.iter().enumerate() {
+                                if g != gamma {
                                     continue;
                                 }
-                                da += weight * second.h_ab[axis][gamma];
-                                db += weight * second.h_bb[axis][gamma];
-                                r#do += weight * second.h_bo[gamma][axis];
+                                for axis in 0..3 {
+                                    blocks[0][axis][6 + slot][(r, c)] =
+                                        batch.d_center_a[beta][axis];
+                                    blocks[1][axis][6 + slot][(r, c)] =
+                                        batch.d_center_b[beta][axis];
+                                    blocks[2][axis][6 + slot][(r, c)] = batch.d_origin[beta][axis];
+                                }
                             }
-                            imaginary[0][axis][(row, col)] += da;
-                            imaginary[1][axis][(row, col)] += db;
-                            imaginary[2][axis][(row, col)] += r#do;
+                        }
+                    }
+                }
+                // The midpoint chain rule. The `½ ∂/∂O` halves are ALSO recorded
+                // on their own, because they are the channel no other g-xTB
+                // derivative family has and a caller is entitled to see how large
+                // the term is rather than to trust that it was not dropped.
+                for axis in 0..3 {
+                    let slots: [Vec<f64>; 3] = {
+                        let mut values = [Vec::new(), Vec::new(), Vec::new()];
+                        for (slot, value) in values.iter_mut().enumerate() {
+                            *value = combine(&contract_components(
+                                &blocks[slot][axis],
+                                [left, right],
+                                effective,
+                                fields,
+                            )?);
+                        }
+                        values
+                    };
+                    for (field, part) in out.iter_mut().enumerate() {
+                        let half = 0.5 * slots[2][field];
+                        part.direct[left.atom_index][axis] += slots[0][field] + half;
+                        part.direct[right.atom_index][axis] += slots[1][field] + half;
+                        part.midpoint[left.atom_index][axis] += half;
+                        part.midpoint[right.atom_index][axis] += half;
+                    }
+                }
+
+                // The q-vSZP coefficient response: the same blocks with
+                // `∂c/∂q` or `∂c/∂CN` in the place of one side's coefficients.
+                let mut respond =
+                    |shell: usize, channel: usize, bra: &[f64], ket: &[f64]| -> Result<()> {
+                        let bra = left.cartesian_functions(bra);
+                        let ket = right.cartesian_functions(ket);
+                        let mut blocks = vec![Matrix::zeros(nrows, ncols); TMAG_COMPONENTS];
+                        let mut values = vec![0.0; SECOND_POWERS.len()];
+                        for (r, lf) in bra.iter().enumerate() {
+                            for (c, rf) in ket.iter().enumerate() {
+                                crate::formula::overlap::moment_cgto_multi(
+                                    lf,
+                                    rf,
+                                    origin,
+                                    &SECOND_POWERS,
+                                    &mut values,
+                                )?;
+                                for (block, value) in blocks.iter_mut().zip(&values) {
+                                    block[(r, c)] = *value;
+                                }
+                                let batch = moment_grad_cgto_multi(lf, rf, origin, &DIPOLE_POWERS)?;
+                                for (slot, &(b, gamma)) in ANGULAR_PAIRS.iter().enumerate() {
+                                    blocks[6 + slot][(r, c)] = batch.d_center_b[b][gamma];
+                                }
+                            }
+                        }
+                        let values = combine(&contract_components(
+                            &blocks,
+                            [left, right],
+                            effective,
+                            fields,
+                        )?);
+                        for (part, value) in out.iter_mut().zip(values) {
+                            part.response[shell][channel] += value;
+                        }
+                        Ok(())
+                    };
+                let nonzero = |values: &[f64]| values.iter().any(|value| *value != 0.0);
+                if have_dq && nonzero(&left.response.dcoeff_dq) {
+                    respond(left_index, 0, &left.response.dcoeff_dq, &right.coefficients)?;
+                }
+                if nonzero(&left.response.dcoeff_dcn) {
+                    respond(
+                        left_index,
+                        1,
+                        &left.response.dcoeff_dcn,
+                        &right.coefficients,
+                    )?;
+                }
+                if have_dq && nonzero(&right.response.dcoeff_dq) {
+                    respond(
+                        right_index,
+                        0,
+                        &left.coefficients,
+                        &right.response.dcoeff_dq,
+                    )?;
+                }
+                if nonzero(&right.response.dcoeff_dcn) {
+                    respond(
+                        right_index,
+                        1,
+                        &left.coefficients,
+                        &right.response.dcoeff_dcn,
+                    )?;
+                }
+            }
+        }
+        Ok(out)
+    };
+    // Collected in the order of the shells, so the sum does not depend on the
+    // threads.
+    let parts = (0..rows)
+        .into_par_iter()
+        .map(row)
+        .collect::<Result<Vec<_>>>()?;
+    let mut total = empty();
+    for part in parts {
+        for (sum, part) in total.iter_mut().zip(part) {
+            for (a, b) in [
+                (&mut sum.direct, &part.direct),
+                (&mut sum.midpoint, &part.midpoint),
+            ] {
+                for (a, b) in a.iter_mut().flatten().zip(b.iter().flatten()) {
+                    *a += b;
+                }
+            }
+            for (a, b) in sum
+                .response
+                .iter_mut()
+                .flatten()
+                .zip(part.response.iter().flatten())
+            {
+                *a += b;
+            }
+        }
+    }
+    Ok(total
+        .into_iter()
+        .map(|sum| {
+            let mut coefficient_channel = vec![[0.0_f64; 3]; nat];
+            for (shell, &[charge, coordination]) in shells.iter().zip(&sum.response) {
+                for (moved, forces) in coefficient_channel.iter_mut().enumerate() {
+                    for (axis, force) in forces.iter_mut().enumerate() {
+                        if charge != 0.0 {
+                            *force += charge
+                                * crate::integrals::response_scalar_dq(shell, moved, axis, options);
+                        }
+                        if coordination != 0.0 {
+                            *force += coordination
+                                * crate::integrals::response_scalar_dcn(
+                                    shell,
+                                    moved,
+                                    axis,
+                                    coordination_derivatives,
+                                );
                         }
                     }
                 }
             }
-            // Spherical transform (a real linear map, so it acts on each
-            // derivative channel independently) and contraction.
-            let mut slot = [[0.0_f64; 3]; 3];
-            for which in 0..3 {
-                for axis in 0..3 {
-                    let real_block = crate::formula::diatomic::spherical_overlap_from_cartesian(
-                        &real[which][axis],
-                        left.angular_momentum,
-                        right.angular_momentum,
-                    )?;
-                    let imaginary_block =
-                        crate::formula::diatomic::spherical_overlap_from_cartesian(
-                            &imaginary[which][axis],
-                            left.angular_momentum,
-                            right.angular_momentum,
-                        )?;
-                    slot[which][axis] =
-                        contract_pair(effective, &real_block, left.ao_offset, right.ao_offset)
-                            + contract_pair(
-                                effective_imaginary,
-                                &imaginary_block,
-                                left.ao_offset,
-                                right.ao_offset,
-                            );
-                }
+            let mut total = sum.direct;
+            for (a, b) in total
+                .iter_mut()
+                .flatten()
+                .zip(coefficient_channel.iter().flatten())
+            {
+                *a += b;
             }
-            // The midpoint chain rule. The `½ ∂/∂O` halves are ALSO recorded
-            // on their own, because they are the channel no other g-xTB
-            // derivative family has and a caller is entitled to see how large
-            // the term is rather than to trust that it was not dropped.
-            for axis in 0..3 {
-                out[left.atom_index][axis] += slot[0][axis] + 0.5 * slot[2][axis];
-                out[right.atom_index][axis] += slot[1][axis] + 0.5 * slot[2][axis];
-                midpoint_channel[left.atom_index][axis] += 0.5 * slot[2][axis];
-                midpoint_channel[right.atom_index][axis] += 0.5 * slot[2][axis];
+            TmagIntegralGradient {
+                total,
+                midpoint_channel: sum.midpoint,
+                coefficient_channel,
             }
-
-            // The q-vSZP coefficient response, folded per pair.
-            let have_dq = options.initial_charge_derivatives.is_some();
-            let mut response: [Option<f64>; 4] = [None; 4];
-            let fill = |index: usize,
-                        left_coefficients: &[f64],
-                        right_coefficients: &[f64],
-                        response: &mut [Option<f64>; 4]|
-             -> Result<()> {
-                let (real_block, imaginary_block) = tmag_pair_blocks(
-                    left,
-                    right,
-                    left_coefficients,
-                    right_coefficients,
-                    origin,
-                    &diamagnetic,
-                    &paramagnetic,
-                )?;
-                response[index] = Some(
-                    contract_pair(effective, &real_block, left.ao_offset, right.ao_offset)
-                        + contract_pair(
-                            effective_imaginary,
-                            &imaginary_block,
-                            left.ao_offset,
-                            right.ao_offset,
-                        ),
-                );
-                Ok(())
-            };
-            if have_dq && left.response.dcoeff_dq.iter().any(|value| *value != 0.0) {
-                fill(
-                    0,
-                    &left.response.dcoeff_dq,
-                    &right.coefficients,
-                    &mut response,
-                )?;
-            }
-            if left.response.dcoeff_dcn.iter().any(|value| *value != 0.0) {
-                fill(
-                    1,
-                    &left.response.dcoeff_dcn,
-                    &right.coefficients,
-                    &mut response,
-                )?;
-            }
-            if have_dq && right.response.dcoeff_dq.iter().any(|value| *value != 0.0) {
-                fill(
-                    2,
-                    &left.coefficients,
-                    &right.response.dcoeff_dq,
-                    &mut response,
-                )?;
-            }
-            if right.response.dcoeff_dcn.iter().any(|value| *value != 0.0) {
-                fill(
-                    3,
-                    &left.coefficients,
-                    &right.response.dcoeff_dcn,
-                    &mut response,
-                )?;
-            }
-            for moved in 0..nat {
-                for axis in 0..3 {
-                    let mut value = 0.0;
-                    if let Some(block) = response[0] {
-                        value += block
-                            * crate::integrals::response_scalar_dq(left, moved, axis, options);
-                    }
-                    if let Some(block) = response[1] {
-                        value += block
-                            * crate::integrals::response_scalar_dcn(
-                                left,
-                                moved,
-                                axis,
-                                coordination_derivatives,
-                            );
-                    }
-                    if let Some(block) = response[2] {
-                        value += block
-                            * crate::integrals::response_scalar_dq(right, moved, axis, options);
-                    }
-                    if let Some(block) = response[3] {
-                        value += block
-                            * crate::integrals::response_scalar_dcn(
-                                right,
-                                moved,
-                                axis,
-                                coordination_derivatives,
-                            );
-                    }
-                    out[moved][axis] += value;
-                    coefficient_channel[moved][axis] += value;
-                }
-            }
-        }
-    }
-    Ok(TmagIntegralGradient {
-        total: out,
-        midpoint_channel,
-        coefficient_channel,
-    })
+        })
+        .collect())
 }
 
 /// [`tmag_integral_gradient`]'s result, with the two channels a reader cannot
@@ -919,6 +1035,19 @@ pub fn acp_projector_overlap_adjoint(
     angles: &Matrix,
     density: &crate::magnetic::scf_complex::ComplexMatrix,
 ) -> Result<Matrix> {
+    let [real, _] = acp_projector_factor_adjoints(rows, weights, angles, density)?;
+    Ok(real)
+}
+
+/// The adjoints of BOTH channels of a complex projector factor `W^V`, with
+/// `u = e^{iφ} W^V`: `∂E/∂Re W^V = ā cos φ + b̄ sin φ` and
+/// `∂E/∂Im W^V = b̄ cos φ − ā sin φ`.
+fn acp_projector_factor_adjoints(
+    rows: &crate::magnetic::scf_complex::ComplexMatrix,
+    weights: &[f64],
+    angles: &Matrix,
+    density: &crate::magnetic::scf_complex::ComplexMatrix,
+) -> Result<[Matrix; 2]> {
     let projectors = rows.nrows();
     let nao = rows.ncols();
     if density.nrows() != nao
@@ -943,6 +1072,7 @@ pub fn acp_projector_overlap_adjoint(
         });
     }
     let mut out = Matrix::zeros(projectors, nao);
+    let mut imaginary = Matrix::zeros(projectors, nao);
     for projector in 0..projectors {
         let weight = weights[projector];
         if weight == 0.0 {
@@ -961,9 +1091,10 @@ pub fn acp_projector_overlap_adjoint(
             let b_bar = 2.0 * weight * acc_b;
             let (sin, cos) = angles[(projector, mu)].sin_cos();
             out[(projector, mu)] = a_bar * cos + b_bar * sin;
+            imaginary[(projector, mu)] = b_bar * cos - a_bar * sin;
         }
     }
-    Ok(out)
+    Ok([out, imaginary])
 }
 
 /// The three-centre ACP phase table `φ_{Pμ} = (1/2c) B·(R_P × R_μ)`.
@@ -1028,7 +1159,7 @@ pub fn electronic_state_at_density(
     density: &Matrix,
     energy_weighted: Matrix,
 ) -> Result<crate::calculator::ElectronicState> {
-    electronic_state_at_density_inner(state, density, energy_weighted, None)
+    electronic_state_at_density_inner(state, density, energy_weighted, None, None)
 }
 
 /// [`electronic_state_at_density`] for a COLLINEAR OPEN-SHELL state: the same
@@ -1064,6 +1195,7 @@ pub fn electronic_state_at_spin_densities(
         density,
         energy_weighted,
         Some((alpha_density, beta_density)),
+        None,
     )
 }
 
@@ -1072,6 +1204,7 @@ fn electronic_state_at_density_inner(
     density: &Matrix,
     energy_weighted: Matrix,
     channels: Option<(&Matrix, &Matrix)>,
+    operator: Option<&MagneticGeometrySeeds>,
 ) -> Result<crate::calculator::ElectronicState> {
     // The options the CYCLE ran with, never a caller's copy: they carry the
     // derived `initial_charge_derivatives` that drives the q-vSZP coefficient
@@ -1082,9 +1215,21 @@ fn electronic_state_at_density_inner(
     let nat = potential.molecule.len();
     let mut out = state.electronic_state.clone();
 
-    let shell_charges = potential.charge_shell_charges_for_density(density)?;
-    let atomic_charges =
-        crate::scf::mulliken_atomic_charges(&shell_charges, &potential.shell_atoms, nat)?;
+    // Under the operator-valued phase the populations and multipoles carry the
+    // second contraction `⟨P_eff′, Im W⟩`, so they come from the Hamiltonian
+    // evaluation. The derivative tables below are those of the production
+    // blocks at `P_eff`; the operator leg supplies the rest.
+    let (shell_charges, atomic_charges) = match operator {
+        Some(seeds) => (
+            seeds.variables.shell_charges.clone(),
+            seeds.variables.atomic_charges.clone(),
+        ),
+        None => {
+            let shell = potential.charge_shell_charges_for_density(density)?;
+            let atomic = crate::scf::mulliken_atomic_charges(&shell, &potential.shell_atoms, nat)?;
+            (shell, atomic)
+        }
+    };
     out.density = Some(density.clone());
     out.atomic_charges = Some(atomic_charges.clone());
     out.charge_shell_charges = Some(shell_charges.clone());
@@ -1138,7 +1283,7 @@ fn electronic_state_at_density_inner(
                     .to_string(),
             )
         })?;
-        let (multipoles, derivatives) =
+        let (mut multipoles, derivatives) =
             crate::integrals::build_aes_atomic_multipoles_with_derivatives(
                 aes_parameters,
                 &potential.molecule,
@@ -1153,6 +1298,12 @@ fn electronic_state_at_density_inner(
                 options,
                 options.include_derivative_buffers,
             )?;
+        if let Some(seeds) = operator {
+            multipoles.dipoles.clone_from(&seeds.variables.dipoles);
+            multipoles
+                .quadrupoles
+                .clone_from(&seeds.variables.quadrupoles);
+        }
         out.aes_atomic_multipoles = Some(multipoles);
         out.aes_atomic_multipole_derivatives = derivatives;
     }
@@ -1169,6 +1320,12 @@ fn electronic_state_at_density_inner(
                 &potential.ao_shell,
                 shells,
             )?);
+            if let Some(magnetization) = operator
+                .and_then(|seeds| seeds.full_operator.as_ref())
+                .and_then(|operator| operator.shell_magnetization.as_ref())
+            {
+                out.spin_moments = Some(magnetization.clone());
+            }
             // Rebuilt, never inherited: `spin_moment_derivatives` on the
             // incoming state is `d/dR` of the ZERO-FIELD magnetization, and
             // `calculate` prefers a stored table over recomputing one, so
@@ -1204,7 +1361,7 @@ fn electronic_state_at_density_inner(
 /// and the correction is exactly `0.0` at `B = 0` because the two adjoint sets
 /// are then bit-identical.
 #[allow(clippy::too_many_arguments)]
-fn exchange_integral_gradient(
+pub(super) fn exchange_integral_gradient(
     state: &crate::calculator::ElectronicState,
     ao_shell: &[usize],
     shell_rep: &[usize],
@@ -1304,11 +1461,7 @@ fn exchange_integral_gradient(
 ///
 /// # Errors
 ///
-/// - [`GxtbError::NotImplemented`] the periodic magnetism stages under PBC and the imaginary-response stage under
-///   [`crate::magnetic::LondonPhaseModel::FullOperator`] — both raised by
-///   [`crate::magnetic::magnetic_geometry_seeds`], which is what they are
-///   statements about (the seeds carry one phase model and, for the full
-///   operator, would need a second adjoint `∂E/∂P_eff′`);
+/// - [`GxtbError::InvalidInput`] for a periodic cell;
 /// - [`GxtbError::InvalidInput`] when the state carries no derivative buffers
 ///   (a gradient cannot be assembled from a state that was not asked to build
 ///   them), or when the state is unrestricted — statements about the INPUT,
@@ -1357,7 +1510,7 @@ pub fn magnetic_field_gradient(
 /// makes `Re tr(P^σ S(B))` exactly `N_σ`), so the term contributes nothing to
 /// the total gradient — and an implementation that dropped it ENTIRELY would
 /// still be right. What it cannot do is drop HALF of it, and half is exactly
-/// what a careless implementation drops: the Pulay half arrives whether or not
+/// what is easily dropped: the Pulay half arrives whether or not
 /// anyone asked for it, because the shift is inside every `ε^σ` and therefore
 /// inside `W = W^α + W^β`. Both halves are built here, reported separately
 /// ([`MagneticGradient::zeeman_integral_leg`],
@@ -1370,7 +1523,7 @@ pub fn magnetic_field_gradient(
 /// # Errors
 ///
 /// The same set as [`magnetic_field_gradient`], minus the open-shell routing
-/// statement: PBC and `FullOperator` are refused by name, a state without
+/// statement: PBC is refused by name, a state without
 /// derivative buffers is an [`GxtbError::InvalidInput`], and a state whose
 /// evaluation records no [`crate::magnetic::MagneticSpinSeeds`] is one too.
 #[allow(clippy::too_many_arguments)]
@@ -1446,6 +1599,7 @@ fn assemble_magnetic_gradient(
     density: &crate::magnetic::scf_complex::ComplexMatrix,
     energy_weighted: &crate::magnetic::scf_complex::ComplexMatrix,
 ) -> Result<MagneticGradient> {
+    state.scc_options.refuse_moving_shifts("the forces in a finite magnetic field")?;
     use crate::magnetic::scf_complex::ComplexMatrix;
 
     let options = &state.scc_options;
@@ -1462,16 +1616,16 @@ fn assemble_magnetic_gradient(
     //     it, so production takes its own `2(E_x[P^α] + E_x[P^β])` exchange and
     //     its own spin-polarization gradient at the finite-`B` magnetization.
     let effective_weighted = phase.effective_real_density(energy_weighted);
-    let refilled = match seeds.spin.as_ref() {
-        None => electronic_state_at_density(state, &seeds.effective_density, effective_weighted)?,
-        Some(spin) => electronic_state_at_spin_densities(
-            state,
-            &seeds.effective_density,
-            &spin.alpha_effective_density,
-            &spin.beta_effective_density,
-            effective_weighted,
-        )?,
-    };
+    let refilled = electronic_state_at_density_inner(
+        state,
+        &seeds.effective_density,
+        effective_weighted,
+        seeds
+            .spin
+            .as_ref()
+            .map(|spin| (&spin.alpha_effective_density, &spin.beta_effective_density)),
+        seeds.full_operator.is_some().then_some(&seeds),
+    )?;
     let base = calculator.calculate(&molecule, &refilled)?;
     let mut gradient = base.gradient.clone();
     // THE ENERGY THIS GRADIENT IS THE DERIVATIVE OF, assembled from the same
@@ -1479,6 +1633,7 @@ fn assemble_magnetic_gradient(
     // contains swapped for the phased ones and the declared `T^mag` added. At
     // `B = 0` every swap is a no-op and this is production's total energy.
     let mut total_energy = base.energy.total();
+    let mut operator_core_energy = 0.0;
 
     // (2) The exchange correction.
     let mut exchange_correction = vec![[0.0_f64; 3]; nat];
@@ -1615,6 +1770,7 @@ fn assemble_magnetic_gradient(
     // (3) The ACP correction and its own phase leg.
     let mut acp_correction = vec![[0.0_f64; 3]; nat];
     let mut acp_phase = vec![[0.0_f64; 3]; nat];
+    let mut acp_factor_adjoints = None;
     if let (Some(projectors), Some(stored), Some(derivatives)) = (
         seeds.acp.as_ref(),
         potential.acp_projector_overlap.as_ref(),
@@ -1628,19 +1784,23 @@ fn assemble_magnetic_gradient(
         let centers: Vec<[f64; 3]> = owners.iter().map(|(_, center)| *center).collect();
         let atoms: Vec<usize> = owners.iter().map(|(atom, _)| *atom).collect();
         let angles = acp_phase_angles(&centers, &phase.ao_center, field);
+        let factor = seeds
+            .full_operator
+            .as_ref()
+            .and_then(|operator| operator.blocks.acp_rows.as_ref());
         // The angle table is rebuilt here, so it is ASSERTED against the rows
         // the Hamiltonian actually used rather than assumed to match them.
         let mut defect = 0.0_f64;
         for projector in 0..stored.nrows() {
             for mu in 0..stored.ncols() {
                 let (sin, cos) = angles[(projector, mu)].sin_cos();
+                let (re, im) = match factor {
+                    Some(w) => (w.re[(projector, mu)], w.im[(projector, mu)]),
+                    None => (stored[(projector, mu)], 0.0),
+                };
                 defect = defect
-                    .max(
-                        (stored[(projector, mu)] * cos - projectors.rows.re[(projector, mu)]).abs(),
-                    )
-                    .max(
-                        (stored[(projector, mu)] * sin - projectors.rows.im[(projector, mu)]).abs(),
-                    );
+                    .max((re * cos - im * sin - projectors.rows.re[(projector, mu)]).abs())
+                    .max((re * sin + im * cos - projectors.rows.im[(projector, mu)]).abs());
             }
         }
         if defect > 1.0e-12 {
@@ -1652,8 +1812,8 @@ fn assemble_magnetic_gradient(
                  against the wrong centres"
             )));
         }
-        let complex_adjoint =
-            acp_projector_overlap_adjoint(&projectors.rows, &projectors.weights, &angles, density)?;
+        let [complex_adjoint, imaginary_adjoint] =
+            acp_projector_factor_adjoints(&projectors.rows, &projectors.weights, &angles, density)?;
         let real_adjoint = acp_projector_overlap_adjoint(
             &ComplexMatrix::from_real(stored.clone()),
             &projectors.weights,
@@ -1674,6 +1834,9 @@ fn assemble_magnetic_gradient(
             for axis in 0..3 {
                 acp_correction[atom][axis] = complex_leg[atom][axis] - real_leg[atom][axis];
             }
+        }
+        if factor.is_some() {
+            acp_factor_adjoints = Some([complex_adjoint, imaginary_adjoint]);
         }
         // The REAL ACP energy production's assembly already counted, at the
         // same `P_eff` and through the same routine, so the swap is exact.
@@ -1699,7 +1862,14 @@ fn assemble_magnetic_gradient(
     // (4) The PAIR-PHASE legs: pair-local + exchange metric + `T^mag`, plus
     //     the Pulay row, all through one `∂θ/∂R` contraction.
     let mut adjoint = phase_adjoint(&seeds, overlap)?;
-    let pulay = pulay_phase_adjoint(phase, energy_weighted, overlap)?;
+    let metric_factor = seeds
+        .full_operator
+        .as_ref()
+        .map(|operator| &operator.blocks.overlap);
+    let pulay = match metric_factor {
+        None => pulay_phase_adjoint(phase, energy_weighted, overlap)?,
+        Some(factor) => pulay_phase_adjoint_of_factor(phase, energy_weighted, factor)?,
+    };
     adjoint.add_assign(&pulay)?;
     let phase_leg = phase_angle_gradient(&adjoint, &phase.ao_center, &ao_atom, field, nat)?;
 
@@ -1769,8 +1939,13 @@ fn assemble_magnetic_gradient(
             let mut phase_adjoint_zeeman = Matrix::zeros(overlap.nrows(), overlap.ncols());
             for mu in 0..overlap.nrows() {
                 for nu in 0..overlap.ncols() {
-                    phase_adjoint_zeeman[(mu, nu)] =
-                        imaginary_adjoint[(mu, nu)] * overlap[(mu, nu)];
+                    phase_adjoint_zeeman[(mu, nu)] = match metric_factor {
+                        None => imaginary_adjoint[(mu, nu)] * overlap[(mu, nu)],
+                        Some(factor) => {
+                            imaginary_adjoint[(mu, nu)] * factor.re[(mu, nu)]
+                                - integral_adjoint[(mu, nu)] * factor.im[(mu, nu)]
+                        }
+                    };
                 }
             }
             zeeman_phase_leg = phase_angle_gradient(
@@ -1805,7 +1980,10 @@ fn assemble_magnetic_gradient(
                         weighted_zeeman_effective.trace_product(derivative)?;
                 }
             }
-            let pulay_zeeman = pulay_phase_adjoint(phase, &weighted_zeeman, overlap)?;
+            let pulay_zeeman = match metric_factor {
+                None => pulay_phase_adjoint(phase, &weighted_zeeman, overlap)?,
+                Some(factor) => pulay_phase_adjoint_of_factor(phase, &weighted_zeeman, factor)?,
+            };
             let pulay_zeeman_leg =
                 phase_angle_gradient(&pulay_zeeman, &phase.ao_center, &ao_atom, field, nat)?;
             for atom in 0..nat {
@@ -1816,8 +1994,41 @@ fn assemble_magnetic_gradient(
         }
     }
 
+    // (7) The operator factors `W` of the full London phase move with the
+    //     nuclei as well. Production's assembly holds the real blocks; this is
+    //     the energy and the derivative of `W − (production block)`.
+    let mut operator_leg = vec![[0.0_f64; 3]; nat];
+    if let Some(operator) = seeds.full_operator.as_ref() {
+        let core_energy = seeds
+            .effective_density
+            .trace_product(&operator.blocks.h_core.re)?
+            + seeds
+                .effective_imaginary_density
+                .trace_product(&operator.blocks.h_core.im)?;
+        let mut production_core = state.h0.clone();
+        if let Some(anisotropy) = state.electronic_state.h0_anisotropy.as_ref() {
+            production_core.add_assign(anisotropy)?;
+        }
+        operator_core_energy =
+            core_energy - seeds.effective_density.trace_product(&production_core)?;
+        total_energy += operator_core_energy;
+        let adjoints = operator_overlap_adjoints(&seeds, operator, energy_weighted)?;
+        operator_leg = crate::magnetic::full_phase::operator_factor_gradient(
+            state,
+            field,
+            &operator.blocks,
+            &crate::magnetic::full_phase::OperatorFactorAdjoints {
+                overlap: adjoints,
+                density: [&seeds.effective_density, &seeds.effective_imaginary_density],
+                aes: &operator.aes_potentials,
+                acp: acp_factor_adjoints,
+            },
+        )?;
+    }
+
     for atom in 0..nat {
         for axis in 0..3 {
+            gradient[atom][axis] += operator_leg[atom][axis];
             gradient[atom][axis] += exchange_correction[atom][axis];
             gradient[atom][axis] += acp_correction[atom][axis];
             gradient[atom][axis] += phase_leg[atom][axis];
@@ -1844,6 +2055,7 @@ fn assemble_magnetic_gradient(
     if let Some(acp) = acp_energy {
         result.energy.acp = acp;
     }
+    result.energy.eht_h0 += operator_core_energy;
     result.energy.magnetic_orbital = tmag_energy;
     // The spin-Zeeman coupling gets its OWN slot rather than sharing
     // `external_field` with `T^mag`: they are different physical terms, and
@@ -1858,6 +2070,7 @@ fn assemble_magnetic_gradient(
         exchange_correction,
         acp_correction,
         phase_leg,
+        operator_leg,
         acp_phase_leg: acp_phase,
         tmag_leg: tmag.total,
         tmag_midpoint_channel: tmag.midpoint_channel,
@@ -1872,6 +2085,62 @@ fn assemble_magnetic_gradient(
         zeeman_energy,
         spin_energy: seeds.spin.as_ref().map(|spin| spin.spin_energy),
     })
+}
+
+/// `∂E/∂W^S` in both channels, pulled back through the scalar phase: the
+/// shell-potential maps on the effective densities, the exchange metric
+/// adjoint, the spin-Zeeman multiple of the metric and the Pulay term.
+fn operator_overlap_adjoints(
+    seeds: &MagneticGeometrySeeds,
+    operator: &crate::magnetic::field::MagneticOperatorSeeds,
+    energy_weighted: &crate::magnetic::scf_complex::ComplexMatrix,
+) -> Result<[Matrix; 2]> {
+    let phase = &seeds.phase;
+    let n = phase.len();
+    let mut out = [Matrix::zeros(n, n), Matrix::zeros(n, n)];
+    let mut add_map = |map: &Matrix, densities: [&Matrix; 2]| {
+        for (target, density) in out.iter_mut().zip(densities) {
+            for ((value, c), p) in target
+                .data_mut()
+                .iter_mut()
+                .zip(map.data())
+                .zip(density.data())
+            {
+                *value += c * p;
+            }
+        }
+    };
+    add_map(
+        &operator.shell_map,
+        [&seeds.effective_density, &seeds.effective_imaginary_density],
+    );
+    if let Some(spin) = seeds.spin.as_ref() {
+        let alpha = [
+            &spin.alpha_effective_density,
+            &spin.alpha_effective_imaginary_density,
+        ];
+        let beta = [
+            &spin.beta_effective_density,
+            &spin.beta_effective_imaginary_density,
+        ];
+        if let Some([map_alpha, map_beta]) = operator.spin_shell_maps.as_ref() {
+            add_map(map_alpha, alpha);
+            add_map(map_beta, beta);
+        }
+        if let Some(shift) = spin.zeeman_shift {
+            for (target, (a, b)) in out.iter_mut().zip(alpha.into_iter().zip(beta)) {
+                target.add_scaled_assign(a, shift)?;
+                target.add_scaled_assign(b, -shift)?;
+            }
+        }
+    }
+    if let Some(exchange) = seeds.exchange.as_ref() {
+        out[0].add_assign(&phase.effective_real_density(&exchange.overlap))?;
+        out[1].add_assign(&phase.effective_imaginary_density(&exchange.overlap))?;
+    }
+    out[0].add_scaled_assign(&phase.effective_real_density(energy_weighted), -1.0)?;
+    out[1].add_scaled_assign(&phase.effective_imaginary_density(energy_weighted), -1.0)?;
+    Ok(out)
 }
 
 /// The finite-`B` geometry gradient, with every finite-`B`-only leg reported
@@ -1904,6 +2173,10 @@ pub struct MagneticGradient {
     /// `⟨Φ, ∂θ/∂R⟩` — the PAIR-PHASE leg (pair-local + exchange metric +
     /// `T^mag` + Pulay).
     pub phase_leg: Vec<[f64; 3]>,
+    /// The derivative of the operator factors `W − (production block)` of
+    /// [`crate::magnetic::LondonPhaseModel::FullOperator`]. Zero under the
+    /// pair-midpoint phase.
+    pub operator_leg: Vec<[f64; 3]>,
     /// `⟨∂E/∂φ, ∂φ/∂R⟩` — the ACP's THREE-CENTRE phase leg.
     pub acp_phase_leg: Vec<[f64; 3]>,
     /// `T^mag`'s integral leg.

@@ -55,9 +55,16 @@
 //!   0.776 and 2.1e-8 on 0.733), each against the Richardson difference of
 //!   the shipped UHF gradient of the same track.
 //!
-//! Typed, stage-named refusals: TRIPLET higher roots (the triplet amplitude
-//! responses are CG-only) and PERIODIC cells (`periodic_td_hessian_refusal`,
-//! which names the three Γ blockers).
+//! * closed-shell TRIPLET roots above the lowest on both tracks, through the
+//!   same MINRES responses with the triplet operator (distorted water, TDA
+//!   roots 2 and 4, RPA roots 1 and 4), and RPA roots of molecules with
+//!   degenerate orbitals (NH3, planar CH3): `tests/excited_state_derivatives.rs`.
+//!
+//! A PERIODIC cell takes the same route at its Γ point, with the image-summed
+//! integrals and kernels of the frozen functional; a k mesh is the Γ point of
+//! its Born–von Kármán supercell, and the arrays then list every supercell
+//! atom (`tests/excited_state_periodic.rs`). Implicit solvation and an
+//! external field on a cell are refused by the engines underneath.
 //!
 //! The triplet arm uses the spin-embedded `K^{T,(b)}` (α channel at
 //! `(P/2,P/2)` with `(+D,−D)`, spike rel 3.7e-12), the VSH-only `g^T`
@@ -73,69 +80,52 @@
 //! singlet and triplet, molecules; the UHF-RPA gradient followed on
 //!) and the
 //! RPA HESSIAN is this module (the paired `(A−B)(A+B)` amplitude response of
-//! theory §20.6, `td_response::rpa_amplitude_geometry_response`, moved to the
-//! transported gauge for the assembly, singlet and triplet alike via
-//! `rpa_omega_b_times_z_triplet` + `aplusb_triplet_sigma`). Singlet higher
-//! roots run on both, through `IndefiniteStrategy::Minres`; open shells were
-//! refused by name until their Fock and `W` sectors were gated (lifted
-//!/24, above), and periodic cells stay refused until `response::kernel_geometry` has a periodic branch and a
-//! periodic excited-state gradient exists ("the excited-state Hessian: periodic cells"). The
-//! frequencies (`excited_state_frequencies`) take any assembled Hessian, so
-//! RPA frequencies work; the Herzberg–Teller derivatives
-//! (`transition_dipole_derivatives`) stay TDA-only (they differentiate the
-//! TDA transition dipole through the TDA amplitude response, so an RPA root
-//! is refused there by name).
+//! theory §20.6 in the transported gauge,
+//! `td_response::rpa_amplitude_geometry_response`, singlet and triplet alike,
+//! every root through MINRES). The frequencies (`excited_state_frequencies`)
+//! take any assembled Hessian, and the Herzberg–Teller derivatives
+//! ([`super::herzberg_teller`]) cover the same tracks.
 
 use crate::calculator::GxtbCalculator;
 use crate::error::{GxtbError, Result};
 use crate::hessian::analytic_hessian_report;
 use crate::hessian::cpscf::{OccVirtResponsePropagator, cpscf_analytic_kernel_apply};
+use crate::hessian::cpscf_uhf::UcphfSystem;
 use crate::hessian::fock_geometry::analytic_fock_geometry_derivatives_for;
 use crate::integrals::GeneratedScfOptions;
 use crate::integrals::GeneratedScfState;
-use crate::jet::builder::JetDirections;
-use crate::jet::builder::{
-    CartesianOverlapSeed, MaterializeMask, MatrixKind, MomentGauge, materialize,
-};
-use crate::jet::seed::Direction;
 use crate::matrix::Matrix;
 use crate::molecule::Molecule;
 
 use super::assembly_2np1::{nuclear_first_order_legs, nuclear_first_order_legs_unrestricted};
+use super::excited_geometry::{LagrangianDirections, LagrangianFunctional, spin_split_state};
 use super::fourth_kernel::restricted_h_trilinear;
 use super::gradient::{ExcitedLagrangian, excited_lagrangian};
-use super::kernel_jet::FrozenKernelJet;
+use super::kernel_jet::{FrozenKernelJet, KernelDirection};
 use super::quartic_force::{
     FROZEN_PAIR_WORK_BYTES_PER_AO_PAIR, frozen_parallel_concurrency, ordered_parallel_map,
 };
 use super::solver_config::ResponseSolverConfig;
-use super::strain_frozen::FrozenContext;
+use super::tda::OvSpace;
 use super::td_response::{
-    CompletedLeg, KAPPA_CPHF_RESTRICTED, amplitude_geometry_response,
+    CompletedLeg, KAPPA_CPHF_RESTRICTED,
     amplitude_geometry_response_in_complement, amplitude_geometry_response_minres, complete_leg,
     mask_vo, operator_geometry_derivative, operator_geometry_derivative_uhf,
-    rpa_amplitude_geometry_response, rpa_to_transport_gauge, uhf_amplitude_geometry_response,
+    rpa_amplitude_geometry_response, uhf_amplitude_geometry_response,
     uhf_rpa_amplitude_geometry_response, z_adjoint_rhs, z_adjoint_rhs_uhf, z_adjoint_solve,
     z_adjoint_solve_uhf,
 };
 use super::third_derivative::{SpinDensities, restricted_g_bilinear, unrestricted_g_bilinear};
 use crate::response::kernel::split_symmetric_antisymmetric;
-use crate::response::kernel_geometry::{
-    coupling_geometry_bilinear, spin_coupling_geometry_gradient,
-};
 use crate::response::solver::ResponseSystem;
-
-/// Bytes per AO pair one explicit frozen pair leg `(a, b)` holds at its peak:
-/// the `Jet<4, 4, 70>` frozen functional (560 bytes an entry) over a dozen
-/// `nao × nao` Jet matrices, twice over on the spin-embedded (triplet) and
-/// per-spin (open-shell) routes.
-const TD_PAIR_WORK_BYTES_PER_AO_PAIR: usize = 12 * 1024;
 
 /// Dense `nao × nao` matrices one per-spin `F_R` column holds while it is
 /// built (`analytic_spin_fock_geometry_derivatives`: the spin-free term list,
 /// the two exchange swaps, the spin channel).
 const SPIN_FOCK_COLUMN_WORK_MATRICES: usize = 24;
 use super::{TdMethod, TdOptions, TdResult, TdSpin, TdState, excitations_from_state};
+
+pub use super::herzberg_teller::{TransitionDipoleDerivatives, transition_dipole_derivatives};
 
 /// The per-term breakdown of `d²ω/dR_a dR_b` (every matrix `3N × 3N`,
 /// row = Hellmann–Feynman index `a`, column = response index `b`; their sum
@@ -189,6 +179,18 @@ impl HessianBreakdown {
             coupling_frozen: z(),
             coupling_moved: z(),
             coupling_density: z(),
+        }
+    }
+
+    /// The three explicit legs of each unordered pair
+    /// ([`LagrangianFunctional::second_order`]).
+    fn set_frozen(&mut self, pairs: &[((usize, usize), [f64; 3])]) {
+        for &((a, b), [fock, coupling, pulay]) in pairs {
+            for index in [(a, b), (b, a)] {
+                self.frozen_fock[index] = fock;
+                self.coupling_frozen[index] = coupling;
+                self.pulay[index] = pulay;
+            }
         }
     }
 
@@ -277,57 +279,14 @@ pub struct ExcitedStateFrequencies {
     pub warnings: Vec<String>,
 }
 
-/// The scope of the excited-state Hessian orbital-response machinery, refused by name: a
-/// periodic cell, a root above the lowest, the antisym-exchange research
-/// flag; `config` validated. Closed-shell singlet AND triplet TDA/RPA lowest
-/// roots are IN scope for the Hessian (the triplet `operator_geometry_derivative`
-/// arm with the spin-embedded `K^{T,(b)}`, theory §20.6); the Herzberg–Teller
-/// dipole route stays TDA-singlet-only and refuses triplets (and RPA) by name.
-///
-/// The periodic refusal below is also exposed as
-/// [`periodic_td_hessian_refusal`] so surfaces can front it before any SCF
-/// is paid for (the `--td-ecd` / `periodic_refusal` precedent).
-fn td1_scope(
+/// The scope check of the excited-state orbital-response machinery: the
+/// antisym-exchange research flag is refused, `config` is validated, and
+/// every root of every track is in scope.
+pub(super) fn td1_scope(
     what: &str,
-    molecule: &Molecule,
     td: &TdOptions,
-    state_index: usize,
     config: &ResponseSolverConfig,
 ) -> Result<()> {
-    if molecule.cell().is_some() {
-        return Err(periodic_td_hessian_refusal());
-    }
-    // Triplet Hessian (TDA and RPA lowest root) is in scope; Herzberg–Teller
-    // triplets stay refused with the triplet-track stage.
-    if td.spin != TdSpin::Singlet && what.contains("Herzberg") {
-        return Err(GxtbError::NotImplemented {
-            feature: format!(
-                "{what} of a TRIPLET root (the Herzberg–Teller route differentiates the TDA \
-                 singlet transition dipole through the TDA-singlet amplitude response)"
-            ),
-            stage: "the excited-state Hessian RPA triplet (theory §20.6)".to_string(),
-        });
-    }
-    if state_index != 0 {
-        // Higher roots are IN scope for the Hessian's MINRES routes
-        // (TDA-singlet and RPA-singlet, theory §20.8); everything else above
-        // the lowest root stays refused: triplets (CG-only amplitude
-        // responses) and the Herzberg–Teller route (TDA-singlet amplitude
-        // response only).
-        let minres_singlet_hessian = (td.method == TdMethod::Tda || td.method == TdMethod::Rpa)
-            && td.spin == TdSpin::Singlet
-            && !what.contains("Herzberg");
-        if !minres_singlet_hessian {
-            return Err(GxtbError::NotImplemented {
-                feature: format!(
-                    "{what} of root {state_index}: `𝒜 − ω` is indefinite on `X^⊥` above the \
-                     lowest root and the projected CG of the amplitude response assumes positive \
-                     curvature"
-                ),
-                stage: "the excited-state Hessian: higher roots (design §2.2 IndefiniteStrategy::Minres)".to_string(),
-            });
-        }
-    }
     if td.include_antisym_exchange {
         return Err(GxtbError::InvalidInput(format!(
             "{what}: the antisym-exchange research flag has no Hessian (it has no gradient \
@@ -337,9 +296,106 @@ fn td1_scope(
     config.validate()
 }
 
+/// A root's property vector in the normalization the amplitude responses
+/// require: unit norm for TDA; for RPA `⟨V₊, V₋⟩ = 1` with `V₋ = ωΔ⁻¹V₊`
+/// exactly (`V₊ = X+Y`), which rebuilds a self-consistent pair from `V₊`.
+/// `gaps` is `Δ` in the amplitude layout (`α ⊕ β` for an open shell).
+pub(super) fn normalized_root(
+    method: TdMethod,
+    gaps: &[f64],
+    omega: f64,
+    amplitudes: &[f64],
+) -> Result<Vec<f64>> {
+    if amplitudes.len() != gaps.len() {
+        return Err(GxtbError::DimensionMismatch {
+            context: "excited-state derivative: amplitude layout".to_string(),
+            expected: gaps.len().to_string(),
+            actual: amplitudes.len().to_string(),
+        });
+    }
+    let norm: f64 = amplitudes
+        .iter()
+        .zip(gaps)
+        .map(|(v, gap)| match method {
+            TdMethod::Tda => v * v,
+            TdMethod::Rpa => omega / gap * v * v,
+        })
+        .sum();
+    if !(norm > 0.0) {
+        return Err(GxtbError::InvalidInput(format!(
+            "excited-state derivative: the {method:?} root has non-positive norm {norm:.12e}"
+        )));
+    }
+    let scale = 1.0 / norm.sqrt();
+    Ok(amplitudes.iter().map(|v| v * scale).collect())
+}
+
+fn state_part<T: Clone>(part: &Option<T>, what: &str) -> Result<T> {
+    part.clone().ok_or_else(|| {
+        GxtbError::InvalidInput(format!(
+            "excited-state derivative: the converged state carries no {what}"
+        ))
+    })
+}
+
+/// The canonical orbitals and the density of a closed-shell state.
+pub(super) fn restricted_orbitals(
+    generated: &GeneratedScfState,
+) -> Result<(OccVirtResponsePropagator, Matrix)> {
+    let state = &generated.electronic_state;
+    let propagator = OccVirtResponsePropagator::from_converged_restricted(
+        &state_part(&state.fock, "Fock matrix")?,
+        &state_part(&state.overlap, "overlap")?,
+        state_part(&state.electron_count, "electron count")?,
+    )?;
+    Ok((propagator, state_part(&state.density, "density")?))
+}
+
+/// The per-spin canonical orbitals, ov spaces and AO matrices of an
+/// open-shell state (`[α, β]`).
+pub(super) struct UnrestrictedOrbitals {
+    pub(super) system: UcphfSystem,
+    pub(super) spaces: [OvSpace; 2],
+    pub(super) focks: [Matrix; 2],
+    pub(super) overlap: Matrix,
+    pub(super) densities: [Matrix; 2],
+}
+
+pub(super) fn unrestricted_orbitals(
+    generated: &GeneratedScfState,
+) -> Result<UnrestrictedOrbitals> {
+    let state = &generated.electronic_state;
+    let focks = [
+        state_part(&state.alpha_fock, "α Fock matrix")?,
+        state_part(&state.beta_fock, "β Fock matrix")?,
+    ];
+    let overlap = state_part(&state.overlap, "overlap")?;
+    let system = UcphfSystem::from_converged(
+        &focks[0],
+        &focks[1],
+        &overlap,
+        state_part(&state.alpha_electron_count, "α electron count")?,
+        state_part(&state.beta_electron_count, "β electron count")?,
+    )?;
+    let spaces = [
+        OvSpace::from_propagator(&system.alpha),
+        OvSpace::from_propagator(&system.beta),
+    ];
+    Ok(UnrestrictedOrbitals {
+        system,
+        spaces,
+        focks,
+        overlap,
+        densities: [
+            state_part(&state.alpha_density, "α density")?,
+            state_part(&state.beta_density, "β density")?,
+        ],
+    })
+}
+
 // The state index still refers to the user's original spectrum. Resolve the
 // next eigenpair even if the user requested only the last state they use.
-fn td_spectrum_with_neighbors(
+pub(super) fn td_spectrum_with_neighbors(
     generated: &mut GeneratedScfState,
     scf: &GeneratedScfOptions,
     td: &TdOptions,
@@ -356,7 +412,7 @@ fn td_spectrum_with_neighbors(
     excitations_from_state(generated, scf, &root_options)
 }
 
-fn isolated_td_root<'a>(
+pub(super) fn isolated_td_root<'a>(
     spectrum: &'a TdResult,
     state_index: usize,
     property: &str,
@@ -400,66 +456,8 @@ fn isolated_td_root<'a>(
     Ok(root)
 }
 
-/// The library's own typed, stage-named PBC refusal for the excited-state
-/// Hessian, fronted by surfaces so the message arrives before any SCF is
-/// paid for (the `magnetic::ecd::periodic_refusal` precedent).
-///
-/// # What a Γ/BvK cell already has, and what it does not (assessed)
-///
-/// The two ingredients the earlier wording named as missing are in fact
-/// PRESENT, so they are no longer the reason: the periodic frozen-kernel Jet
-/// (`kernel_jet`, increment the periodic frozen-kernel Jet — `FrozenKernelJet::periodic_context` builds
-/// the image-folded kernel tables for a closed-shell cell) and the periodic
-/// frozen functional (`strain_frozen::FrozenContext::gather_with_weighted`
-/// takes a cell as a first-class input, the generic frozen-energy engine). The Γ TD solve itself runs
-/// (`excitations_from_state` on a BvK state, velocity gauge) and so does the
-/// Γ self-consistent kernel (`hessian::cpscf::cpscf_analytic_kernel_apply`).
-///
-/// What is missing is the GEOMETRY DERIVATIVE of the TD coupling and the
-/// gradient the Hessian differentiates:
-///
-/// 1. `response::kernel_geometry` — `c_R,a = ∂⟨D, 𝒦[D]⟩/∂R_a` and its
-///    polarisation `coupling_geometry_bilinear`, the `coupling_*` legs of
-///    the assembly — has NO periodic branch at all: its AES sector evaluates
-///    the molecular `formula::aes_atomic_multipole_energy_potential` on the
-///    home image (never the Nymand–Linse periodic split `kernel_jet` uses)
-///    and its D4 sector walks molecular pairs. On a cell it would return a
-///    plausible number that is not the periodic one.
-/// 2. There is no periodic analytic excited-state GRADIENT: `response::gradient`
-///    is molecular-only on every surface, so the assembly has no `G_a` to
-///    differentiate and no analytic oracle for a Richardson-arbitrated gate.
-/// 3. The explicit `F_R` leg of a cell routes its AES channels through the
-///    semi-analytic finite-difference fallback of `hessian::fock_geometry`
-///    (`fallback_channel_fock_geometry_term`), which is a sanctioned row for a
-///    FIRST derivative and not admissible inside a second derivative that a
-///    Richardson ratio has to arbitrate.
-/// 4. Only then does finite-q excited states begin: a finite `q` couples `(k+q, k)` and needs the
-///    q-phased TD kernel (`dfpt::kernel_q`) plus a q-phased amplitude response.
-///
-/// Items 1–3 are the Γ-only blockers; the refusal names them so the next
-/// session starts at `response::kernel_geometry` rather than at `dfpt`.
-pub(crate) fn periodic_td_hessian_refusal() -> GxtbError {
-    GxtbError::NotImplemented {
-        feature: "the excited-state analytic Hessian of a periodic cell. The periodic \
-                  frozen-kernel Jet (kernel_jet) and the periodic frozen functional \
-                  (strain_frozen the generic frozen-energy engine) DO exist, and the Γ TD solve and Γ kernel run; the \
-                  blockers are (1) `response::kernel_geometry` — the coupling gradient c_R and \
-                  its bilinear, the coupling legs of the assembly — has no periodic branch \
-                  (molecular home-image AES potential, molecular D4 pair walk), (2) there is no \
-                  periodic analytic excited-state gradient to differentiate or to gate against, \
-                  and (3) the periodic F_R leg routes its AES channels through the \
-                  semi-analytic finite-difference fallback, which a Richardson-arbitrated \
-                  second derivative cannot use. Finite q (finite-q excited states) needs dfpt::kernel_q on top"
-            .to_string(),
-        stage: "the excited-state Hessian: periodic cells (design §10; Γ blockers: kernel_geometry has no \
-                periodic branch, no periodic excited-state gradient, FD fallback in the \
-                periodic F_R AES channels. Finite-q excited states adds the finite-q kernel)"
-            .to_string(),
-    }
-}
-
 /// `Σ_pq X_pq M_pq` — the Frobenius pairing (`Tr(Xᵀ M)`).
-fn frobenius(x: &Matrix, m: &Matrix) -> Result<f64> {
+pub(super) fn frobenius(x: &Matrix, m: &Matrix) -> Result<f64> {
     if x.nrows() != m.nrows() || x.ncols() != m.ncols() {
         return Err(GxtbError::DimensionMismatch {
             context: "Frobenius pairing".to_string(),
@@ -474,308 +472,6 @@ fn frobenius(x: &Matrix, m: &Matrix) -> Result<f64> {
         }
     }
     Ok(sum)
-}
-
-/// Herzberg–Teller: the geometry derivative of a TDA singlet root's
-/// transition dipole (`response::mod`'s `μ_{0I} = √2 Σ_ai X_ai μ_ai` with
-/// `μ_ai = [Cᵀ μ_AO C]_ai` on the AO dipole integrals
-/// `response::dipole::ao_dipole_matrices`), in the parallel-transport gauge
-/// of the excited-state Hessian:
-///
-/// ```text
-///   dμ_{0I}/dR_b = √2 [ ⟨X^b, μ_MO⟩ + ⟨X, U^{bᵀ}μ_MO + μ_MO U^b + Cᵀ μ_AO^{(b)} C⟩ ]
-/// ```
-///
-/// with `X^b` the amplitude geometry response (`td_response`), `U^b` the
-/// completed CPHF leg (every block), and `μ_AO^{(b)}` the AO dipole
-/// integrals' geometry derivative from the Jet matrix builder's moment kind
-/// (whose value slot is checked against the production integrals). The
-/// root's sign is arbitrary; the derivative carries the sign of the
-/// reported transition dipole, and the phase-free `d|μ_{0I}|²/dR` and the
-/// oscillator-strength derivative `df/dR = ⅔(ω^b |μ|² + ω d|μ|²/dR)` are
-/// returned beside it.
-#[derive(Clone, Debug)]
-pub struct TransitionDipoleDerivatives {
-    /// The root's excitation energy (Eh).
-    pub omega: f64,
-    /// The transition dipole `μ_{0I}` (a.u.), reassembled from the
-    /// Lagrangian's amplitude and checked against the spectrum's.
-    pub transition_dipole: [f64; 3],
-    /// `ω^b` per Cartesian coordinate (Eh/bohr), by the `U^b` route.
-    pub omega_gradient: Vec<f64>,
-    /// `dμ_{0I,α}/dR_b` per coordinate `b` (a.u./bohr).
-    pub dipole_gradient: Vec<[f64; 3]>,
-    /// `d|μ_{0I}|²/dR_b` per coordinate (phase-free).
-    pub square_gradient: Vec<f64>,
-    /// `df/dR_b` of the length-gauge oscillator strength `f = ⅔ ω |μ|²`.
-    pub oscillator_strength_gradient: Vec<f64>,
-    /// The worst `|XᵀX^b|` over the amplitude responses.
-    pub amplitude_orthogonality: f64,
-    /// Every response solve converged (design §2.2).
-    pub converged: bool,
-    /// The largest relative residual over those solves.
-    pub max_residual: f64,
-    /// Every `WARNING [cpscf]` line of every solve.
-    pub warnings: Vec<String>,
-}
-
-/// The Herzberg–Teller derivatives of root `state_index` (module docs of
-/// [`TransitionDipoleDerivatives`]).
-///
-/// # Errors
-/// The excited-state Hessian scope refusals (a periodic cell, an RPA root — the
-/// Herzberg–Teller route differentiates the TDA transition dipole through
-/// the TDA-only amplitude response — a triplet, a root above
-/// the lowest, the research flag); a transition dipole that does not
-/// reassemble to the spectrum's; a moment-builder value slot that does not
-/// reproduce the production dipole integrals; the solver and Jet errors.
-pub fn transition_dipole_derivatives(
-    calculator: &GxtbCalculator,
-    molecule: &Molecule,
-    scf_options: &GeneratedScfOptions,
-    td: &TdOptions,
-    state_index: usize,
-    config: &ResponseSolverConfig,
-) -> Result<TransitionDipoleDerivatives> {
-    td1_scope(
-        "the Herzberg–Teller transition-dipole derivative",
-        molecule,
-        td,
-        state_index,
-        config,
-    )?;
-    if td.method == TdMethod::Rpa {
-        return Err(GxtbError::NotImplemented {
-            feature: "the Herzberg–Teller transition-dipole derivative of an RPA root (the \
-                      dipole route differentiates the TDA transition dipole through the \
-                      TDA-only amplitude response)"
-                .to_string(),
-            stage: "the excited-state Hessian RPA (theory §20.6)".to_string(),
-        });
-    }
-    let mut options = scf_options.clone();
-    options.include_derivative_buffers = true;
-    let mut generated = calculator.generate_scf_state(molecule, options.clone())?;
-    let mut warnings = Vec::new();
-    let mut converged = true;
-    let mut max_residual = 0.0_f64;
-
-    let spectrum = td_spectrum_with_neighbors(&mut generated, &options, td, state_index)?;
-    max_residual = max_residual.max(spectrum.max_residual);
-    let root = isolated_td_root(&spectrum, state_index, "Herzberg–Teller dipole derivative")?;
-    let omega = root.omega;
-    let mut amplitudes = root.amplitudes.clone();
-    let norm = amplitudes.iter().map(|v| v * v).sum::<f64>().sqrt();
-    if !(norm > 0.0) {
-        return Err(GxtbError::InvalidInput(
-            "transition_dipole_derivatives: the TDA root has zero norm".to_string(),
-        ));
-    }
-    for value in amplitudes.iter_mut() {
-        *value /= norm;
-    }
-    let lag: ExcitedLagrangian = excited_lagrangian(
-        &options,
-        &mut generated,
-        td.method,
-        td.spin,
-        omega,
-        &amplitudes,
-        config,
-    )?;
-    converged &= lag.report.converged;
-    max_residual = max_residual.max(lag.report.max_residual);
-    warnings.extend(lag.report.warnings.iter().cloned());
-    let propagator: &OccVirtResponsePropagator = &lag.propagator;
-    let c = &propagator.orbital_coefficients;
-    let nat = molecule.len();
-    let ndof = 3 * nat;
-    let density = lag.density.clone();
-    let x_tilde = &lag.x_tilde;
-    let d_sym = &lag.d_sym;
-    let sqrt2 = std::f64::consts::SQRT_2;
-
-    // The AO dipole integrals, their MO images, and the transition dipole
-    // reassembled from the Lagrangian's amplitude — checked against the
-    // spectrum's (the same object through two code paths).
-    let dipole_ao = super::dipole::ao_dipole_matrices(&generated.scc_potential)?;
-    let mut dipole_mo: Vec<Matrix> = Vec::with_capacity(3);
-    for axis in 0..3 {
-        dipole_mo.push(c.transpose().mul(&dipole_ao[axis])?.mul(c)?);
-    }
-    let mut transition_dipole = [0.0_f64; 3];
-    for axis in 0..3 {
-        transition_dipole[axis] = sqrt2 * frobenius(x_tilde, &dipole_mo[axis])?;
-    }
-    let reported = root.transition_dipole;
-    let dipole_scale = reported
-        .iter()
-        .fold(0.0_f64, |m, v| m.max(v.abs()))
-        .max(1.0e-8);
-    for axis in 0..3 {
-        if (transition_dipole[axis] - reported[axis]).abs() > 1.0e-10 * dipole_scale {
-            return Err(GxtbError::InvalidInput(format!(
-                "transition_dipole_derivatives: the transition dipole reassembled from the \
-                 Lagrangian's amplitude ({:?}) differs from the spectrum's ({:?})",
-                transition_dipole, reported
-            )));
-        }
-    }
-
-    // --- the CPHF legs ------------------------------------------------------
-    let system = ResponseSystem::molecular_restricted(propagator)?;
-    let (raw_legs, status) = nuclear_first_order_legs(
-        calculator,
-        molecule,
-        &options,
-        &mut generated,
-        propagator,
-        &system,
-        config,
-    )?;
-    converged &= status.converged;
-    max_residual = max_residual.max(status.max_residual);
-    let mut legs = Vec::with_capacity(ndof);
-    for (b, raw) in raw_legs.iter().enumerate() {
-        legs.push(complete_leg(propagator, raw, b)?);
-    }
-    drop(raw_legs);
-
-    // --- K^{(b)}[D_s] per coordinate (immutable state) ----------------------
-    let k_d: Vec<Matrix> = {
-        let engine = FrozenKernelJet::new(calculator, molecule, &options, &generated, &density);
-        (0..ndof)
-            .map(|b| {
-                let fp = engine.fock_p_coordinates(b, b, d_sym)?;
-                read_slot(&fp.derivative([1, 0]), "K^(b)[D_s]")
-            })
-            .collect::<Result<_>>()?
-    };
-
-    // --- the AO dipole integrals' geometry derivative: the Jet builder's
-    // moment kind on a unit-coordinate seed, the value slot checked against
-    // the production integrals. ---
-    let seed = CartesianOverlapSeed::build(&calculator.parameters, molecule, &options)?;
-    // The raw moment Jet needs the diagonal regularizer's contribution
-    // at the AO center and its derivative with respect to that center.
-    let mut ao_centers = vec![([0.0; 3], 0); dipole_ao[0].nrows()];
-    for shell in &generated.scc_potential.shells {
-        ao_centers[shell.ao_offset..shell.ao_offset + shell.ao_count]
-            .fill((shell.center, shell.atom_index));
-    }
-    let dipole_geometry = |b: usize| -> Result<[Matrix; 3]> {
-        let mut pattern = vec![[0.0; 3]; nat];
-        pattern[b / 3][b % 3] = 1.0;
-        let dirs = JetDirections::new(vec![Direction::Cartesian(pattern)], 1)?;
-        let geometry = seed.seed::<1, 1, 2>(&dirs)?;
-        let mut out: Vec<Matrix> = Vec::with_capacity(3);
-        for axis in 0..3 {
-            let mut power = [0usize; 3];
-            power[axis] = 1;
-            // The fixed-origin (molecular) moment: the AES pair gauges are
-            // the periodic object (the periodic Jet seed), not the dipole integrals.
-            let builder = seed.builder(
-                &geometry,
-                MatrixKind::Moment {
-                    power,
-                    gauge: MomentGauge::Origin,
-                },
-            )?;
-            let set = materialize(&builder, &MaterializeMask::<1>::exactly(vec![[0], [1]])?)?;
-            let value = set.derivative(&[0]).ok_or_else(|| {
-                GxtbError::InvalidInput("the moment builder returned no value slot".to_string())
-            })?;
-            let mut defect = 0.0_f64;
-            let mut scale = 0.0_f64;
-            for i in 0..value.nrows() {
-                for j in 0..value.ncols() {
-                    let correction = if i == j {
-                        options.overlap_diagonal_shift * ao_centers[i].0[axis]
-                    } else {
-                        0.0
-                    };
-                    defect = defect.max((value[(i, j)] + correction - dipole_ao[axis][(i, j)]).abs());
-                    scale = scale.max(dipole_ao[axis][(i, j)].abs());
-                }
-            }
-            if !(defect <= 1.0e-10 * scale.max(1.0e-8)) {
-                return Err(GxtbError::InvalidInput(format!(
-                    "the Jet moment builder's value slot differs from the production AO dipole \
-                     integrals by {defect:.3e} (axis {axis})"
-                )));
-            }
-            let mut derivative = set.derivative(&[1]).cloned().ok_or_else(|| {
-                GxtbError::InvalidInput("the moment builder returned no (1) slot".to_string())
-            })?;
-            if axis == b % 3 {
-                for (i, (_, atom)) in ao_centers.iter().enumerate() {
-                    if *atom == b / 3 {
-                        derivative[(i, i)] += options.overlap_diagonal_shift;
-                    }
-                }
-            }
-            out.push(derivative);
-        }
-        Ok([out.remove(0), out.remove(0), out.remove(0)])
-    };
-
-    // --- per response coordinate b ------------------------------------------
-    let mut omega_gradient = vec![0.0; ndof];
-    let mut dipole_gradient = vec![[0.0_f64; 3]; ndof];
-    let mut square_gradient = vec![0.0; ndof];
-    let mut oscillator_strength_gradient = vec![0.0; ndof];
-    let mut amplitude_orthogonality = 0.0_f64;
-    let mu2: f64 = transition_dipole.iter().map(|v| v * v).sum();
-    for b in 0..ndof {
-        let leg: &CompletedLeg = &legs[b];
-        let u = &leg.rotation;
-        let response = amplitude_geometry_response(
-            &mut generated,
-            &options,
-            propagator,
-            &lag.space,
-            td.spin,
-            leg,
-            x_tilde,
-            omega,
-            true,
-            &k_d[b],
-            config,
-        )?;
-        converged &= response.converged;
-        max_residual = max_residual.max(response.residual);
-        warnings.extend(response.warnings.iter().cloned());
-        amplitude_orthogonality = amplitude_orthogonality.max(response.orthogonality);
-        omega_gradient[b] = response.omega_derivative;
-        let x_b = &response.amplitude;
-        let mu_geo = dipole_geometry(b)?;
-        for axis in 0..3 {
-            // dμ_MO/dR_b = U^{bᵀ} μ_MO + μ_MO U^b + Cᵀ μ_AO^{(b)} C.
-            let mut dmu_mo = u.transpose().mul(&dipole_mo[axis])?;
-            dmu_mo.add_assign(&dipole_mo[axis].mul(u)?)?;
-            dmu_mo.add_assign(&c.transpose().mul(&mu_geo[axis])?.mul(c)?)?;
-            dipole_gradient[b][axis] =
-                sqrt2 * (frobenius(x_b, &dipole_mo[axis])? + frobenius(x_tilde, &dmu_mo)?);
-        }
-        square_gradient[b] = 2.0
-            * (0..3)
-                .map(|axis| transition_dipole[axis] * dipole_gradient[b][axis])
-                .sum::<f64>();
-        oscillator_strength_gradient[b] =
-            2.0 / 3.0 * (omega_gradient[b] * mu2 + omega * square_gradient[b]);
-    }
-    Ok(TransitionDipoleDerivatives {
-        omega,
-        transition_dipole,
-        omega_gradient,
-        dipole_gradient,
-        square_gradient,
-        oscillator_strength_gradient,
-        amplitude_orthogonality,
-        converged,
-        max_residual,
-        warnings,
-    })
 }
 
 /// The excited-state vibrational frequencies of `hessian` (module docs of
@@ -841,18 +537,16 @@ pub fn excited_state_frequencies_in_field(
 /// The analytic Hessian of excited state `state_index` (0-based) on a
 /// molecule: a closed-shell singlet OR triplet TDA or RPA root (the RPA arm
 /// differentiates the `V₊ = X+Y` / `V₋ = X−Y` Lagrangian through the paired
-/// amplitude response of theory §20.6, singlet and triplet alike; singlet
-/// roots above the lowest through the MINRES amplitude responses, theory
-/// §20.8), and an open-shell UHF-TDA or UHF-RPA root, every root (the
+/// amplitude response of theory §20.6; roots above the lowest through the
+/// MINRES amplitude responses, theory §20.8), and an open-shell UHF-TDA or UHF-RPA root, every root (the
 /// per-spin CPHF legs, per-spin amplitude response — projected CG for the
 /// lowest UHF-TDA root, MINRES above it and for every UHF-RPA root — and
 /// per-spin Z-adjoint, spin-summed assembly mirroring the UHF gradient's
 /// Lagrangian, theory §20.9).
 ///
 /// # Errors
-/// A periodic cell (the excited-state Hessian: periodic cells), a closed-shell
-/// TRIPLET root above the lowest (the triplet amplitude responses are
-/// CG-only), an unresolved electronic manifold, the antisym-exchange research
+/// A periodic cell (the excited-state Hessian: periodic cells), an unresolved
+/// electronic manifold, the antisym-exchange research
 /// flag, a Fermi-smeared reference, and whatever the frozen-kernel Jet or the frozen functional refuse
 /// (solvation, an external field, a non-unified exchange).
 pub fn excited_state_hessian(
@@ -863,14 +557,9 @@ pub fn excited_state_hessian(
     state_index: usize,
     config: &ResponseSolverConfig,
 ) -> Result<ExcitedStateHessian> {
-    td1_scope(
-        "the excited-state analytic Hessian",
-        molecule,
-        td,
-        state_index,
-        config,
-    )?;
-    let mut options = scf_options.clone();
+    scf_options.refuse_moving_shifts("the Hessian of an excited state")?;
+    td1_scope("the excited-state analytic Hessian", td, config)?;
+    let mut options = crate::nn::path::fitted(scf_options, molecule)?;
     options.include_derivative_buffers = true;
     let mut generated = calculator.generate_scf_state(molecule, options.clone())?;
     // design §2.2 / 15: the TDA/RPA space this Hessian differentiates is spanned
@@ -1127,72 +816,13 @@ fn restricted_td_root_hessian(
     let mut warnings = Vec::new();
     let mut converged = true;
     let mut max_residual = 0.0_f64;
-    let mut amplitudes = root_amplitudes.to_vec();
     let is_rpa = td.method == TdMethod::Rpa;
     let is_triplet = td.spin == TdSpin::Triplet;
-    if is_rpa {
-        // The RPA property vector is `V₊ = X+Y` (flat layout, THEORY.md §1);
-        // the paired response needs `⟨V₊, V₋⟩ = 1` with `V₋ = ωΔ⁻¹V₊`
-        // exactly, so rescale `V₊` by `1/√⟨V₊, V₋⟩` (the TDA unit-norm step
-        // in biorthogonal form; `excited_lagrangian` rebuilds `V₋` from the
-        // rescaled `V₊`, keeping the pair self-consistent).
-        let (fock_ref, overlap_ref, electrons_ref) = {
-            let state = &generated.electronic_state;
-            (
-                state.fock.clone().ok_or_else(|| {
-                    GxtbError::InvalidInput(
-                        "excited_state_hessian: the converged Fock is missing".to_string(),
-                    )
-                })?,
-                state.overlap.clone().ok_or_else(|| {
-                    GxtbError::InvalidInput(
-                        "excited_state_hessian: the overlap is missing".to_string(),
-                    )
-                })?,
-                state.electron_count.ok_or_else(|| {
-                    GxtbError::InvalidInput(
-                        "excited_state_hessian: the electron count is missing".to_string(),
-                    )
-                })?,
-            )
-        };
-        let propagator_ref = OccVirtResponsePropagator::from_converged_restricted(
-            &fock_ref,
-            &overlap_ref,
-            electrons_ref,
-        )?;
-        let space_ref = crate::response::tda::OvSpace::from_propagator(&propagator_ref);
-        if amplitudes.len() != space_ref.dim() {
-            return Err(GxtbError::InvalidInput(
-                "excited_state_hessian: RPA amplitude layout mismatch".to_string(),
-            ));
-        }
-        let biorthogonal: f64 = amplitudes
-            .iter()
-            .zip(space_ref.gaps.iter())
-            .map(|(v, gap)| omega / gap * v * v)
-            .sum();
-        if !(biorthogonal > 0.0) {
-            return Err(GxtbError::InvalidInput(format!(
-                "excited_state_hessian: the RPA root has non-positive ⟨V₊, V₋⟩ = \
-                 {biorthogonal:.12e}"
-            )));
-        }
-        let scale = 1.0 / biorthogonal.sqrt();
-        for value in amplitudes.iter_mut() {
-            *value *= scale;
-        }
-    } else {
-        let norm = amplitudes.iter().map(|v| v * v).sum::<f64>().sqrt();
-        if !(norm > 0.0) {
-            return Err(GxtbError::InvalidInput(
-                "excited_state_hessian: the TDA root has zero norm".to_string(),
-            ));
-        }
-        for value in amplitudes.iter_mut() {
-            *value /= norm;
-        }
-    }
+    let amplitudes = {
+        let (propagator, _) = restricted_orbitals(generated)?;
+        let space = OvSpace::from_propagator(&propagator);
+        normalized_root(td.method, &space.gaps, omega, root_amplitudes)?
+    };
     let lag: ExcitedLagrangian = excited_lagrangian(
         options,
         generated,
@@ -1284,7 +914,7 @@ fn restricted_td_root_hessian(
     {
         let engine = FrozenKernelJet::new(calculator, molecule, options, generated, &density);
         // Triplet spin-embedded engine (α channel at (+D,−D), halved): built
-        // once from the (P/2,P/2) fake open-shell state when needed.
+        // once from the (P/2,P/2) open-shell state when needed.
         let triplet_spin = if is_triplet {
             let half = density.scaled(0.5);
             let mut fake = generated.clone();
@@ -1310,42 +940,31 @@ fn restricted_td_root_hessian(
         // One coordinate's four objects `(K^{(b)}[D_s], g^{(b)}[D_s, D_s],
         // K^{(b)}[T], K^{(b)}[Z_s])` — the body of the former serial loop.
         let coordinate_objects = |b: usize| -> Result<[Matrix; 4]> {
+            let pattern = unit_pattern(b);
             let (k_d_b, g_d_b) = if is_triplet {
                 let spin_engine = triplet_engine.as_ref().expect("triplet engine");
-                let (alpha_out, _) = spin_engine.fock_p_directions_unrestricted(
-                    &unit_pattern(b),
-                    &unit_pattern(b),
-                    d_sym,
-                    &minus_d,
-                )?;
                 // α at (+D,−D) is K^{T,(b)}[D_s] = 2·K_unscaled[Sym]; halve
                 // to the unscaled [Sym] the operator/TDA entries scale by κ.
-                let alpha_k = read_slot(&alpha_out.derivative([1, 0]), "K^{T,(b)}[D_s]")?;
+                let alpha_k = spin_engine
+                    .kernel_first_order(&pattern, KernelDirection::Spin(d_sym, &minus_d))?
+                    .swap_remove(0);
                 // Triplet g^{(b)}: closed-shell VSH s² directly (its value is
                 // already 2·vsh(D), the whole triplet g — no P-chain, no extra
                 // scaling).
-                let fp = engine.fock_p_coordinates(b, b, d_sym)?;
-                let vsh = fp
-                    .channel("exchange.vsh")
-                    .ok_or_else(|| {
-                        GxtbError::InvalidInput(
-                            "excited_state_hessian: no exchange.vsh channel".to_string(),
-                        )
-                    })?
-                    .second_density[1]
-                    .clone();
-                (alpha_k.scaled(0.5), vsh)
+                let closed = engine
+                    .kernel_and_second_first_order(&pattern, KernelDirection::Closed(d_sym))?;
+                (alpha_k.scaled(0.5), closed.vsh_second)
             } else {
-                let fp = engine.fock_p_coordinates(b, b, d_sym)?;
-                (
-                    read_slot(&fp.derivative([1, 0]), "K^(b)[D_s]")?,
-                    read_slot(&fp.g_geometry([1, 0]), "g^(b)[D_s,D_s]")?,
-                )
+                let mut row = engine
+                    .kernel_and_second_first_order(&pattern, KernelDirection::Closed(d_sym))?;
+                (row.kernel.swap_remove(0), row.second.swap_remove(0))
             };
-            let fp_t = engine.fock_p_coordinates(b, b, t_ao)?;
-            let k_t_b = read_slot(&fp_t.derivative([1, 0]), "K^(b)[T]")?;
-            let fp_z = engine.fock_p_coordinates(b, b, z_sym)?;
-            let k_z_b = read_slot(&fp_z.derivative([1, 0]), "K^(b)[Z_s]")?;
+            let (mut k_t_b, mut k_z_b) = engine.kernel_first_order_pair(
+                &pattern,
+                KernelDirection::Closed(t_ao),
+                KernelDirection::Closed(z_sym),
+            )?;
+            let (k_t_b, k_z_b) = (k_t_b.swap_remove(0), k_z_b.swap_remove(0));
             Ok([k_d_b, g_d_b, k_t_b, k_z_b])
         };
         // Independent coordinates over read-only engines (build-once caches
@@ -1381,179 +1000,31 @@ fn restricted_td_root_hessian(
     }
 
     // --- the explicit frozen pair legs (theory (20.5)) ----------------------
-    // ONE density-Jet frozen functional per unordered pair, gathered with the
-    // excited-state W: `[1,1,1,0]` = ⟨Y, F^{(ab)}⟩, `2·[1,1,0,2]` = ∂_a∂_b c_ω,
-    // and the `overlap.pulay` sector's `[1,1,0,0]` = −Tr(W_ao S^{(ab)}).
+    // One frozen functional per unordered pair, gathered with the
+    // excited-state `W`. The prefactor of its `⟨D, K[D]⟩` slot belongs to the
+    // density direction (`LagrangianDirections::coupling_factor`).
     let mut breakdown = HessianBreakdown::zeros(ndof);
     {
-        let context = FrozenContext::gather_with_weighted(
+        let split;
+        let (state, directions) = if is_triplet {
+            split = spin_split_state(generated, &density);
+            (&split, LagrangianDirections::Triplet { y: &y_ao, d: d_sym })
+        } else {
+            (
+                &*generated,
+                LagrangianDirections::Singlet { y: &y_ao, d: d_sym },
+            )
+        };
+        let functional = LagrangianFunctional::new(
             calculator,
             molecule,
             options,
-            generated,
+            state,
             &density,
             lag.w_ao.clone(),
+            &directions,
         )?;
-        // Triplet spin-embedded context for the coupling-frozen leg (theory
-        // §20.6 triplet arm): the triplet density direction (+D,−D) has zero
-        // TOTAL density, so the closed-shell functional above cannot carry it
-        // ("per-spin density directions on a closed-shell frozen functional").
-        // The (P/2, P/2) embedding carries it exactly: cloning the converged
-        // state and splitting its density equips the SAME gather path with
-        // per-spin densities, and `spin_density_jets` then seeds (+D,−D) on
-        // the u variable. The read needs no re-weighting (`1·[t_a t_b u²]`,
-        // not the singlet `2·`): the triplet coupling is `c^T = ⟨D,K^T[D]⟩
-        // (gradient doc), and charge/AES/VSH λ-response terms vanish
-        // identically on the zero-total direction, leaving same-spin exchange
-        // (+W-spin) alone — the triplet sector of kernel_geometry.
-        // (`embedded_state` lives in the outer block because the context
-        // borrows it.)
-        let mut embedded_state: Option<GeneratedScfState> = None;
-        if is_triplet {
-            let mut embedded = generated.clone();
-            let half = density.scaled(0.5);
-            embedded.electronic_state.alpha_density = Some(half.clone());
-            embedded.electronic_state.beta_density = Some(half);
-            embedded_state = Some(embedded);
-        }
-        let triplet_embedded = if is_triplet {
-            Some(FrozenContext::gather_with_weighted(
-                calculator,
-                molecule,
-                options,
-                embedded_state.as_ref().ok_or_else(|| {
-                    GxtbError::InvalidInput(
-                        "excited_state_hessian: the triplet spin embedding is missing".to_string(),
-                    )
-                })?,
-                &density,
-                lag.w_ao.clone(),
-            )?)
-        } else {
-            None
-        };
-        // The negated triplet direction (+D,−D needs both signs alive).
-        let neg_d_sym = d_sym.scaled(-1.0);
-        if !context.is_molecular() {
-            return Err(GxtbError::InvalidInput(
-                "excited_state_hessian: the frozen context of a molecule is periodic".to_string(),
-            ));
-        }
-        let unit = |dof: usize| -> Direction {
-            let mut pattern = vec![[0.0; 3]; nat];
-            pattern[dof / 3][dof % 3] = 1.0;
-            Direction::Cartesian(pattern)
-        };
-        // One unordered pair's three frozen reads `(⟨Y, F^{(ab)}⟩, ∂_a∂_b c,
-        // −Tr(W S^{(ab)}))` — the body of the former serial (a, b) loop,
-        // which read nothing another pair writes.
-        let pair_leg = |a: usize, b: usize| -> Result<[f64; 3]> {
-            let dirs = JetDirections::new(
-                vec![
-                    unit(a),
-                    unit(b),
-                    Direction::Field([0.0; 3]),
-                    Direction::Field([0.0; 3]),
-                ],
-                4,
-            )?;
-            let geometry = context.seed().seed_route_a::<4, 4, 70>(&dirs)?;
-            let density_jet = context.density_jet::<4, 4, 70>(&[(2, &y_ao), (3, d_sym)])?;
-            let energy = context.on_seed_with_density(&geometry, &density_jet)?;
-            let y_leg = energy.total.derivative(&[1, 1, 1, 0]).ok_or_else(|| {
-                GxtbError::InvalidInput("frozen pair leg: no (1,1,1,0) coefficient".into())
-            })?;
-            let pulay = energy
-                .sectors
-                .iter()
-                .find(|sector| sector.name == "overlap.pulay")
-                .ok_or_else(|| {
-                    GxtbError::InvalidInput(
-                        "frozen pair leg: the frozen functional has no overlap.pulay sector".into(),
-                    )
-                })?
-                .energy
-                .derivative(&[1, 1, 0, 0])
-                .ok_or_else(|| {
-                    GxtbError::InvalidInput("frozen pair leg: no pulay (1,1) coefficient".into())
-                })?;
-            // Coupling-frozen: singlet `2·∂_a∂_b∂²_u E|_total` vs triplet
-            // `½·∂_a∂_b∂²_u E|_spin`. The triplet `c^T` with `W` present
-            // needs the spin-`u` (+D,−D) Jet, which the closed-shell
-            // functional cannot carry — hence the `(P/2, P/2)` embedded
-            // context above; charge/AES/VSH terms vanish on the
-            // zero-total direction, leaving same-spin exchange (+W-spin).
-            //
-            // THE PREFACTOR, derived from the two objects the gradient
-            // actually uses (and measured, see below). `derivative` here
-            // is the true `∂^α`, not a Taylor coefficient.
-            //
-            //   closed shell:  ∂²_u E[P + uD] = ⟨D, K_rest[D]⟩,
-            //                  c^S = ⟨D, 𝒦^S[D]⟩ = 2⟨D, K_rest[D]⟩  ⇒  ×2
-            //   spin route:    ∂²_u E[P^α+uD^α, P^β+uD^β]
-            //                      = Σ_σ⟨D^σ, 𝒦^σ[D]⟩ = the quantity
-            //                    `kernel_geometry::spin_coupling_geometry_gradient`
-            //                    differentiates.
-            //   triplet:       that direction is (+D, −D), where the sum is
-            //                  ⟨D, 𝒦^T[D]⟩ + ⟨−D, −𝒦^T[D]⟩ = 2c^T — which is
-            //                  exactly why `response::gradient` HALVES the
-            //                  spin coupling gradient on the triplet arm
-            //                  ⇒ ×½.
-            //
-            // MEASURED, not assumed: the micro-gate
-            // `triplet_coupling_frozen_matches_the_difference_of_the_triplet_coupling_gradient`
-            // differences the UNHALVED `spin_coupling_geometry_gradient`,
-            // i.e. `2·c^T_R,a`, and finds the raw `[1,1,0,2]` read equal to
-            // it (−3.449271e-2 vs −3.447135e-2). The assembly needs
-            // `∂_a∂_b c^T`, so it needs HALF of that read. The earlier `×1`
-            // was the whole of the two triplet gates' constant residual;
-            // the per-group finite-difference diagnostic
-            // `triplet_breakdown_groups_against_the_finite_difference_of_the_gradient_pieces`
-            // is what localised it to this leg (group 2, `coupling_frozen`,
-            // the `coupling_moved`/`coupling_density` split clean).
-            let coupling_value = if is_triplet {
-                let embedded = triplet_embedded.as_ref().ok_or_else(|| {
-                    GxtbError::InvalidInput(
-                        "excited_state_hessian: the triplet spin-embedded context is missing"
-                            .to_string(),
-                    )
-                })?;
-                let geometry = embedded.seed().seed_route_a::<4, 4, 70>(&dirs)?;
-                let (alpha_jet, beta_jet) =
-                    embedded.spin_density_jets::<4, 4, 70>(&[(3, d_sym, &neg_d_sym)])?;
-                let spin_energy =
-                    embedded.on_seed_with_spin_densities(&geometry, &alpha_jet, &beta_jet)?;
-                spin_energy.total.derivative(&[1, 1, 0, 2]).ok_or_else(|| {
-                    GxtbError::InvalidInput(
-                        "frozen pair leg: no spin-embedded (1,1,0,2) coefficient".into(),
-                    )
-                })? * 0.5
-            } else {
-                energy.total.derivative(&[1, 1, 0, 2]).ok_or_else(|| {
-                    GxtbError::InvalidInput("frozen pair leg: no (1,1,0,2) coefficient".into())
-                })? * 2.0
-            };
-            Ok([y_leg, coupling_value, pulay])
-        };
-        // The pairs are independent evaluations over read-only contexts: in
-        // parallel, a memory-bounded number at a time, and written into the
-        // breakdown in the former (a, b) order, each by the same code on
-        // the same inputs — the breakdown is the serial one bit for bit.
-        let pairs: Vec<(usize, usize)> = (0..ndof)
-            .flat_map(|a| (a..ndof).map(move |b| (a, b)))
-            .collect();
-        let values = ordered_parallel_map(
-            &pairs,
-            frozen_parallel_concurrency(density.nrows(), TD_PAIR_WORK_BYTES_PER_AO_PAIR),
-            |&(a, b)| pair_leg(a, b),
-        )?;
-        for (&(a, b), [y_leg, coupling_value, pulay]) in pairs.iter().zip(values) {
-            for (i, j) in [(a, b), (b, a)] {
-                breakdown.frozen_fock[(i, j)] = y_leg;
-                breakdown.coupling_frozen[(i, j)] = coupling_value;
-                breakdown.pulay[(i, j)] = pulay;
-            }
-        }
+        breakdown.set_frozen(&functional.second_order()?);
     }
 
     // --- the Z-adjoints Λ^a (theory (20.11)) --------------------------------
@@ -1596,12 +1067,11 @@ fn restricted_td_root_hessian(
         let u = &leg.rotation;
         let p_b = &leg.density;
         let f_transported = &leg.transported_fock;
-        // The amplitude response and ω^b: TDA solves for `X^b` directly in
-        // the transported gauge; RPA solves the canonical paired
-        // `(V₊^b, V₋^b)` (theory §20.6) and moves both to the transported
-        // gauge, which is what the `U^b`-rotation pieces below expect. The
-        // two response types share no struct, so each arm reports its
-        // design §2.2 fields explicitly.
+        // The amplitude response and ω^b, both in the transported gauge that
+        // the `U^b`-rotation pieces below expect: TDA solves for `X^b`, RPA
+        // for the pair `(V₊^b, V₋^b)` (theory §20.6). The two response types
+        // share no struct, so each arm reports its design §2.2 fields
+        // explicitly.
         let (
             x_b_owned,
             vminus_b_owned,
@@ -1620,15 +1090,12 @@ fn restricted_td_root_hessian(
                 leg,
                 x_tilde,
                 omega,
-                state_index == 0,
                 &k_d[b],
                 config,
             )?;
-            let vplus_b = rpa_to_transport_gauge(propagator, leg, x_tilde, &rpa.vplus)?;
-            let vminus_b = rpa_to_transport_gauge(propagator, leg, &vminus_tilde, &rpa.vminus)?;
             (
-                vplus_b,
-                Some(vminus_b),
+                rpa.vplus,
+                Some(rpa.vminus),
                 rpa.omega_derivative,
                 rpa.residual,
                 rpa.converged,
@@ -1637,7 +1104,7 @@ fn restricted_td_root_hessian(
             )
         } else if state_index == 0 {
             let tda = amplitude_geometry_response_in_complement(
-                generated, options, propagator, &lag.space, td.spin, leg, x_tilde, omega, true,
+                generated, options, propagator, &lag.space, td.spin, leg, x_tilde, omega,
                 &k_d[b], manifold, config,
             )?;
             (
@@ -1650,15 +1117,8 @@ fn restricted_td_root_hessian(
                 tda.orthogonality,
             )
         } else {
-            // Higher TDA-singlet roots (theory §20.8): the MINRES amplitude
-            // response — td1_scope admits exactly this case, so reaching here
-            // on any other track is a logic error, not a refusal.
-            if td.method != TdMethod::Tda || td.spin != TdSpin::Singlet {
-                return Err(GxtbError::InvalidInput(format!(
-                    "excited_state_hessian: root {state_index} reached the MINRES arm on a \
-                     non-TDA-singlet track (internal error)"
-                )));
-            }
+            // Higher TDA roots, singlet and triplet (theory §20.8): the
+            // MINRES amplitude response on the indefinite `𝒜 − ω`.
             let tda = amplitude_geometry_response_minres(
                 generated, options, propagator, &lag.space, td.spin, leg, x_tilde, omega, &k_d[b],
                 config,
@@ -1750,7 +1210,7 @@ fn restricted_td_root_hessian(
             let k_z = cpscf_analytic_kernel_apply(state, potential, options, &delta_z_sym)?;
             let k_d_moved = if is_triplet {
                 use crate::response::kernel::apply_triplet_kernel;
-                apply_triplet_kernel(state, potential, &delta_d_total, false)?.scaled(0.5)
+                apply_triplet_kernel(state, potential, &delta_d_total)?.scaled(0.5)
             } else {
                 cpscf_analytic_kernel_apply(state, potential, options, &delta_d_total)?
             };
@@ -1854,36 +1314,15 @@ fn restricted_td_root_hessian(
         // X^b part of T.
         let mut y_moved = delta_t_total.clone();
         y_moved.add_scaled_assign(&delta_z_sym, 2.0)?;
-        // The kernel-geometry bilinear forms, every a at once. `Y`/`P^b`
-        // are charge densities (singlet bilinear); triplet `δD/D` uses the
-        // spin-embedded `K^{T,(a)}[D]` (α channel, already at `D`, no extra
-        // scaling) contracted with `δD(b)`.
-        let bilinear_y_p =
-            coupling_geometry_bilinear(calculator, molecule, options, generated, &y_ao, p_b)?;
-        let bilinear_d_delta: Vec<f64> = if is_triplet {
-            let mut out = Vec::with_capacity(ndof);
-            for a in 0..ndof {
-                // `k_d[a]` is the unscaled `[Sym]` (α/2); the `B_a` needs the
-                // scaled `K^{T,(a)}[D]` (α directly).
-                let k_spin_a = k_d[a].scaled(2.0);
-                out.push(delta_d_total.trace_product(&k_spin_a)?);
-            }
-            out
-        } else {
-            coupling_geometry_bilinear(
-                calculator,
-                molecule,
-                options,
-                generated,
-                &delta_d_total,
-                d_sym,
-            )?
-        };
+        // The kernel-geometry contractions, every a at once, on the matrices
+        // `K^{(a)}[T]`, `K^{(a)}[Z_s]` and `K^{(a)}[D_s]` of the frozen-kernel
+        // block above: `⟨P^b, K^{(a)}[Y]⟩` and `⟨δ_bD, 𝒦^{(a)}[D]⟩`.
         // Assemble the column, term by term.
         for a in 0..ndof {
             breakdown.fock_geometry_moved[(a, b)] = y_moved.trace_product(&f_r[a])?;
-            breakdown.fock_density[(a, b)] = 0.5 * bilinear_y_p[a];
-            breakdown.coupling_moved[(a, b)] = 2.0 * bilinear_d_delta[a];
+            breakdown.fock_density[(a, b)] =
+                p_b.trace_product(&k_t_geo[a])? + 2.0 * p_b.trace_product(&k_z_geo[a])?;
+            breakdown.coupling_moved[(a, b)] = 4.0 * delta_d_total.trace_product(&k_d[a])?;
             breakdown.coupling_density[(a, b)] = 2.0 * p_b.trace_product(&g_d[a])?;
             breakdown.w_moved[(a, b)] = -w_b.trace_product(&legs[a].overlap_mo)?;
             breakdown.multiplier_fock[(a, b)] =
@@ -1993,11 +1432,10 @@ fn excited_state_hessian_uhf(
     state_index: usize,
     config: &ResponseSolverConfig,
 ) -> Result<ExcitedStateHessian> {
-    use crate::hessian::cpscf_uhf::{UcphfSystem, ucphf_analytic_kernel_apply};
+    use crate::hessian::cpscf_uhf::ucphf_analytic_kernel_apply;
     use crate::hessian::fock_geometry::analytic_spin_fock_geometry_derivatives;
-    use crate::response::tda::OvSpace;
     config.validate()?;
-    let mut options = scf_options.clone();
+    let mut options = crate::nn::path::fitted(scf_options, molecule)?;
     options.include_derivative_buffers = true;
     let mut generated = calculator.generate_scf_state(molecule, options.clone())?;
     let mut warnings = Vec::new();
@@ -2017,76 +1455,22 @@ fn excited_state_hessian_uhf(
     )?;
     let omega = root.omega;
     let is_rpa = td.method == TdMethod::Rpa;
-    let mut flat = root.amplitudes.clone();
-    let norm = flat.iter().map(|v| v * v).sum::<f64>().sqrt();
-    if !(norm > 0.0) {
-        return Err(GxtbError::InvalidInput(
-            "excited_state_hessian_uhf: the UHF root has zero norm".to_string(),
-        ));
-    }
-    // TDA: the unit norm here. RPA: the biorthogonal `⟨V₊, V₋⟩ = 1` below,
-    // once the per-spin gaps exist.
-    if !is_rpa {
-        for v in flat.iter_mut() {
-            *v /= norm;
-        }
-    }
-    let (alpha_fock, beta_fock, overlap, na, nb, pa, pb) = {
-        let s = &generated.electronic_state;
-        (
-            s.alpha_fock.clone().ok_or_else(|| {
-                GxtbError::InvalidInput("excited_state_hessian_uhf: missing α Fock".to_string())
-            })?,
-            s.beta_fock.clone().ok_or_else(|| {
-                GxtbError::InvalidInput("excited_state_hessian_uhf: missing β Fock".to_string())
-            })?,
-            s.overlap.clone().ok_or_else(|| {
-                GxtbError::InvalidInput("excited_state_hessian_uhf: missing overlap".to_string())
-            })?,
-            s.alpha_electron_count.ok_or_else(|| {
-                GxtbError::InvalidInput("excited_state_hessian_uhf: missing nα".to_string())
-            })?,
-            s.beta_electron_count.ok_or_else(|| {
-                GxtbError::InvalidInput("excited_state_hessian_uhf: missing nβ".to_string())
-            })?,
-            s.alpha_density.clone().ok_or_else(|| {
-                GxtbError::InvalidInput("excited_state_hessian_uhf: missing Pα".to_string())
-            })?,
-            s.beta_density.clone().ok_or_else(|| {
-                GxtbError::InvalidInput("excited_state_hessian_uhf: missing Pβ".to_string())
-            })?,
-        )
-    };
-    let system = UcphfSystem::from_converged(&alpha_fock, &beta_fock, &overlap, na, nb)?;
+    let UnrestrictedOrbitals {
+        system,
+        spaces: [alpha_space, beta_space],
+        focks: [alpha_fock, beta_fock],
+        overlap,
+        densities: [pa, pb],
+    } = unrestricted_orbitals(&generated)?;
     let propagators = [&system.alpha, &system.beta];
-    let alpha_space = OvSpace::from_propagator(&system.alpha);
-    let beta_space = OvSpace::from_propagator(&system.beta);
     let dim_a = alpha_space.dim();
-    let dim_b = beta_space.dim();
-    if flat.len() != dim_a + dim_b {
-        return Err(GxtbError::InvalidInput(
-            "excited_state_hessian_uhf: amplitude layout mismatch".to_string(),
-        ));
-    }
-    if is_rpa {
-        // The RPA property vector is `V₊ = X+Y` over α ⊕ β; the paired
-        // response needs `⟨V₊, V₋⟩ = 1` with `V₋ = ωΔ⁻¹V₊` EXACTLY, so `V₊`
-        // is rescaled by `1/√⟨V₊, V₋⟩` (the closed-shell RPA Hessian's step).
-        let biorthogonal: f64 = flat
-            .iter()
-            .zip(alpha_space.gaps.iter().chain(beta_space.gaps.iter()))
-            .map(|(v, gap)| v * omega / gap * v)
-            .sum();
-        if !(biorthogonal > 0.0) {
-            return Err(GxtbError::InvalidInput(format!(
-                "excited_state_hessian_uhf: the UHF-RPA root has ⟨V₊, V₋⟩ = {biorthogonal:.3e}"
-            )));
-        }
-        let scale = 1.0 / biorthogonal.sqrt();
-        for v in flat.iter_mut() {
-            *v *= scale;
-        }
-    }
+    let gaps: Vec<f64> = alpha_space
+        .gaps
+        .iter()
+        .chain(&beta_space.gaps)
+        .copied()
+        .collect();
+    let flat = normalized_root(td.method, &gaps, omega, &root.amplitudes)?;
     let norb_a = system.alpha.num_orbitals();
     let norb_b = system.beta.num_orbitals();
     let x_alpha = alpha_space.unflatten(&flat[..dim_a], norb_a);
@@ -2466,22 +1850,27 @@ fn excited_state_hessian_uhf(
         // number at a time) and are pushed in coordinate order, so every
         // list is the serial one bit for bit.
         let coordinate_objects = |b: usize| -> Result<[Matrix; 8]> {
-            let (ga, gb) =
-                engine.fock_p_directions_unrestricted(&unit(b), &unit(b), &d_sym[0], &d_sym[1])?;
-            let (ta, tb) =
-                engine.fock_p_directions_unrestricted(&unit(b), &unit(b), &t_ao[0], &t_ao[1])?;
-            let (za, zb) =
-                engine.fock_p_directions_unrestricted(&unit(b), &unit(b), &z_sym[0], &z_sym[1])?;
-            Ok([
-                read_slot(&ga.derivative([1, 0]), "K^(b)[D_s]^α")?,
-                read_slot(&gb.derivative([1, 0]), "K^(b)[D_s]^β")?,
-                read_slot(&ga.g_geometry([1, 0]), "g^(b)[D_s,D_s]^α")?,
-                read_slot(&gb.g_geometry([1, 0]), "g^(b)[D_s,D_s]^β")?,
-                read_slot(&ta.derivative([1, 0]), "K^(b)[T]^α")?,
-                read_slot(&tb.derivative([1, 0]), "K^(b)[T]^β")?,
-                read_slot(&za.derivative([1, 0]), "K^(b)[Z_s]^α")?,
-                read_slot(&zb.derivative([1, 0]), "K^(b)[Z_s]^β")?,
-            ])
+            let pattern = unit(b);
+            let row = engine.kernel_and_second_first_order(
+                &pattern,
+                KernelDirection::Spin(&d_sym[0], &d_sym[1]),
+            )?;
+            let (t, z) = engine.kernel_first_order_pair(
+                &pattern,
+                KernelDirection::Spin(&t_ao[0], &t_ao[1]),
+                KernelDirection::Spin(&z_sym[0], &z_sym[1]),
+            )?;
+            // `[K[D_s], g[D_s, D_s], K[T], K[Z_s]]`, each `[α, β]`.
+            let objects: Vec<Matrix> = [row.kernel, row.second, t, z]
+                .into_iter()
+                .flatten()
+                .collect();
+            objects.try_into().map_err(|_| {
+                GxtbError::InvalidInput(
+                    "excited_state_hessian: the open-shell kernel geometry returned a single spin"
+                        .to_string(),
+                )
+            })
         };
         let coordinates: Vec<usize> = (0..ndof).collect();
         for [kda, kdb, gda, gdb, kta, ktb, kza, kzb] in ordered_parallel_map(
@@ -2522,137 +1911,23 @@ fn excited_state_hessian_uhf(
         f_r_a.push(fa);
         f_r_b.push(fb);
     }
-    // --- F^{(a)}_P[Y] per Hellmann index (for fock_density via symmetry) ---
-    // `⟨Y,F^{(a)}_P[P^b]⟩ = ⟨P^b,F^{(a)}_P[Y]⟩`: 12 Jets (one per `a`, `Y`
-    // fixed) instead of 144 per `(a,b)`. Spin-summed on `Y^σ`.
-    let mut f_y_geo_a: Vec<Matrix> = Vec::with_capacity(ndof);
-    let mut f_y_geo_b: Vec<Matrix> = Vec::with_capacity(ndof);
-    {
-        let engine =
-            FrozenKernelJet::new(calculator, molecule, &options, &generated, &total_density);
-        let unit = |coordinate: usize| -> Vec<[f64; 3]> {
-            let mut pattern = vec![[0.0; 3]; nat];
-            pattern[coordinate / 3][coordinate % 3] = 1.0;
-            pattern
-        };
-        // Independent per Hellmann index: in parallel (memory-bounded),
-        // pushed in index order.
-        let coordinates: Vec<usize> = (0..ndof).collect();
-        for [fya, fyb] in ordered_parallel_map(
-            &coordinates,
-            frozen_parallel_concurrency(
-                total_density.nrows(),
-                2 * FROZEN_PAIR_WORK_BYTES_PER_AO_PAIR,
-            ),
-            |&a| -> Result<[Matrix; 2]> {
-                let (fa, fb) = engine.fock_p_directions_unrestricted(
-                    &unit(a),
-                    &unit(a),
-                    &y_ao[0],
-                    &y_ao[1],
-                )?;
-                Ok([
-                    read_slot(&fa.derivative([1, 0]), "F^(a)_P[Y]^α")?,
-                    read_slot(&fb.derivative([1, 0]), "F^(a)_P[Y]^β")?,
-                ])
-            },
-        )? {
-            f_y_geo_a.push(fya);
-            f_y_geo_b.push(fyb);
-        }
-    }
     // --- explicit frozen pair legs (spin Jets, spin-summed) ---
     let mut breakdown = HessianBreakdown::zeros(ndof);
     {
-        let context = FrozenContext::gather_with_weighted(
+        let directions = LagrangianDirections::Unrestricted {
+            y: [&y_ao[0], &y_ao[1]],
+            d: [&d_sym[0], &d_sym[1]],
+        };
+        let functional = LagrangianFunctional::new(
             calculator,
             molecule,
             &options,
             &generated,
             &total_density,
             total_w.clone(),
+            &directions,
         )?;
-        if !context.is_molecular() {
-            return Err(GxtbError::InvalidInput(
-                "excited_state_hessian_uhf: the frozen context of a molecule is periodic"
-                    .to_string(),
-            ));
-        }
-        let unit_dir = |dof: usize| -> Direction {
-            let mut pattern = vec![[0.0; 3]; nat];
-            pattern[dof / 3][dof % 3] = 1.0;
-            Direction::Cartesian(pattern)
-        };
-        // One unordered pair's three frozen reads — the body of the former
-        // serial (a, b) loop, which read nothing another pair writes.
-        let pair_leg = |a: usize, b: usize| -> Result<[f64; 3]> {
-            let dirs = JetDirections::new(
-                vec![
-                    unit_dir(a),
-                    unit_dir(b),
-                    Direction::Field([0.0; 3]),
-                    Direction::Field([0.0; 3]),
-                ],
-                4,
-            )?;
-            let geometry = context.seed().seed_route_a::<4, 4, 70>(&dirs)?;
-            let (alpha_jet, beta_jet) = context.spin_density_jets::<4, 4, 70>(&[
-                (2, &y_ao[0], &y_ao[1]),
-                (3, &d_sym[0], &d_sym[1]),
-            ])?;
-            let energy = context.on_seed_with_spin_densities(&geometry, &alpha_jet, &beta_jet)?;
-            let y_leg = energy.total.derivative(&[1, 1, 1, 0]).ok_or_else(|| {
-                GxtbError::InvalidInput("frozen pair leg: no (1,1,1,0) coefficient".into())
-            })?;
-            let coupling_leg = energy.total.derivative(&[1, 1, 0, 2]).ok_or_else(|| {
-                GxtbError::InvalidInput("frozen pair leg: no (1,1,0,2) coefficient".into())
-            })?;
-            let pulay = energy
-                .sectors
-                .iter()
-                .find(|sector| sector.name == "overlap.pulay")
-                .ok_or_else(|| {
-                    GxtbError::InvalidInput(
-                        "frozen pair leg: the frozen functional has no overlap.pulay sector".into(),
-                    )
-                })?
-                .energy
-                .derivative(&[1, 1, 0, 0])
-                .ok_or_else(|| {
-                    GxtbError::InvalidInput("frozen pair leg: no pulay (1,1) coefficient".into())
-                })?;
-            Ok([y_leg, coupling_leg, pulay])
-        };
-        // Independent pairs over a read-only context: in parallel, a
-        // memory-bounded number at a time, written into the breakdown in the
-        // former (a, b) order — the breakdown is the serial one bit for bit.
-        let pairs: Vec<(usize, usize)> = (0..ndof)
-            .flat_map(|a| (a..ndof).map(move |b| (a, b)))
-            .collect();
-        let values = ordered_parallel_map(
-            &pairs,
-            frozen_parallel_concurrency(total_density.nrows(), TD_PAIR_WORK_BYTES_PER_AO_PAIR),
-            |&(a, b)| pair_leg(a, b),
-        )?;
-        for (&(a, b), [y_leg, coupling_leg, pulay]) in pairs.iter().zip(values) {
-            for (i, j) in [(a, b), (b, a)] {
-                breakdown.frozen_fock[(i, j)] = y_leg;
-                // THE PREFACTOR IS 1, not the closed-shell 2. The spin
-                // density Jet seeds `(P^α + u D^α, P^β + u D^β)`, so
-                //   ∂²_u E = Σ_{σσ'}⟨D^σ, ∂F^σ/∂P^{σ'}[D^{σ'}]⟩
-                //          = Σ_σ⟨D^σ, 𝒦^σ[D]⟩ = c_UHF,
-                // which is EXACTLY the quantity the shipped UHF gradient
-                // differentiates (`kernel_geometry::spin_coupling_geometry_gradient`,
-                // taken there with no re-weighting — contrast the triplet
-                // arm, which halves it because its (+D, −D) direction makes
-                // the same sum `2·c^T`). The closed-shell `×2` belongs to
-                // `c^S = ⟨D, 𝒦^S[D]⟩ = 2⟨D, K_rest[D]⟩` and does not
-                // transfer to a per-spin seed; carrying it here doubled the
-                // whole coupling-frozen leg and was the UHF gate's residual.
-                breakdown.coupling_frozen[(i, j)] = coupling_leg;
-                breakdown.pulay[(i, j)] = pulay;
-            }
-        }
+        breakdown.set_frozen(&functional.second_order()?);
     }
     // --- Z-adjoints Λ^a (coupled, F_R / W halves for the breakdown) ---
     let mut lambdas_fock_a: Vec<Matrix> = Vec::with_capacity(ndof);
@@ -2739,27 +2014,7 @@ fn excited_state_hessian_uhf(
             warnings.extend(resp.warnings.iter().cloned());
             amplitude_orthogonality = amplitude_orthogonality.max(resp.orthogonality);
             omega_gradient[b] = resp.omega_derivative;
-            let mut vplus_b: Vec<Matrix> = Vec::with_capacity(2);
-            let mut vminus_b: Vec<Matrix> = Vec::with_capacity(2);
-            for s in 0..2 {
-                vplus_b.push(rpa_to_transport_gauge(
-                    propagators[s],
-                    leg_pair[s],
-                    &x_tilde[s],
-                    &resp.vplus[s],
-                )?);
-                vminus_b.push(rpa_to_transport_gauge(
-                    propagators[s],
-                    leg_pair[s],
-                    &vminus_tilde[s],
-                    &resp.vminus[s],
-                )?);
-            }
-            let vm_beta = vminus_b.pop().expect("β");
-            let vm_alpha = vminus_b.pop().expect("α");
-            let vp_beta = vplus_b.pop().expect("β");
-            let vp_alpha = vplus_b.pop().expect("α");
-            ([vp_alpha, vp_beta], Some([vm_alpha, vm_beta]))
+            (resp.vplus, Some(resp.vminus))
         } else {
             let resp = uhf_amplitude_geometry_response(
                 &mut generated,
@@ -3119,54 +2374,24 @@ fn excited_state_hessian_uhf(
             y.add_scaled_assign(&delta_z_sym[s], 2.0)?;
             y_moved.push(y);
         }
-        // F^{(a)}_P[P^b] contractions via symmetry (precomputed F^{(a)}_P[Y]).
+        // `⟨Y, K^{(a)}[P^b]⟩ = ⟨P^b, K^{(a)}[Y]⟩` and `2⟨δ_bD, K^{(a)}[D]⟩`,
+        // spin-summed on the matrices of the frozen-kernel block above.
+        let contract = |spin: [&Matrix; 2], a: usize| -> Result<[f64; 2]> {
+            let [alpha, beta] = spin;
+            Ok([
+                alpha.trace_product(&k_t_geo_a[a])?
+                    + beta.trace_product(&k_t_geo_b[a])?
+                    + 2.0 * alpha.trace_product(&k_z_geo_a[a])?
+                    + 2.0 * beta.trace_product(&k_z_geo_b[a])?,
+                alpha.trace_product(&k_d_a[a])? + beta.trace_product(&k_d_b[a])?,
+            ])
+        };
         let mut fock_density_col: Vec<f64> = vec![0.0; ndof];
-        for a in 0..ndof {
-            fock_density_col[a] = legs_a[b].density.trace_product(&f_y_geo_a[a])?
-                + legs_b[b].density.trace_product(&f_y_geo_b[a])?;
-        }
-        // Coupling_moved via polarization of the spin gradient (D-type).
         let mut coupling_moved_col: Vec<f64> = vec![0.0; ndof];
-        {
-            let base = SpinDensities {
-                alpha: &pa,
-                beta: &pb,
-            };
-            let mut plus_a = d_sym[0].clone();
-            plus_a.add_assign(&delta_d_total[0])?;
-            let mut plus_b = d_sym[1].clone();
-            plus_b.add_assign(&delta_d_total[1])?;
-            let mut minus_a = delta_d_total[0].clone();
-            minus_a.add_scaled_assign(&d_sym[0], -1.0)?;
-            let mut minus_b = delta_d_total[1].clone();
-            minus_b.add_scaled_assign(&d_sym[1], -1.0)?;
-            // Note: polarization needs (δD+D) and (δD−D); minus above is δD−D.
-            let c_plus = spin_coupling_geometry_gradient(
-                calculator,
-                molecule,
-                &options,
-                &generated,
-                base,
-                SpinDensities {
-                    alpha: &plus_a,
-                    beta: &plus_b,
-                },
-            )?;
-            let c_minus = spin_coupling_geometry_gradient(
-                calculator,
-                molecule,
-                &options,
-                &generated,
-                base,
-                SpinDensities {
-                    alpha: &minus_a,
-                    beta: &minus_b,
-                },
-            )?;
-            for a in 0..ndof {
-                let b_a = 0.25 * (c_plus[a] - c_minus[a]);
-                coupling_moved_col[a] = 2.0 * b_a;
-            }
+        for a in 0..ndof {
+            fock_density_col[a] = contract([&legs_a[b].density, &legs_b[b].density], a)?[0];
+            coupling_moved_col[a] =
+                2.0 * contract([&delta_d_total[0], &delta_d_total[1]], a)?[1];
         }
         // Assemble the column.
         for a in 0..ndof {
@@ -3261,7 +2486,7 @@ fn excited_state_hessian_uhf(
     })
 }
 
-fn read_slot(slot: &Option<&Matrix>, what: &str) -> Result<Matrix> {
+pub(super) fn read_slot(slot: &Option<&Matrix>, what: &str) -> Result<Matrix> {
     slot.map(Clone::clone).ok_or_else(|| {
         GxtbError::InvalidInput(format!(
             "excited_state_hessian: the frozen-kernel Jet returned no {what} slot"
@@ -3293,12 +2518,13 @@ mod tests {
 
     #[test]
     fn scalar_excited_state_derivatives_require_resolved_neighbors() {
-        let root = |omega, amplitudes| TdState {
+        let root = |omega, amplitudes: Vec<f64>| TdState {
             omega,
             transition_dipole: [0.0; 3],
             oscillator_strength: 0.0,
             oscillator_strength_velocity: 0.0,
             dominant: Vec::new(),
+            velocity_amplitudes: amplitudes.clone(),
             amplitudes,
         };
         let mut spectrum = TdResult {
@@ -4884,88 +4110,6 @@ mod tests {
         );
     }
 
-    /// Herzberg–Teller: the phase-free `d|μ_{0I}|²/dR_b` and `df/dR_b`
-    /// against the Richardson difference of the spectrum's own `|μ_{0I}|²`
-    /// and oscillator strength at displaced geometries (three coordinates),
-    /// with the Richardson ratio on the largest element inside `[3.5, 4.5]`.
-    #[test]
-    fn herzberg_teller_derivative_matches_the_richardson_difference_of_the_transition_dipole() {
-        let calculator = calculator();
-        let molecule = distorted_water();
-        let options = options();
-        let config = ResponseSolverConfig::default();
-        let result =
-            transition_dipole_derivatives(&calculator, &molecule, &options, &td(), 0, &config)
-                .expect("Herzberg–Teller derivatives");
-        assert!(
-            result.converged,
-            "a response solve did not converge: {:?}",
-            result.warnings
-        );
-        let mu2: f64 = result.transition_dipole.iter().map(|v| v * v).sum();
-        assert!(mu2 > 1.0e-3, "vacuous transition dipole: |μ|² = {mu2:.3e}");
-        let spectrum_at = |coordinate: usize, step: f64| -> (f64, f64) {
-            let mut atoms = molecule.atoms().to_vec();
-            atoms[coordinate / 3].position[coordinate % 3] += step;
-            let moved = Molecule::new(atoms, 0).expect("displaced water");
-            let mut generated = calculator
-                .generate_scf_state(&moved, options.clone())
-                .expect("SCF");
-            let spectrum = excitations_from_state(&mut generated, &options, &td()).expect("TDA");
-            let state = &spectrum.states[0];
-            let mu2: f64 = state.transition_dipole.iter().map(|v| v * v).sum();
-            (mu2, state.oscillator_strength)
-        };
-        let h = 1.0e-3;
-        let scale = result
-            .square_gradient
-            .iter()
-            .fold(0.0_f64, |m, v| m.max(v.abs()));
-        let mut worst_square = 0.0_f64;
-        let mut worst_strength = 0.0_f64;
-        let mut worst_ratio = 0.0_f64;
-        for &b in &[1usize, 4usize, 7usize] {
-            let fd = |hh: f64| -> (f64, f64) {
-                let (p2, pf) = spectrum_at(b, hh);
-                let (m2, mf) = spectrum_at(b, -hh);
-                ((p2 - m2) / (2.0 * hh), (pf - mf) / (2.0 * hh))
-            };
-            let (fd_h, fdf_h) = fd(h);
-            let (fd_half, fdf_half) = fd(0.5 * h);
-            let richardson = (4.0 * fd_half - fd_h) / 3.0;
-            let richardson_f = (4.0 * fdf_half - fdf_h) / 3.0;
-            let value = result.square_gradient[b];
-            let strength = result.oscillator_strength_gradient[b];
-            let ratio = (value - fd_h).abs() / (value - fd_half).abs().max(1.0e-300);
-            eprintln!(
-                "Herzberg–Teller coordinate {b}: d|μ|²/dR {value:+.9e} vs Richardson \
-                 {richardson:+.9e} (ratio {ratio:.3}); df/dR {strength:+.9e} vs {richardson_f:+.9e}"
-            );
-            worst_square = worst_square.max((value - richardson).abs());
-            worst_strength = worst_strength.max((strength - richardson_f).abs());
-            if (value - fd_half).abs() > 1.0e-8 * scale {
-                worst_ratio = worst_ratio.max((ratio - 4.0).abs());
-            }
-        }
-        eprintln!(
-            "Herzberg–Teller: worst d|μ|²/dR {worst_square:.3e} on scale {scale:.3e}, worst \
-             df/dR {worst_strength:.3e}, worst |ratio − 4| {worst_ratio:.3}; |XᵀX^b| {:.3e}",
-            result.amplitude_orthogonality
-        );
-        assert!(
-            worst_ratio <= 0.5,
-            "Richardson ratio off 4 by {worst_ratio:.3}"
-        );
-        assert!(
-            worst_square <= 1.0e-6 * scale.max(1.0e-3),
-            "d|μ|²/dR vs FD: {worst_square:.3e} on scale {scale:.3e}"
-        );
-        assert!(
-            worst_strength <= 1.0e-6 * scale.max(1.0e-3),
-            "df/dR vs FD: {worst_strength:.3e}"
-        );
-    }
-
     /// The excited-state Lagrangian of the lowest root of `td` at a geometry,
     /// with the amplitude normalisation the assembly uses (TDA: unit norm;
     /// RPA: the biorthogonal `⟨V₊, V₋⟩ = 1`). The SCF state travels with it so
@@ -4992,7 +4136,7 @@ mod tests {
                 state.electron_count.expect("electrons"),
             )
             .expect("propagator");
-            let space = crate::response::tda::OvSpace::from_propagator(&propagator);
+            let space = OvSpace::from_propagator(&propagator);
             let biorthogonal: f64 = amplitudes
                 .iter()
                 .zip(space.gaps.iter())
@@ -5317,51 +4461,14 @@ mod tests {
         );
     }
 
-    /// The typed refusals name their stage. IN scope (covered by their own
-    /// gates, not by refusals): singlet and triplet TDA/RPA lowest roots, the
-    /// TDA-singlet higher roots (MINRES) and the RPA-singlet higher roots
-    /// (paired MINRES). Higher triplet roots still require an indefinite
-    /// amplitude solver. A UHF root must be inside the requested spectrum.
+    /// A root beyond the requested spectrum is an input error on the
+    /// closed-shell and the open-shell track. (Every root inside it is in
+    /// scope; `tests/excited_state_derivatives.rs` gates them.)
     #[test]
-    fn out_of_scope_roots_are_refused_by_name() {
+    fn a_root_outside_the_requested_spectrum_is_an_input_error() {
         let calculator = calculator();
-        let molecule = distorted_water();
         let options = options();
         let config = ResponseSolverConfig::default();
-        let refused = |err: GxtbError, stage_part: &str| {
-            let GxtbError::NotImplemented { stage, .. } = err else {
-                panic!("expected a typed NotImplemented, got {err:?}");
-            };
-            assert!(
-                stage.contains(stage_part),
-                "refusal stage {stage:?} does not name {stage_part:?}"
-            );
-            eprintln!("refused by stage: {stage}");
-        };
-        // Triplet higher roots: the triplet amplitude responses are
-        // CG-only (TDA and RPA alike).
-        let mut triplet_two = td_triplet();
-        triplet_two.n_states = 2;
-        refused(
-            excited_state_hessian(&calculator, &molecule, &options, &triplet_two, 1, &config)
-                .expect_err("a higher triplet root is refused"),
-            "the excited-state Hessian: higher roots",
-        );
-        let mut rpa_triplet_two = rpa_td_triplet();
-        rpa_triplet_two.n_states = 2;
-        refused(
-            excited_state_hessian(
-                &calculator,
-                &molecule,
-                &options,
-                &rpa_triplet_two,
-                1,
-                &config,
-            )
-            .expect_err("a higher RPA triplet root is refused"),
-            "the excited-state Hessian: higher roots",
-        );
-        // Higher UHF roots are supported. Here only the first was requested.
         let ch3 = ch3();
         match excited_state_hessian(&calculator, &ch3, &options, &td(), 1, &config).map(|_| ()) {
             Err(GxtbError::InvalidInput(message)) => {
@@ -5379,65 +4486,6 @@ mod tests {
                 td().n_states
             ),
         }
-    }
-
-    /// The PERIODIC refusal, by name and by CONTENT: a Γ/BvK cell is refused
-    /// for every TD track, the stage carries `the excited-state Hessian: periodic cells`,
-    /// and the message names the three Γ blockers measured in
-    /// [`periodic_td_hessian_refusal`]'s doc comment rather than the two
-    /// ingredients that in fact exist (the periodic frozen-kernel Jet and the
-    /// periodic frozen functional). The refusal fires BEFORE any SCF — so
-    /// this gate is cheap and the CLI/Python fronts of it are honest.
-    #[test]
-    fn periodic_excited_state_hessian_is_refused_by_name() {
-        let calculator = calculator();
-        let cell =
-            crate::periodic::Lattice::new([[20.0, 0.0, 0.0], [0.0, 20.0, 0.0], [0.0, 0.0, 20.0]])
-                .expect("cell");
-        let molecule = distorted_water().with_cell(cell);
-        let options = options();
-        let config = ResponseSolverConfig::default();
-        for (label, td_options, state) in [
-            ("TDA singlet root 0", td(), 0usize),
-            ("RPA singlet root 0", rpa_td(), 0),
-            ("TDA triplet root 0", td_triplet(), 0),
-            ("RPA triplet root 0", rpa_td_triplet(), 0),
-            ("TDA singlet root 1", td(), 1),
-        ] {
-            let err = excited_state_hessian(
-                &calculator,
-                &molecule,
-                &options,
-                &td_options,
-                state,
-                &config,
-            )
-            .expect_err("a periodic cell is refused");
-            let GxtbError::NotImplemented { feature, stage } = err else {
-                panic!("{label}: expected a typed NotImplemented, got {err:?}");
-            };
-            assert!(
-                stage.starts_with("the excited-state Hessian: periodic cells"),
-                "{label}: stage {stage:?} must lead with the excited-state Hessian: periodic cells"
-            );
-            for blocker in [
-                "kernel_geometry",
-                "excited-state gradient",
-                "finite-difference",
-            ] {
-                assert!(
-                    feature.contains(blocker),
-                    "{label}: the refusal must name the blocker {blocker:?}, got {feature:?}"
-                );
-            }
-            eprintln!("the excited-state Hessian periodic refusal ({label}): {stage}");
-        }
-        // The library's own front, used by the CLI and the Python surface
-        // before any SCF is paid for, is the SAME object.
-        let GxtbError::NotImplemented { stage, .. } = periodic_td_hessian_refusal() else {
-            panic!("the fronted refusal must be NotImplemented");
-        };
-        assert!(stage.starts_with("the excited-state Hessian: periodic cells"));
     }
 
     /// Slightly distorted planar CH3 radical (bohr), doublet — the UHF-TDA
@@ -6430,47 +5478,6 @@ mod tests {
                 );
             }
         }
-    }
-
-    /// Every UHF track is in scope (TDA and RPA, every
-    /// root; gated by the `uhf_*_hessian_matches_*` tests). What stays refused
-    /// on this fixture's neighbourhood is the Herzberg–Teller TRIPLET route,
-    /// with its `the excited-state Hessian RPA triplet` stage.
-    #[test]
-    fn the_herzberg_teller_triplet_route_is_refused_by_name() {
-        use crate::error::GxtbError;
-        let calculator = calculator();
-        let molecular_options = options();
-        let config = ResponseSolverConfig::default();
-        // The Herzberg–Teller route keeps the `excited-state Hessian RPA triplet` stage: it
-        // differentiates the TDA-SINGLET transition dipole through the
-        // TDA-singlet amplitude response, so a triplet root has no transition
-        // dipole for it to differentiate. This is the only remaining user of
-        // that stage string — the frozen pair legs stopped raising it when the
-        // spin embedding replaced them — so it is gated here by name.
-        let mut triplet = td_triplet();
-        triplet.n_states = 1;
-        let ht = transition_dipole_derivatives(
-            &calculator,
-            &distorted_water(),
-            &molecular_options,
-            &triplet,
-            0,
-            &config,
-        )
-        .expect_err("a triplet Herzberg-Teller derivative is refused");
-        let GxtbError::NotImplemented {
-            stage: ht_stage, ..
-        } = &ht
-        else {
-            panic!("expected a typed NotImplemented, got {ht:?}");
-        };
-        assert!(
-            ht_stage.starts_with("the excited-state Hessian RPA triplet"),
-            "the Herzberg-Teller triplet refusal must carry the excited-state Hessian RPA triplet, got \
-             {ht_stage:?}"
-        );
-        eprintln!("refused by stage: {ht_stage}");
     }
 
     /// UHF bisection diagnostic (not a gate): the three groups of the UHF

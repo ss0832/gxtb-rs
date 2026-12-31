@@ -74,10 +74,10 @@ positive-zero padding, not fitted values or a Fortran initialization rule. The f
 TSVs contain all 151 original arrays and 83,415 values: 136 axtb arrays,
 six local mathematical tables and nine DFT-D4 arrays.
 
-The supplied multicharge 0.6.0 was inspected but is not vendored: its
-elemental EEQ-BC coefficients are separate from the D4 reference-charge
-tables subsequently found in the DFT-D4 source above.
-See `validation/parameters/multicharge-0.6.0-inspection.json`.
+multicharge 0.6.0 is not vendored. Its relation to the EEQ-BC code and to the
+embedded charge tables is described in the multicharge section of
+[Parameter notices](../../PARAMETER_NOTICES.md); its license is in
+`third_party/licenses/multicharge-0.6.0/`.
 
 Run `python3 scripts/import_axtb_parameters.py --check` from the project root.
 The [migration record](../docs/axtb-parameter-migration.md) documents the

@@ -753,6 +753,11 @@ pub fn spin_orbit_dynamic_polarizability(
     config: &ResponseSolverConfig,
     soc: &SpinOrbitScfOptions,
 ) -> Result<(NoncollinearScfResult, SpinorDynamicPolarizability)> {
+    if crate::solvation::cpcmx_post::requested(options) {
+        return post_scf_solvated_polarizability(
+            generated, options, zeta, omegas, dynamic, config, soc,
+        );
+    }
     let operator = spin_orbit_operator(&generated.scc_potential, zeta)?;
     let reference = spin_orbit_spinor_reference(
         generated,
@@ -777,5 +782,79 @@ pub fn spin_orbit_dynamic_polarizability(
             response.warnings.push(line.clone());
         }
     }
+    Ok((reference, response))
+}
+
+/// [`spin_orbit_dynamic_polarizability`] of post-SCF CPCM-X: the conductor's
+/// tensor plus the slope of the self-consistent model's in the strength of
+/// the restoring free energy, which is the quasi-energy derivative of the
+/// additive term over the driven conductor density. The reference and its
+/// spin diagnostics are the conductor's.
+fn post_scf_solvated_polarizability(
+    generated: &mut GeneratedScfState,
+    options: &GeneratedScfOptions,
+    zeta: &ZetaModel,
+    omegas: &[f64],
+    dynamic: &DynamicPolarizabilityOptions,
+    config: &ResponseSolverConfig,
+    soc: &SpinOrbitScfOptions,
+) -> Result<(NoncollinearScfResult, SpinorDynamicPolarizability)> {
+    use crate::solvation::restoring_strength;
+    let conductor = crate::solvation::cpcmx_post::electric::conductor_options(options);
+    let (reference, mut response) = spin_orbit_dynamic_polarizability(
+        generated, &conductor, zeta, omegas, dynamic, config, soc,
+    )?;
+    let calculator =
+        crate::GxtbCalculator::new(generated.scc_potential.parameters.clone());
+    let molecule = generated.scc_potential.molecule.clone();
+    let mut tight = soc.clone();
+    tight.scf.density_tolerance = tight.scf.density_tolerance.min(1.0e-9);
+    tight.scf.residual_tolerance = tight.scf.residual_tolerance.min(1.0e-9);
+    let slope = restoring_strength::slope(options, |options| {
+        let mut state = calculator.generate_scf_state(&molecule, options.clone())?;
+        let (_, part) = spin_orbit_dynamic_polarizability(
+            &mut state, options, zeta, omegas, dynamic, config, &tight,
+        )?;
+        response.converged &= part.converged;
+        for (total, part) in response.at.iter_mut().zip(&part.at) {
+            total.converged &= part.converged;
+            total.max_residual = total.max_residual.max(part.max_residual);
+            total.iterations += part.iterations;
+        }
+        Ok(part
+            .at
+            .iter()
+            .flat_map(|at| [at.real, at.imaginary])
+            .flatten()
+            .flatten()
+            .collect())
+    })?;
+    restoring_strength::add_to(
+        response
+            .at
+            .iter_mut()
+            .flat_map(|at| [&mut at.real, &mut at.imaginary])
+            .flatten()
+            .flatten(),
+        &slope.values,
+    );
+    let (mut residual, mut iterations) = (0.0_f64, 0);
+    for at in &mut response.at {
+        let (mut largest, mut defect) = (0.0_f64, 0.0_f64);
+        for a in 0..3 {
+            for b in 0..3 {
+                at.antisymmetric[a][b] = 0.5 * (at.imaginary[a][b] - at.imaginary[b][a]);
+                largest = largest.max(at.real[a][b].hypot(at.imaginary[a][b]));
+                defect = defect.max(
+                    (at.real[a][b] - at.real[b][a]).hypot(at.imaginary[a][b] + at.imaginary[b][a]),
+                );
+            }
+        }
+        at.hermiticity_defect = defect / largest.max(f64::MIN_POSITIVE);
+        residual = residual.max(at.max_residual);
+        iterations += at.iterations;
+    }
+    response.provenance = Provenance::from_convergence(response.converged, residual, iterations);
+    response.warnings.push(restoring_strength::note("spinor polarizability", &slope));
     Ok((reference, response))
 }

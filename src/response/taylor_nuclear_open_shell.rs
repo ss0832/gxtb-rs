@@ -257,6 +257,7 @@ pub(crate) fn spin_nuclear_taylor(
     options: &GeneratedScfOptions,
     generated: &mut GeneratedScfState,
     pattern: &[[f64; 3]],
+    field: [f64; 3],
     order: usize,
     config: &ResponseSolverConfig,
 ) -> Result<(Vec<f64>, ResponseReport)> {
@@ -283,6 +284,7 @@ pub(crate) fn spin_nuclear_taylor(
         reference,
         generated,
         pattern,
+        field,
         order,
         &spin_reference_density(generated)?,
     )?;

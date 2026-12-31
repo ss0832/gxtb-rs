@@ -658,7 +658,7 @@ pub fn quasi_harmonic_report(
                     "the static-energy SCF did not converge".into(),
                 ));
             }
-            let static_energy = point.energy.total();
+            let static_energy = point.energy.free_energy();
             if !static_energy.is_finite() {
                 return Err(GxtbError::InvalidInput(
                     "the static energy is non-finite".into(),

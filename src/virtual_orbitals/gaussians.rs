@@ -458,32 +458,50 @@ impl Integrals {
         if self.products.is_empty() {
             return Ok(());
         }
-        let mut cache = std::collections::HashMap::new();
-        for i in 0..f.nrows() {
-            // Contract one AO row at a time, without retaining a quartic ERI tensor.
-            cache.clear();
-            let mut get = |a: usize, b: usize| -> Result<f64> {
-                let key = (a.min(b), a.max(b));
-                if let Some(&v) = cache.get(&key) {
-                    return Ok(v);
-                }
-                let value = eri(&self.products[key.0], &self.products[key.1])?;
-                cache.insert(key, value);
-                Ok(value)
-            };
-            for j in 0..=i {
-                for k in 0..density.nrows() {
-                    for l in 0..density.ncols() {
-                        if density[(k, l)] != 0.0 {
-                            f[(i, j)] += density[(k, l)] * get(pair_index(i, j), pair_index(k, l))?;
+        // Rows are independent. Each entry keeps the serial accumulation
+        // order over (k, l), so the parallel contraction is bit-identical to
+        // the row-by-row loop it replaces. Zero density entries never
+        // contributed and are skipped up front.
+        let n = density.nrows();
+        let coulomb: Vec<(usize, usize, f64, f64)> = (0..n)
+            .flat_map(|k| (0..density.ncols()).map(move |l| (k, l)))
+            .filter(|&(k, l)| density[(k, l)] != 0.0 || spin_density[(k, l)] != 0.0)
+            .map(|(k, l)| (k, l, density[(k, l)], spin_density[(k, l)]))
+            .collect();
+        let rows = (0..f.nrows())
+            .into_par_iter()
+            .map(|i| -> Result<Vec<f64>> {
+                // Contract one AO row at a time, without retaining a quartic ERI tensor.
+                let mut cache = std::collections::HashMap::new();
+                let mut get = |a: usize, b: usize| -> Result<f64> {
+                    let key = (a.min(b), a.max(b));
+                    if let Some(&v) = cache.get(&key) {
+                        return Ok(v);
+                    }
+                    let value = eri(&self.products[key.0], &self.products[key.1])?;
+                    cache.insert(key, value);
+                    Ok(value)
+                };
+                let mut row = Vec::with_capacity(i + 1);
+                for j in 0..=i {
+                    let mut value = f[(i, j)];
+                    for &(k, l, d, sd) in &coulomb {
+                        if d != 0.0 {
+                            value += d * get(pair_index(i, j), pair_index(k, l))?;
                         }
-                        if spin_density[(k, l)] != 0.0 {
-                            f[(i, j)] -=
-                                spin_density[(k, l)] * get(pair_index(i, k), pair_index(j, l))?;
+                        if sd != 0.0 {
+                            value -= sd * get(pair_index(i, k), pair_index(j, l))?;
                         }
                     }
+                    row.push(value);
                 }
-                f[(j, i)] = f[(i, j)];
+                Ok(row)
+            })
+            .collect::<Vec<_>>();
+        for (i, row) in rows.into_iter().enumerate() {
+            for (j, value) in row?.into_iter().enumerate() {
+                f[(i, j)] = value;
+                f[(j, i)] = value;
             }
         }
         Ok(())
@@ -493,8 +511,10 @@ impl Integrals {
     pub(super) fn packed_repulsion(&self) -> Result<PackedRepulsion> {
         let n = self.overlap.nrows();
         let pairs: Vec<_> = (0..n).flat_map(|i| (0..=i).map(move |j| (i, j))).collect();
-        let len = pairs.len() * (pairs.len() + 1) / 2;
-        let mut values = Vec::with_capacity(len);
+        let len = packed_bytes(n)
+            .and_then(|bytes| usize::try_from(bytes / 8).ok())
+            .ok_or_else(|| super::invalid("too many AOs for packed integrals"))?;
+        let mut values = crate::memory::reserve("the packed electron-repulsion integrals", len)?;
         if let Some(shells) = &self.atomic {
             let mut atomic = super::atomic_eri::AtomicEri::new(shells)?;
             for (ij, &(i, j)) in pairs.iter().enumerate() {
@@ -503,20 +523,48 @@ impl Integrals {
                 }
             }
         } else {
-            let rows = (0..pairs.len())
-                .into_par_iter()
-                .map(|ij| {
-                    (0..=ij)
-                        .map(|kl| eri(&self.products[ij], &self.products[kl]))
-                        .collect::<Result<Vec<_>>>()
-                })
-                .collect::<Vec<_>>();
-            for row in rows {
-                values.extend(row?);
-            }
+            pack_rows(&mut values, len, pairs.len(), |ij, kl| {
+                eri(&self.products[ij], &self.products[kl])
+            })?;
         }
         PackedRepulsion::from_values(n, values)
     }
+}
+
+/// Bytes of the packed integrals over `n` AOs with their eightfold symmetry.
+pub(super) fn packed_bytes(n: usize) -> Option<u64> {
+    let n = n as u64;
+    let pairs = n.checked_mul(n.checked_add(1)?)? / 2;
+    (pairs.checked_mul(pairs.checked_add(1)?)? / 2).checked_mul(8)
+}
+
+/// Fill the lower triangle over `pairs` orbital pairs in place. The rows are
+/// independent, and each is written to its own part of the reserved storage.
+pub(super) fn pack_rows(
+    values: &mut Vec<f64>,
+    len: usize,
+    pairs: usize,
+    integral: impl Fn(usize, usize) -> Result<f64> + Sync,
+) -> Result<()> {
+    values.resize(len, 0.0);
+    let mut rows = Vec::with_capacity(pairs);
+    let mut rest = values.as_mut_slice();
+    for ij in 0..pairs {
+        let (row, tail) = rest.split_at_mut(ij + 1);
+        rows.push(row);
+        rest = tail;
+    }
+    let outcomes = rows
+        .into_par_iter()
+        .enumerate()
+        .map(|(ij, row)| -> Result<()> {
+            for (kl, value) in row.iter_mut().enumerate() {
+                *value = integral(ij, kl)?;
+            }
+            Ok(())
+        })
+        .collect::<Vec<_>>();
+    outcomes.into_iter().collect()
 }
 
 pub(super) struct PackedRepulsion {
@@ -613,5 +661,82 @@ impl PackedRepulsion {
             }
         }
         actions
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn parallel_repulsion_fock_is_bit_identical_to_the_serial_row_contraction() {
+    use crate::Atom;
+    let molecule = Molecule::new(
+        vec![
+            Atom {
+                atomic_number: 1,
+                position: [0.0, 0.0, 0.0],
+            },
+            Atom {
+                atomic_number: 1,
+                position: [0.3, -0.2, 1.4],
+            },
+        ],
+        0,
+    )
+    .unwrap();
+    let shell = |l: usize, c: [f64; 3], a: f64, offset: usize| CoulombShell {
+        angular_momentum: l,
+        center: c,
+        ao_offset: offset,
+        exponents: vec![a, 0.4 * a],
+        coefficients: vec![0.7, 0.4],
+    };
+    let shells = vec![
+        shell(0, [0.0; 3], 1.1, 0),
+        shell(1, [0.0; 3], 0.8, 1),
+        shell(0, [0.3, -0.2, 1.4], 0.9, 4),
+        shell(2, [0.3, -0.2, 1.4], 0.6, 5),
+    ];
+    let integrals = Integrals::build(&molecule, &shells, true).unwrap();
+    let n = integrals.overlap.nrows();
+    let mut density = Matrix::zeros(n, n);
+    let mut spin = Matrix::zeros(n, n);
+    for i in 0..n {
+        for j in 0..n {
+            // Zero rows and columns, as for the unoccupied added shells.
+            if i < 6 && j < 6 {
+                density[(i, j)] = 0.1 + 0.03 * ((i * 5 + j * 3) % 7) as f64;
+                spin[(i, j)] = 0.05 + 0.02 * ((i * 3 + j * 5) % 5) as f64;
+            }
+        }
+    }
+    density.symmetrize();
+    spin.symmetrize();
+    let parallel = integrals.fock(&density, &spin).unwrap();
+    // The serial contraction the parallel rows replace.
+    let mut serial = integrals.core.clone();
+    let mut cache = std::collections::HashMap::new();
+    for i in 0..n {
+        cache.clear();
+        let mut get = |a: usize, b: usize| -> f64 {
+            let key = (a.min(b), a.max(b));
+            *cache
+                .entry(key)
+                .or_insert_with(|| eri(&integrals.products[key.0], &integrals.products[key.1]).unwrap())
+        };
+        for j in 0..=i {
+            for k in 0..n {
+                for l in 0..n {
+                    if density[(k, l)] != 0.0 {
+                        serial[(i, j)] += density[(k, l)] * get(pair_index(i, j), pair_index(k, l));
+                    }
+                    if spin[(k, l)] != 0.0 {
+                        serial[(i, j)] -= spin[(k, l)] * get(pair_index(i, k), pair_index(j, l));
+                    }
+                }
+            }
+            serial[(j, i)] = serial[(i, j)];
+        }
+    }
+    for (a, b) in parallel.data().iter().zip(serial.data()) {
+        assert_eq!(a.to_bits(), b.to_bits());
     }
 }

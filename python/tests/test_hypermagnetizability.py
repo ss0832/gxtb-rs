@@ -56,7 +56,7 @@ def test_pure_magnetic_fourth_raw_native_and_ase_parity(water, methyl, radical, 
     assert set(atoms.calc.results).issubset(all_properties)
 
 
-def test_pure_magnetic_fourth_fractional_and_periodic_refusals(water):
+def test_pure_magnetic_fourth_refuses_fractions_and_accepts_crystals(water):
     ase = pytest.importorskip("ase")
     numbers, positions = water
     with pytest.raises(NotImplementedError, match="metallic DFPT"):
@@ -64,8 +64,12 @@ def test_pure_magnetic_fourth_fractional_and_periodic_refusals(water):
     atoms = ase.Atoms(numbers=numbers, positions=positions * Bohr,
                       cell=[10, 10, 10], pbc=True)
     atoms.calc = GxTB(params=PARAMS)
-    with pytest.raises((ValueError, NotImplementedError), match="periodic|molecular|PBC"):
-        atoms.calc.get_hypermagnetizability(atoms=atoms)
+    ase_result = atoms.calc.get_hypermagnetizability(atoms=atoms)
+    cell = np.eye(3) * 10.0 / Bohr
+    native = gxtb_native.hypermagnetizability(numbers, positions, cell=cell, params=PARAMS)
+    assert native["converged"] and native["reconstruction_residual"] < 1e-6
+    np.testing.assert_allclose(ase_result["tensor"], native["tensor"], rtol=1e-6)
+    assert any("per primitive cell" in line for line in native["warnings"])
 
 
 @pytest.mark.skipif(not os.environ.get("GXTB_RS_BIN"), reason="set GXTB_RS_BIN for CLI parity")

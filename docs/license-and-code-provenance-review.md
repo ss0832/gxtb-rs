@@ -50,9 +50,8 @@ The baseline tables and oracle fixtures are preserved. The English-only
 rebuild additionally corrects five solvent densities against the supplied
 CPCM-X source, repairs source-name alias transcription and catalogue lookup,
 and makes the non-aqueous SMD loader recognize the `#NC3`
-section already present in both distributed parameter sets. The source
-inventory comparison and actual checks for this release are recorded in
-[`validation/provenance/v0.4.10-checks.json`](../validation/provenance/v0.4.10-checks.json).
+section already present in both distributed parameter sets. The Python
+checks run for this release are listed in [`CHANGELOG.md`](../CHANGELOG.md).
 Rust compilation, Rust numerical regressions and wheel/sdist construction
 were not run in the available environment, which has no Rust toolchain.
 
@@ -124,8 +123,6 @@ changing any baseline TSV value. The English-only rebuild also retains 26
 xtb solvation inputs, bringing the xtb subset to 33 files, and retains the
 CPCM-X and numsa inputs used in the expanded solvation review. Their original
 license texts and source notices accompany the retained source subsets.
-The final 0.4.10 artifact checks are recorded separately from the historical
-0.4.9 checks.
 
 `pyproject.toml` includes the relevant license files in wheel metadata and
 the source snapshots, conversion/verification scripts and review records in
@@ -205,12 +202,6 @@ against 724 files in the supplied public snapshots was similarly limited.
 It did not compare the original g-xTB source or disassembly, which was not
 available.
 
-The 0.4.9 inventory and detailed findings are retained in
-[`code-review.json`](../validation/provenance/code-review.json) and
-[`source-inventory-v0.4.9.json`](../validation/provenance/source-inventory-v0.4.9.json).
-Locations in the historical inventory refer to the reviewed snapshot, before
-the documentation corrections in 0.4.10.
-
 ### Internal-reference observations are explicitly documented
 
 [`src/formula/fock/kfock.rs`](../src/formula/fock/kfock.rs) describes a
@@ -279,6 +270,12 @@ public numerical counterpart, not which source was historically used to
 create each local array. It does not expand the baseline 151-array converter
 to cover all embedded constants.
 
+A later comparison with the public multicharge 0.6.0 source found that the four
+`D4_EN_*` arrays are also bit-identical to its EEQ 2019 tables, and that the
+molecular EEQ-BC code in `src/formula/eeqbc.rs` follows its implementation. Both
+are now attributed; see the multicharge section of
+[Parameter notices](../PARAMETER_NOTICES.md).
+
 ### Other public-source and attribution questions
 
 Solvation documents explicitly describe formulas and conventions taken from
@@ -335,11 +332,9 @@ baseline migration. Together with two `.dat` files, they comprise 125
 solvation assets. Their sources are reviewed separately below; the whole
 parameter directory must not be described as reconstructed from axtb.
 
-The baseline comparison details are retained in
-[`tsv-history.json`](../validation/provenance/tsv-history.json). Its follow-up
-inventory identifies the current sources of all 21 baseline TSVs, including
-the eight files that were byte-identical in the first migration. The baseline
-TSV bytes remain unchanged in the English-only rebuild. Solvation header and
+The next section identifies the current sources of all 21 baseline TSVs,
+including the eight files that were byte-identical in the first migration.
+The baseline TSV bytes remain unchanged in the English-only rebuild. Solvation header and
 density corrections are accounted for separately below.
 
 ### Sources of all 21 baseline tables
@@ -361,8 +356,7 @@ In the source mapping below, H, ES, X and C are the axtb files
 respectively. These are licensed parameter snapshots within the supplied
 axtb archive. The conversion reads these public files, not the old local
 extracted tables. The full symbol lists, hashes, array counts and transforms
-are stored in the existing `tsv-history.json` follow-up inventory and
-`data/parameters/provenance.json`.
+are stored in `data/parameters/provenance.json`.
 
 | Baseline TSV | Arrays | Current source |
 | --- | ---: | --- |
@@ -438,9 +432,8 @@ Default execution is read-only. Source hashes are pinned in the existing xtb
 lock and `tools/scripts/solvation_sources.lock.json`. The checker validates all
 three retained source subsets before comparing the stored data. Original
 license text and notices are retained in the corresponding `third_party/licenses/`
-directories. The full file-level comparison and corrections are recorded in
-the `solvation_table_review` field of the existing
-[`code-review.json`](../validation/provenance/code-review.json).
+directories. The checker writes the full file-level comparison with
+`--report FILE`.
 
 ### Source transcription errors found and corrected
 
@@ -524,7 +517,7 @@ The common inventory covers **146 data files plus two metadata files** in each
 installation tree. The **eight embedded arrays and 5,958 compared values** are
 recorded separately. These counts are not summed into a single model's number
 of independent fitted parameters. Independent reconstruction and ordinary
-failure/rollback tests are recorded in the existing release-check report.
+failure/rollback tests are in `tests/test_parameter_bundle.py`.
 
 ## Remaining evidence limits
 
@@ -536,10 +529,5 @@ implementation. It did establish concrete provenance records, public numeric
 counterparts, the documented parameter-license chain and the specific
 documentation inconsistencies corrected for this release.
 
-The accompanying records are
-[`legal-review.json`](../validation/provenance/legal-review.json),
-[`document-review.json`](../validation/provenance/document-review.json),
-[`code-review.json`](../validation/provenance/code-review.json) and
-[`v0.4.10-checks.json`](../validation/provenance/v0.4.10-checks.json).
 These findings preserve the existing development history and do not replace
 it with a claim of clean-room authorship or comprehensive legal clearance.

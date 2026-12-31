@@ -35,8 +35,7 @@ struct ExchangeGeometry<'a> {
 }
 
 impl<'a> ExchangeGeometry<'a> {
-    fn new(generated: &'a GeneratedScfState, state: &ElectronicState) -> Result<Self> {
-        let potential = &generated.scc_potential;
+    fn new(potential: &'a GeneratedSccPotential, state: &ElectronicState) -> Result<Self> {
         let raw = potential
             .unified_exchange_kernel_inputs(
                 state
@@ -131,6 +130,21 @@ impl<'a> ExchangeGeometry<'a> {
             gamma,
             bond,
         })
+    }
+
+    fn contract(&self, adjoints: &CarrierAdjoints, tables: [&[Matrix]; 3]) -> Result<Vec<f64>> {
+        let [overlap, gamma, bond] = tables;
+        (0..overlap.len())
+            .map(|coord| {
+                Ok(adjoints.overlap.trace_product(&overlap[coord])?
+                    + adjoints
+                        .gamma
+                        .trace_product(&reduce(&gamma[coord], &self.shell_rep))?
+                    + adjoints
+                        .bond
+                        .trace_product(&reduce(&bond[coord], &self.atom_rep))?)
+            })
+            .collect()
     }
 
     fn metric_shell_populations(&self, density: &Matrix, metric: &Matrix) -> Result<Vec<f64>> {
@@ -348,12 +362,17 @@ fn exchange_derivative_buffers(state: &ElectronicState) -> Result<[&[Matrix]; 3]
     Ok(derivatives)
 }
 
+/// `⟨adjoint, d(S, γ, κ)⟩` of the spinor exchange minus the closed-shell
+/// exchange of the total density, along every derivative of `tables`
+/// (overlap, exchange kernel, bond-order kernel); the state's Cartesian
+/// buffers when absent.
 pub(super) fn gradient_correction(
     generated: &GeneratedScfState,
     state: &ElectronicState,
     density: &SpinBlockDensity,
+    tables: Option<[&[Matrix]; 3]>,
 ) -> Result<Vec<f64>> {
-    let geometry = ExchangeGeometry::new(generated, state)?;
+    let geometry = ExchangeGeometry::new(&generated.scc_potential, state)?;
     let charge = density.charge_density()?;
     let mut terms = spinor_density_terms(density).to_vec();
     // Remove the closed-shell exchange already present in the scalar
@@ -361,18 +380,45 @@ pub(super) fn gradient_correction(
     // `-⟨P, L(P)⟩/8`, with the same charge-dependent lambda.
     terms.push((&charge, 0.125));
     let adjoints = geometry.adjoints(&terms, &charge)?;
-    let [overlap, gamma, bond] = exchange_derivative_buffers(state)?;
-    (0..overlap.len())
-        .map(|coord| {
-            Ok(adjoints.overlap.trace_product(&overlap[coord])?
-                + adjoints
-                    .gamma
-                    .trace_product(&reduce(&gamma[coord], &geometry.shell_rep))?
-                + adjoints
-                    .bond
-                    .trace_product(&reduce(&bond[coord], &geometry.atom_rep))?)
-        })
-        .collect()
+    geometry.contract(
+        &adjoints,
+        match tables {
+            Some(tables) => tables,
+            None => exchange_derivative_buffers(state)?,
+        },
+    )
+}
+
+/// The quadratic form `weight ⟨density, L(density)⟩` of the unified exchange,
+/// `density` symmetric or antisymmetric, with the exchange kernel of the
+/// ground state: its derivative along every coordinate at fixed densities. The
+/// state keeps its derivative buffers.
+pub(crate) fn quadratic_form_gradient(
+    potential: &GeneratedSccPotential,
+    state: &ElectronicState,
+    density: &Matrix,
+    weight: f64,
+    ground: &Matrix,
+) -> Result<Vec<f64>> {
+    let geometry = ExchangeGeometry::new(potential, state)?;
+    let adjoints = geometry.adjoints(&[(density, weight)], ground)?;
+    geometry.contract(&adjoints, exchange_derivative_buffers(state)?)
+}
+
+/// The derivative of the same form with respect to the density of the ground
+/// state, which enters through the shell charges of the exchange kernel.
+pub(crate) fn quadratic_form_density_derivative(
+    potential: &GeneratedSccPotential,
+    state: &ElectronicState,
+    density: &Matrix,
+    weight: f64,
+) -> Result<Matrix> {
+    let geometry = ExchangeGeometry::new(potential, state)?;
+    let s = geometry.overlap;
+    let shells = geometry.lambda_potential([s, s], &[(density, weight)])?;
+    let mut out = Matrix::zeros(s.nrows(), s.ncols());
+    add_shell_potential_to_ao(&mut out, s, &potential.ao_shell, &shells)?;
+    Ok(out)
 }
 
 /// Explicit derivative of the spinor exchange Fock at fixed AO spin density.
@@ -381,7 +427,7 @@ pub(super) fn fock_derivatives(
     state: &ElectronicState,
     density: &SpinBlockDensity,
 ) -> Result<Vec<SpinBlockOperator>> {
-    let geometry = ExchangeGeometry::new(generated, state)?;
+    let geometry = ExchangeGeometry::new(&generated.scc_potential, state)?;
     let s = geometry.overlap;
     let terms = spinor_density_terms(density);
     let base_potential = geometry.lambda_potential([s, s], &terms)?;
@@ -451,7 +497,7 @@ pub(super) fn hessian_correction(
     density: &SpinBlockDensity,
     curvature: &RawOverlapHessianContext,
 ) -> Result<Matrix> {
-    let geometry = ExchangeGeometry::new(generated, state)?;
+    let geometry = ExchangeGeometry::new(&generated.scc_potential, state)?;
     let s = geometry.overlap;
     let charge = density.charge_density()?;
     let mut terms = spinor_density_terms(density).to_vec();

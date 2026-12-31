@@ -61,8 +61,8 @@ use crate::molecule::Molecule;
 
 /// The analytic atomic polar tensor: `apt[3·atom + axis][γ] = dμ_γ/dR_{atom,axis}`
 /// (a.u.). Molecular restricted and collinear unrestricted references may
-/// include a static electric bias. NN parameter shifts require a separate
-/// geometry derivative of the network.
+/// include a static electric bias. NN parameter shifts have to follow the
+/// geometry (`NnParameterShifts::following`).
 pub fn analytic_apt(
     calculator: &GxtbCalculator,
     molecule: &Molecule,
@@ -102,6 +102,101 @@ pub fn analytic_apt_with_cache(
     Ok(apt)
 }
 
+/// The first-order electric properties of a molecule at a stationary density,
+/// from its first-order total densities. For any reference whose energy
+/// depends on a uniform field through the g-xTB dipole of the total density:
+/// ROKS, noncollinear GKS, at zero or finite electronic temperature.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ElectricResponse {
+    /// `μ = −dA/dF` (e·bohr), about the coordinate origin.
+    pub dipole: [f64; 3],
+    /// `α_ab = −d²A/dF_a dF_b` (bohr³).
+    pub polarizability: [[f64; 3]; 3],
+    /// `dμ_γ/dR_i` in `[3·atom + axis][γ]` (e).
+    pub polar_tensor: Vec<[f64; 3]>,
+}
+
+impl ElectricResponse {
+    /// Every number, dipole first.
+    pub(crate) fn values(&self) -> impl Iterator<Item = &f64> {
+        let Self { dipole, polarizability, polar_tensor } = self;
+        dipole.iter().chain(polarizability.iter().flatten()).chain(polar_tensor.iter().flatten())
+    }
+
+    /// [`Self::values`] in place.
+    pub(crate) fn values_mut(&mut self) -> impl Iterator<Item = &mut f64> {
+        let Self { dipole, polarizability, polar_tensor } = self;
+        dipole
+            .iter_mut()
+            .chain(polarizability.iter_mut().flatten())
+            .chain(polar_tensor.iter_mut().flatten())
+    }
+}
+
+/// The dipole moment of the total density of `generated.electronic_state`.
+pub(crate) fn state_dipole(
+    molecule: &Molecule,
+    generated: &crate::integrals::GeneratedScfState,
+) -> Result<[f64; 3]> {
+    let state = &generated.electronic_state;
+    let charges = state.atomic_charges.as_ref().ok_or_else(|| {
+        GxtbError::InvalidInput("the dipole moment requires atomic charges".to_string())
+    })?;
+    let mut dipole = [0.0; 3];
+    for (atom, charge) in molecule.atoms().iter().zip(charges) {
+        for axis in 0..3 {
+            dipole[axis] += charge * atom.position[axis];
+        }
+    }
+    if let Some(multipoles) = &state.aes_atomic_multipoles {
+        for atomic in &multipoles.dipoles {
+            for axis in 0..3 {
+                dipole[axis] += atomic[axis];
+            }
+        }
+    }
+    Ok(dipole)
+}
+
+/// [`ElectricResponse`] from the total-density response to every nuclear
+/// coordinate and to the three field directions, at the density and charges of
+/// `generated.electronic_state`.
+pub(crate) fn electric_response(
+    calculator: &GxtbCalculator,
+    molecule: &Molecule,
+    options: &GeneratedScfOptions,
+    generated: &crate::integrals::GeneratedScfState,
+    nuclear: &[crate::matrix::Matrix],
+    field: &[crate::matrix::Matrix],
+) -> Result<ElectricResponse> {
+    let mut state = generated.clone();
+    if let Some(charges) = &state.electronic_state.atomic_charges {
+        state.atomic_charges = charges.clone();
+    }
+    let mut polarizability = [[0.0; 3]; 3];
+    for (a, row) in polarizability.iter_mut().enumerate() {
+        let mut direction = [0.0; 3];
+        direction[a] = 1.0;
+        let operator = state.scc_potential.field_coupling_fock(direction)?;
+        for (value, density) in row.iter_mut().zip(field) {
+            *value = -operator
+                .data()
+                .iter()
+                .zip(density.data())
+                .map(|(h, p)| h * p)
+                .sum::<f64>();
+        }
+    }
+    let columns: Vec<_> = nuclear.iter().collect();
+    Ok(ElectricResponse {
+        dipole: state_dipole(molecule, &state)?,
+        polarizability,
+        polar_tensor: analytic_apt_from_state_and_responses(
+            calculator, molecule, options, &state, &columns,
+        )?,
+    })
+}
+
 /// Check the model constraints independently of the vibrational route.
 pub(crate) fn analytic_apt_applies(
     molecule: &Molecule,
@@ -121,10 +216,21 @@ pub(crate) fn analytic_apt_applies(
         )));
     }
     if options.nn_shifts.is_some() {
-        return Err(GxtbError::InvalidInput(
-            "analytic APT under --nn needs the geometry derivative of the learned parameter shifts"
-                .into(),
-        ));
+        if options.nn_path().is_none() {
+            return Err(GxtbError::InvalidInput(
+                "analytic APT with NN parameter shifts needs shifts that follow the geometry"
+                    .into(),
+            ));
+        }
+        if options.resolved_electronic_kt() > 0.0
+            || crate::solvation::cpcmx_post::requested(options)
+        {
+            return Err(GxtbError::InvalidInput(
+                "analytic APT with NN parameter shifts has neither smeared occupations nor \
+                 post-SCF CPCM-X"
+                    .into(),
+            ));
+        }
     }
     Ok(())
 }
@@ -137,10 +243,33 @@ pub(crate) fn analytic_apt_report(
     solver: &super::ResponseSolverConfig,
 ) -> Result<(Vec<[f64; 3]>, super::solver::ResponseReport)> {
     analytic_apt_applies(molecule, scf_options)?;
-    let mut options = scf_options.clone();
+    if scf_options.nn_path().is_some() {
+        let (apt, status) = crate::nn::path_hessian::following_polar_tensor(
+            calculator,
+            molecule,
+            scf_options,
+            solver,
+        )?;
+        let mut report = super::solver::ResponseReport::new();
+        report.converged = status.converged;
+        report.max_residual = status.max_residual;
+        report.iterations = status.iterations;
+        if !status.converged {
+            report.warnings.push(format!(
+                "WARNING [cpscf] the NN-xTB polar tensor did not converge (largest residual {:.3e})",
+                status.max_residual
+            ));
+        }
+        return Ok((apt, report));
+    }
+    if crate::solvation::cpcmx_post::requested(scf_options) {
+        return post_scf_solvated_apt(calculator, molecule, scf_options, solver);
+    }
+    let mut options = crate::nn::path::fitted(scf_options, molecule)?;
     options.include_derivative_buffers = true;
     let mut generated = calculator.generate_scf_state(molecule, options.clone())?;
 
+    crate::response::degenerate_shell::warn_derivatives(&generated, "atomic polar tensor (IR intensities)");
     let nat = molecule.len();
     let coordinates: Vec<usize> = (0..3 * nat).collect();
     if let Some(kt) = generated
@@ -200,6 +329,61 @@ pub(crate) fn analytic_apt_report(
         )?;
         Ok((apt, report))
     }
+}
+
+/// `dμ/dR = −d²E/dF dR` of the total post-SCF CPCM-X energy. The restoring
+/// free energy enters with the second-order charge response, so the columns of
+/// `dP/dR` alone do not give it. A closed shell at integer occupation takes
+/// the mixed derivative with `R` as the Hellmann–Feynman index
+/// (`solvation::cpcmx_post::raman`), every other reference the slope of the
+/// self-consistent model in the strength of the free energy.
+fn post_scf_solvated_apt(
+    calculator: &GxtbCalculator,
+    molecule: &Molecule,
+    options: &GeneratedScfOptions,
+    solver: &super::ResponseSolverConfig,
+) -> Result<(Vec<[f64; 3]>, super::solver::ResponseReport)> {
+    use crate::solvation::restoring_strength;
+    let mut report = super::solver::ResponseReport::new();
+    let mut absorb = |solved: super::solver::ResponseReport| {
+        for summary in solved.solves {
+            report.absorb_summary(summary, &[]);
+        }
+        report.warnings.extend(solved.warnings);
+    };
+    let tensor = |options: &GeneratedScfOptions| {
+        analytic_apt_report(calculator, molecule, options, None, solver)
+    };
+    let closed_shell = options.reference_class_for(molecule).is_restricted()
+        && options.scf.electronic_kt.is_none_or(|kt| kt <= 0.0);
+    let (mut apt, solved) = tensor(&restoring_strength::conductor(options))?;
+    absorb(solved);
+    if closed_shell {
+        let mut conductor = restoring_strength::conductor(options);
+        conductor.include_derivative_buffers = true;
+        let mut generated = calculator.generate_scf_state(molecule, conductor)?;
+        let controls = super::taylor_response::TaylorResponseOptions {
+            solver: *solver,
+            ..Default::default()
+        };
+        let (restoring, solved) = crate::solvation::cpcmx_post::raman::restoring_polar_tensor(
+            calculator, molecule, options, &mut generated, &controls,
+        )?;
+        absorb(solved);
+        restoring_strength::add_to(
+            apt.iter_mut().flatten(),
+            &restoring.into_iter().flatten().collect::<Vec<_>>(),
+        );
+        return Ok((apt, report));
+    }
+    let slope = restoring_strength::slope(options, |options| {
+        let (part, solved) = tensor(options)?;
+        absorb(solved);
+        Ok(part.into_iter().flatten().collect())
+    })?;
+    restoring_strength::add_to(apt.iter_mut().flatten(), &slope.values);
+    report.warnings.push(restoring_strength::note("polar tensor", &slope));
+    Ok((apt, report))
 }
 
 /// Assemble the production dipole derivative from a converged state and its

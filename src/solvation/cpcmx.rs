@@ -122,6 +122,10 @@ pub struct CpcmxOptions {
     /// `ΔG_ss − η R T + ΔG_shift` (Eh): the geometry- and charge-independent
     /// constants of the model at this temperature.
     state_shift: f64,
+    /// Factor `s` of the energy `E_conductor + s ΔG`, one for the model
+    /// itself. The post-SCF energy is `d/ds` of the variational energy at
+    /// `s = 0` plus the conductor energy (`super::restoring_strength`).
+    pub(super) strength: f64,
 }
 
 impl PartialEq for CpcmxOptions {
@@ -132,6 +136,7 @@ impl PartialEq for CpcmxOptions {
             && self.temperature == other.temperature
             && self.provenance == other.provenance
             && self.directory == other.directory
+            && self.strength == other.strength
     }
 }
 
@@ -249,6 +254,7 @@ impl SolvationRequest {
             inputs,
             smd,
             state_shift,
+            strength: 1.0,
         }));
         Ok(request)
     }
@@ -263,7 +269,7 @@ fn options(request: &SolvationRequest) -> Result<&CpcmxOptions> {
     })
 }
 
-pub(super) fn require_regular_nuclear_geometry(
+pub(crate) fn require_regular_nuclear_geometry(
     request: &SolvationRequest,
     positions: &[[f64; 3]],
     numbers: &[u8],
@@ -314,11 +320,13 @@ pub(crate) fn build_state(
         &response,
         Arc::clone(&options.inputs),
         options.temperature,
-    )?;
-    let constant = charge_independent_terms(options, positions, atomic_numbers)
-        + options
-            .smd
-            .energy(positions, atomic_numbers, SMD_LEBEDEV_GRID)?;
+    )?
+    .with_strength(options.strength);
+    let constant = options.strength
+        * (charge_independent_terms(options, positions, atomic_numbers)
+            + options
+                .smd
+                .energy(positions, atomic_numbers, SMD_LEBEDEV_GRID)?);
     Ok(SolvationState::Cpcmx {
         core,
         restoring: Arc::new(restoring),
@@ -343,16 +351,30 @@ pub(crate) fn energy_jet<const D: usize, const O: usize, const N: usize>(
     charges: &[Jet<D, O, N>],
     restoring: bool,
 ) -> Result<Jet<D, O, N>> {
-    energy_jet_cached(
-        request,
-        positions,
-        atomic_numbers,
-        charges,
-        restoring,
-        None,
-        None,
-        None,
-    )
+    let terms = if restoring { Terms::All } else { Terms::Conductor };
+    energy_jet_cached(request, positions, atomic_numbers, charges, terms, None, None, None)
+}
+
+/// The part of [`energy_jet`] beyond the conductor, `ΔG(q; R)`.
+pub(crate) fn restoring_energy_jet<const D: usize, const O: usize, const N: usize>(
+    request: &SolvationRequest,
+    positions: &[[Jet<D, O, N>; 3]],
+    atomic_numbers: &[u8],
+    charges: &[Jet<D, O, N>],
+) -> Result<Jet<D, O, N>> {
+    let terms = Terms::Restoring;
+    energy_jet_cached(request, positions, atomic_numbers, charges, terms, None, None, None)
+}
+
+/// The terms of the joint functional to evaluate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Terms {
+    /// The conductor electrostatics.
+    Conductor,
+    /// Everything beyond the conductor.
+    Restoring,
+    /// The complete model.
+    All,
 }
 
 /// [`energy_jet`] carrying a caller-owned
@@ -367,7 +389,7 @@ pub(crate) fn energy_jet_cached<const D: usize, const O: usize, const N: usize>(
     positions: &[[Jet<D, O, N>; 3]],
     atomic_numbers: &[u8],
     charges: &[Jet<D, O, N>],
-    restoring: bool,
+    terms: Terms,
     cache: Option<&mut super::cpcm::JetSurfaceValueCache>,
     geometry_cache: Option<&mut super::cpcm::JetSurfaceGeometryCache<D, O, N>>,
     averaging: Option<&SigmaAveragingBase<D, O, N>>,
@@ -382,10 +404,12 @@ pub(crate) fn energy_jet_cached<const D: usize, const O: usize, const N: usize>(
         geometry_cache,
     )?;
     let mut energy = Jet::constant(0.0);
-    for (charge, potential) in surface.charges.iter().zip(&surface.potentials) {
-        energy += *charge * *potential * 0.5;
+    if terms != Terms::Restoring {
+        for (charge, potential) in surface.charges.iter().zip(&surface.potentials) {
+            energy += *charge * *potential * 0.5;
+        }
     }
-    if !restoring {
+    if terms == Terms::Conductor {
         return Ok(energy);
     }
     let options = options(request)?;
@@ -422,18 +446,20 @@ pub(crate) fn energy_jet_cached<const D: usize, const O: usize, const N: usize>(
             options.temperature,
             averaging.map(|_| &known as &dyn Fn(usize, usize, usize) -> Option<Jet<D, O, N>>),
         )?
-    };
+    } * options.strength;
     energy += {
         let _smd = crate::profiler::profile_scope("solvation.cpcmx.jet_smd");
         options
             .smd
             .energy(positions, atomic_numbers, SMD_LEBEDEV_GRID)?
-    };
+    } * options.strength;
     let base: Vec<[f64; 3]> = positions
         .iter()
         .map(|row| row.map(|value| value.value()))
         .collect();
-    energy += Jet::constant(charge_independent_terms(options, &base, atomic_numbers));
+    energy += Jet::constant(
+        options.strength * charge_independent_terms(options, &base, atomic_numbers),
+    );
     Ok(energy)
 }
 
@@ -573,9 +599,9 @@ fn energy_jet_cached_many<const D: usize, const O: usize, const N: usize>(
         .collect();
     let constants = charge_independent_terms(options, &base, atomic_numbers);
     for (energy, restoring) in energies.iter_mut().zip(restoring) {
-        *energy += restoring;
-        *energy += smd;
-        *energy += Jet::constant(constants);
+        *energy += restoring * options.strength;
+        *energy += smd * options.strength;
+        *energy += Jet::constant(options.strength * constants);
     }
     Ok(ManySeedEnergies {
         energies,
@@ -834,7 +860,7 @@ pub(crate) fn charge_potential_jet<const D: usize, const O: usize, const N: usiz
                 * BOHR_TO_ANGSTROM
                 * 0.4;
             let chemical = (partials[i].0 * ba[i] + partials[i].1 * bo[i]) / HARTREE_TO_KCAL;
-            potential[atom] += segments[i].area * (correction + chemical);
+            potential[atom] += segments[i].area * (correction + chemical) * opts.strength;
         }
     }
     Ok(potential)
@@ -889,7 +915,7 @@ pub(crate) fn fixed_gradient(
                 &seeded,
                 atomic_numbers,
                 &constant_charges,
-                true,
+                Terms::All,
                 Some(&mut cache),
                 None,
                 None,
@@ -1046,6 +1072,19 @@ pub(crate) fn frozen_hessian(
     charges: &[f64],
     dq: &[Vec<[f64; 3]>],
 ) -> Result<crate::matrix::Matrix> {
+    charge_seeded_hessian(request, positions, atomic_numbers, charges, dq, Terms::All)
+}
+
+/// [`frozen_hessian`] of the selected terms, for any first-order charge
+/// response `dq[target][moved][axis]`.
+pub(crate) fn charge_seeded_hessian(
+    request: &SolvationRequest,
+    positions: &[[f64; 3]],
+    atomic_numbers: &[u8],
+    charges: &[f64],
+    dq: &[Vec<[f64; 3]>],
+    terms: Terms,
+) -> Result<crate::matrix::Matrix> {
     type J = Jet<6, 2, 28>;
     let _scope = crate::profiler::profile_scope("solvation.cpcmx.frozen_hessian");
     let nat = positions.len();
@@ -1089,6 +1128,7 @@ pub(crate) fn frozen_hessian(
         charges,
         dq,
         first,
+        terms,
         &mut cache,
         &base,
         &averaging,
@@ -1114,6 +1154,7 @@ pub(crate) fn frozen_hessian(
                     charges,
                     dq,
                     pair,
+                    terms,
                     &mut local,
                     &base,
                     &averaging,
@@ -1131,6 +1172,86 @@ pub(crate) fn frozen_hessian(
                 result[(3 * a + i, 3 * b + j)] = block[i][j];
                 result[(3 * b + j, 3 * a + i)] = block[i][j];
             }
+        }
+    }
+    Ok(result)
+}
+
+/// `∂³G/∂R_c∂q_x∂q_y` at fixed charges for every Cartesian coordinate `c`:
+/// the geometry derivative of the full model's charge curvature between two
+/// atomic charge directions.
+///
+/// The model is not quadratic in the charges, so the curvature is taken at
+/// `charges`. One three-variable third-order Jet per coordinate carries the
+/// displacement and the two charge directions; the mixed coefficient is the
+/// answer. The value cavity operator, its factorization and the averaging
+/// weights between unmoved atoms are shared, as in [`frozen_hessian`].
+pub(crate) fn curvature_geometry(
+    request: &SolvationRequest,
+    positions: &[[f64; 3]],
+    atomic_numbers: &[u8],
+    charges: &[f64],
+    first: &[f64],
+    second: &[f64],
+) -> Result<Vec<f64>> {
+    type J = Jet<3, 3, 20>;
+    let _scope = crate::profiler::profile_scope("solvation.cpcmx.curvature_geometry");
+    let nat = positions.len();
+    if [charges.len(), first.len(), second.len()] != [nat; 3] {
+        return Err(GxtbError::InvalidInput(
+            "CPCM-X curvature geometry requires one charge and two directions per atom".into(),
+        ));
+    }
+    let base = std::sync::Arc::new(super::cpcm::JetCavityBase::<3, 3, 20>::build(
+        &request.model,
+        positions,
+        atomic_numbers,
+        request.grid_size,
+    )?);
+    let averaging = SigmaAveragingBase::build(&base, options(request)?.inputs.parameters.rav)?;
+    let seeded_charges: Vec<J> = (0..nat)
+        .map(|atom| {
+            J::constant(charges[atom])
+                + J::variable(0.0, 1) * first[atom]
+                + J::variable(0.0, 2) * second[atom]
+        })
+        .collect();
+    let evaluate = |coordinate: usize, cache: &mut super::cpcm::JetSurfaceValueCache| -> Result<f64> {
+        let mut seeded: Vec<[J; 3]> = positions.iter().map(|row| row.map(J::constant)).collect();
+        seeded[coordinate / 3][coordinate % 3] += J::variable(0.0, 0);
+        let mut geometry =
+            super::cpcm::JetSurfaceGeometryCache::with_cavity_base(std::sync::Arc::clone(&base));
+        energy_jet_cached(
+            request,
+            &seeded,
+            atomic_numbers,
+            &seeded_charges,
+            Terms::All,
+            Some(cache),
+            Some(&mut geometry),
+            Some(&averaging),
+        )?
+        .derivative(&[1, 1, 1])
+        .ok_or_else(|| GxtbError::InvalidInput("CPCM-X curvature geometry lost its mixed order".into()))
+    };
+    // The first coordinate fills the value cache that the others clone.
+    let mut cache = super::cpcm::JetSurfaceValueCache::new();
+    let mut result = Vec::with_capacity(3 * nat);
+    if nat == 0 {
+        return Ok(result);
+    }
+    result.push(evaluate(0, &mut cache)?);
+    let concurrent =
+        frozen_hessian_concurrency(base.cavity_points(), nat, std::mem::size_of::<J>());
+    let rest: Vec<usize> = (1..3 * nat).collect();
+    for chunk in rest.chunks(concurrent) {
+        use rayon::prelude::*;
+        let values: Vec<Result<f64>> = chunk
+            .par_iter()
+            .map(|&coordinate| evaluate(coordinate, &mut cache.clone()))
+            .collect();
+        for value in values {
+            result.push(value?);
         }
     }
     Ok(result)
@@ -1170,6 +1291,7 @@ fn frozen_hessian_pair(
     charges: &[f64],
     dq: &[Vec<[f64; 3]>],
     [a, b]: [usize; 2],
+    terms: Terms,
     cache: &mut super::cpcm::JetSurfaceValueCache,
     base: &std::sync::Arc<super::cpcm::JetCavityBase<6, 2, 28>>,
     averaging: &SigmaAveragingBase<6, 2, 28>,
@@ -1210,7 +1332,7 @@ fn frozen_hessian_pair(
         &seeded,
         atomic_numbers,
         &seeded_charges,
-        true,
+        terms,
         Some(cache),
         Some(&mut geometry),
         Some(averaging),
@@ -1224,6 +1346,21 @@ fn frozen_hessian_pair(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The energy with the conductor solved in the full Jet and nothing kept
+    /// from another call: a value cache of its own keeps `energy_jet` off the
+    /// reduced-variable solve.
+    fn direct_energy_jet<const D: usize, const O: usize, const N: usize>(
+        request: &SolvationRequest,
+        positions: &[[Jet<D, O, N>; 3]],
+        numbers: &[u8],
+        charges: &[Jet<D, O, N>],
+    ) -> Result<Jet<D, O, N>> {
+        let mut own = crate::solvation::cpcm::JetSurfaceValueCache::new();
+        energy_jet_cached(
+            request, positions, numbers, charges, Terms::All, Some(&mut own), None, None,
+        )
+    }
     use crate::solvation::build_solvation_state;
 
     const PARAMETERS: &str = "data/parameters";
@@ -1711,7 +1848,7 @@ mod tests {
             assert_eq!(many.energies.len(), charge_sets.len());
             for (seed, (set, batched)) in charge_sets.iter().zip(many.energies.iter()).enumerate() {
                 let single =
-                    energy_jet(&request, &seeded, &numbers, set, true).expect("single-seed energy");
+                    direct_energy_jet(&request, &seeded, &numbers, set).expect("single-seed energy");
                 for (k, (x, y)) in single
                     .taylor_coefficients()
                     .iter()
@@ -1779,7 +1916,7 @@ mod tests {
                             }
                         })
                         .collect();
-                    energy_jet(&request, &seeded, &numbers, &seeded_charges, true)
+                    direct_energy_jet(&request, &seeded, &numbers, &seeded_charges)
                         .expect("per-seed energy Jet")
                         .hessian()[0][1]
                 })
@@ -1911,7 +2048,7 @@ mod tests {
         type J = Jet<1, 1, 2>;
         let seeded: Vec<[J; 3]> = positions.iter().map(|row| row.map(J::constant)).collect();
         let seeded_charges: Vec<J> = charges.iter().map(|&charge| J::constant(charge)).collect();
-        let from_jet = energy_jet(&request, &seeded, &numbers, &seeded_charges, true)
+        let from_jet = direct_energy_jet(&request, &seeded, &numbers, &seeded_charges)
             .expect("Jet functional")
             .value();
         let error = (from_state - from_jet).abs();
@@ -2013,6 +2150,7 @@ mod tests {
             &charges,
             &dq,
             [0, 0],
+            Terms::All,
             &mut cache,
             &base,
             &averaging,
@@ -2027,6 +2165,7 @@ mod tests {
             &charges,
             &dq,
             [0, 6],
+            Terms::All,
             &mut cache,
             &base,
             &averaging,

@@ -94,6 +94,22 @@ def ionic_spin_orbit_excitations(numbers, positions, *, n_multiplets=8, params=N
     )
 
 
+def ionic_two_component_excitations(numbers, positions, *, n_levels=6, params=None, **kwargs):
+    """Compute two-component attachment levels of a molecule with Fr, Ra or Lr cores.
+
+    The parent must be a doublet whose ion is a closed-shell singlet. Levels
+    come in Kramers pairs; ``lines`` gives absorption from the lowest level
+    into ``n_levels`` complete final levels. Energies use hartree.
+    """
+    return _calculate(
+        gxtb_rs.ionic_two_component_excitations,
+        numbers,
+        positions,
+        params,
+        dict(n_levels=n_levels, **kwargs),
+    )
+
+
 def ionic_mcd_curie(
     numbers, positions, *, n_multiplets=8, temperature_kelvin=300.0, params=None, **kwargs
 ):

@@ -60,19 +60,20 @@ pub(crate) fn require_converged_probe(
     }
 }
 
-fn periodic_total_energy(
+pub(crate) fn periodic_total_energy(
     calculator: &GxtbCalculator,
     molecule: &Molecule,
     options: &GeneratedScfOptions,
     label: &str,
 ) -> Result<f64> {
-    let state = calculator.generate_scf_state(molecule, options.clone())?;
+    let (result, state) = calculator.calculate_with_generated_state(molecule, options.clone())?;
     require_converged_probe(&state, label)?;
-    let result = calculator.calculate(molecule, &state.electronic_state)?;
-    Ok(result.energy.total())
+    // Forces and stress are derivatives of the free energy at an electronic
+    // temperature; without one it is the total energy.
+    Ok(result.energy.free_energy())
 }
 
-fn energy_only_options(options: &GeneratedScfOptions) -> GeneratedScfOptions {
+pub(crate) fn energy_only_options(options: &GeneratedScfOptions) -> GeneratedScfOptions {
     let mut options = options.clone();
     // FD needs energies only; derivative buffers are both unnecessary and
     // wasteful for the probe SCFs.
@@ -210,6 +211,21 @@ pub(super) fn numerical_deformation_stress(
     strain_step: f64,
     symmetric: bool,
 ) -> Result<[[f64; 3]; 3]> {
+    let options = energy_only_options(options);
+    stress_of_energy(molecule, strain_step, symmetric, &|strained, label| {
+        periodic_total_energy(calculator, strained, &options, label)
+    })
+}
+
+/// The stencil of [`numerical_deformation_stress`] on any energy of a cell:
+/// `energy(strained cell, label)` is evaluated at the `±strain_step` probes of
+/// every strain component.
+pub(crate) fn stress_of_energy(
+    molecule: &Molecule,
+    strain_step: f64,
+    symmetric: bool,
+    energy: &(dyn Fn(&Molecule, &str) -> Result<f64> + Sync),
+) -> Result<[[f64; 3]; 3]> {
     let cell = molecule.cell().ok_or_else(|| {
         GxtbError::InvalidInput(
             "periodic_numerical_stress requires a periodic molecule (cell)".to_string(),
@@ -221,7 +237,6 @@ pub(super) fn numerical_deformation_stress(
         )));
     }
     use rayon::prelude::*;
-    let options = energy_only_options(options);
     let volume = cell.volume();
     // The 6 independent symmetric-strain probes (12 cold SCFs) run in
     // parallel, capped at `fd_max_concurrency()` at a time to bound peak
@@ -242,16 +257,12 @@ pub(super) fn numerical_deformation_stress(
                     plus_strain[beta][alpha] = strain_step;
                     minus_strain[beta][alpha] = -strain_step;
                 }
-                let plus = periodic_total_energy(
-                    calculator,
+                let plus = energy(
                     &strained_molecule(molecule, &plus_strain)?,
-                    &options,
                     &format!("periodic stress probe ({alpha},{beta}) +{strain_step}"),
                 )?;
-                let minus = periodic_total_energy(
-                    calculator,
+                let minus = energy(
                     &strained_molecule(molecule, &minus_strain)?,
-                    &options,
                     &format!("periodic stress probe ({alpha},{beta}) -{strain_step}"),
                 )?;
                 let derivative = (plus - minus) / (2.0 * strain_step);

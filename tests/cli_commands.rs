@@ -247,16 +247,183 @@ fn a_property_with_its_own_torus_refuses_a_k_grid() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// No NN-xTB weights are bundled since 0.4.7. The old `--nn bundled`
-/// selector names the removal and the remedy, and fails before any SCF.
+/// `--nn bundled` is the model in `data/nn`: the same energy as by its path,
+/// and another one than plain g-xTB.
 #[test]
-fn nn_bundled_reports_that_no_weights_are_bundled() {
-    let (ok, stdout, stderr) = run(&["--nn", "bundled", "data/water.xyz"]);
-    assert!(!ok, "`--nn bundled` must fail: {stdout}");
-    assert!(stderr.contains("no NN-xTB weights are bundled"), "{stderr}");
-    assert!(stderr.contains("GXNN checkpoint"), "{stderr}");
+fn nn_bundled_is_the_model_that_ships() {
+    let total = |args: &[&str]| -> f64 {
+        let (ok, stdout, stderr) = run(args);
+        assert!(ok, "{args:?}: {stderr}");
+        let line = stdout.lines().find(|line| line.starts_with("total = "));
+        let value = line.and_then(|line| line.split_whitespace().nth(2));
+        value.expect("total").parse().expect("number")
+    };
+    let bundled = total(&["--nn", "bundled", "data/water.xyz"]);
+    let by_path = total(&["--nn", "data/nn/nn-xtb.gxnn", "data/water.xyz"]);
+    let plain = total(&["data/water.xyz"]);
+    assert_eq!(bundled, by_path);
+    assert!((bundled - plain).abs() > 1e-5, "{bundled} {plain}");
+}
+
+/// `--nn` names the elements that the model was not trained on, and says what
+/// becomes of them and of the atoms beside them; a structure it knows gets no
+/// such line.
+#[test]
+fn an_untrained_element_is_said_on_the_command_line() {
+    let model = "tests/fixtures/nn/density-v008.gxnn";
+    let path = std::env::temp_dir().join(format!("gxtb-hof-{}.xyz", std::process::id()));
+    let atoms = "3\n\nO 0.0 0.03 0.01\nH 0.76 0.05 0.59\nF -1.05 -0.29 0.98\n";
+    std::fs::write(&path, atoms).expect("structure");
+    let (ok, stdout, stderr) = run(&["--nn", model, path.to_str().expect("path")]);
+    std::fs::remove_file(&path).expect("removed");
+    assert!(ok, "{stderr}");
+    let line = stdout
+        .lines()
+        .find(|line| line.starts_with("nn: warning"))
+        .unwrap_or_else(|| panic!("no warning in {stdout}"));
     assert!(
-        !stdout.lines().any(|line| line.starts_with("total = ")),
-        "refused AFTER an SCF: {stdout}"
+        line.contains("1 of 3 atoms") && line.contains("(F)"),
+        "{line}"
     );
+    assert!(line.contains("as if these were absent"), "{line}");
+    let (ok, stdout, stderr) = run(&["--nn", model, "data/water.xyz"]);
+    assert!(ok, "{stderr}");
+    assert!(!stdout.contains("nn: warning"), "{stdout}");
+}
+
+/// A result with a model that no test compares says that it is likely to be
+/// wrong, where it applies and nowhere else.
+#[test]
+fn an_unverified_result_with_a_model_says_so() {
+    let model = "tests/fixtures/nn/density-v008.gxnn";
+    let field = ["--efield", "0.001,0.0,0.002"];
+    for (asked, in_field, with_model, warned) in [
+        (&["--spin-susceptibility"][..], false, true, true),
+        (&["--spin-susceptibility"][..], false, false, false),
+        (&["--polarizability"][..], false, true, false),
+        (&["--polarizability"][..], true, true, false),
+        (&["--beta"][..], false, true, false),
+        (&["--beta"][..], true, true, true),
+    ] {
+        let mut args = asked.to_vec();
+        if in_field {
+            args.extend(field);
+        }
+        if with_model {
+            args.extend(["--nn", model]);
+        }
+        args.push("data/water.xyz");
+        let (ok, stdout, stderr) = run(&args);
+        assert!(ok, "{args:?}: {stderr}");
+        let lines: Vec<&str> = stdout
+            .lines()
+            .filter(|line| line.starts_with("WARNING [nn-xtb]"))
+            .collect();
+        assert_eq!(lines.len(), usize::from(warned), "{args:?}: {lines:?}");
+        assert!(
+            lines.iter().all(|line| line.contains("likely to be wrong")),
+            "{lines:?}"
+        );
+    }
+}
+
+/// The bundled model as the ground state of the excitations and of the
+/// polarizability with diffuse functions: it changes the values, the spin and
+/// the method are kept, and one line, not two, says that the pair of a network
+/// and these functions is likely wrong.
+#[test]
+fn the_bundled_model_with_diffuse_functions_says_so_once() {
+    let numbers = |stdout: &str, title: &str, rows: usize, columns: std::ops::Range<usize>| {
+        let table = stdout.split_once(title).expect("table").1;
+        let rows: Vec<Vec<f64>> = table
+            .lines()
+            .skip(1)
+            .take(rows)
+            .map(|line| {
+                let words: Vec<&str> = line.split_whitespace().collect();
+                words[columns.clone()]
+                    .iter()
+                    .map(|word| word.parse().expect("number"))
+                    .collect()
+            })
+            .collect();
+        rows.concat()
+    };
+    for asked in [
+        &["--td", "3"][..],
+        &["--td", "3", "--td-full"],
+        &["--td", "3", "--td-triplet"],
+        &["--td", "3", "--time-odd-exchange"],
+        &["--polarizability"],
+    ] {
+        let values = |model: Option<&str>| -> Vec<f64> {
+            let mut args = asked.to_vec();
+            args.push("--diffuse");
+            if let Some(model) = model {
+                args.extend(["--nn", model]);
+            }
+            args.push("data/water.xyz");
+            let (ok, stdout, stderr) = run(&args);
+            assert!(ok, "{args:?}: {stderr}");
+            let network = |line: &&str| {
+                line.starts_with("WARNING") && (line.contains("network") || line.contains("NN-xTB"))
+            };
+            assert_eq!(
+                stdout.lines().filter(network).count(),
+                usize::from(model.is_some()),
+                "{args:?}: {stdout}"
+            );
+            let found = if asked[0] == "--td" {
+                numbers(&stdout, "dominant (d: added orbital)", 3, 1..2)
+            } else {
+                numbers(&stdout, "static dipole polarizability with diffuse functions", 3, 0..3)
+            };
+            found
+        };
+        let (plain, bundled) = (values(None), values(Some("bundled")));
+        assert_eq!(plain.len(), bundled.len(), "{asked:?}");
+        let moved = plain
+            .iter()
+            .zip(&bundled)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0, f64::max);
+        assert!(
+            moved > 1.0e-4 && moved < 0.5,
+            "{asked:?}: {plain:?} {bundled:?}"
+        );
+        assert_eq!(bundled, values(Some("data/nn/nn-xtb.gxnn")), "{asked:?}");
+    }
+}
+
+/// `--nn` runs a model with a density head without a further option: it says
+/// so, prints the energy of the head as a term of its own, and the terms still
+/// add up to the total. The ion's value differs from the molecule's.
+#[test]
+fn a_model_that_reads_charges_reports_its_term() {
+    let model = "tests/fixtures/nn/density-v008.gxnn";
+    let value = |stdout: &str, name: &str| -> f64 {
+        stdout
+            .lines()
+            .find_map(|line| line.strip_prefix(&format!("{name} = ")))
+            .unwrap_or_else(|| panic!("no `{name}` in {stdout}"))
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap()
+    };
+    let mut terms = Vec::new();
+    for state in [&[][..], &["--charge", "1", "--uhf", "1"][..]] {
+        let mut args = vec!["--nn", model, "data/water.xyz"];
+        args.extend_from_slice(state);
+        let (ok, stdout, stderr) = run(&args);
+        assert!(ok, "{stderr}");
+        assert!(stdout.contains("nn: density head active"), "{stdout}");
+        assert!(value(&stdout, "total").is_finite());
+        terms.push(value(&stdout, "nn_density"));
+    }
+    assert!((terms[0] - terms[1]).abs() > 1.0e-4, "{terms:?}");
+    let (ok, stdout, stderr) = run(&["data/water.xyz"]);
+    assert!(ok, "{stderr}");
+    assert!(!stdout.contains("nn_density"), "plain g-xTB has no such term");
 }

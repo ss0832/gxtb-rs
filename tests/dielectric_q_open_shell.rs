@@ -360,6 +360,8 @@ fn check_dynamical_matrix(primitive: &Molecule, options: GeneratedScfOptions, na
         .collect();
     let reference = inputs.state.unrestricted_scf.as_ref().unwrap();
     let mut displacement_options = inputs.options.clone();
+    // One displaced atom breaks the translations that a k-point mesh imposes.
+    displacement_options.kpoint_grid = None;
     displacement_options.initial_spin_density = Some((
         reference.alpha_density.clone(),
         reference.beta_density.clone(),

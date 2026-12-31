@@ -18,6 +18,9 @@ class GksMethods:
         (_au._ENERGY, "energy energy_electronic free_energy electronic_energy electronic_entropy entropy_term band_energies orbital_energies chemical_potential electronic_kt thermal_stability_floor smallest_orbital_curvature max_abs hermiticity_residual"),
         (_au._GRADIENT, "gradient"),
         (_au._HESSIAN, "hessian hessian_asymmetry"),
+        (_au._STRESS, "stress"),
+        (_au._DIPOLE, "dipole"),
+        (_au._VOLUME, "polarizability"),
     )
     def get_gks(
         self: CalculatorContext,
@@ -30,6 +33,8 @@ class GksMethods:
         soc_provenance: str | None = None,
         soc_model: str | None = None,
         kpoints: Sequence[int] | None = None,
+        stress: bool = False,
+        follow_instabilities: bool = False,
     ):
         """Return spinor energy and optional analytic derivatives in eV and angstrom.
 
@@ -45,6 +50,17 @@ class GksMethods:
         Periodic structures use a full Gamma-centered grid. The periodic
         axes come from the Atoms object and extensive observables are per
         input cell. An explicit kpoints value overrides the calculator grid.
+
+        A periodic structure takes stress=True for the analytic stress in
+        eV/angstrom^3. A molecule reports its dipole moment, and its Hessian
+        brings the frequencies in cm^-1, the IR intensities in km/mol, the
+        static polarizability and the atomic polar tensors (apt, in e). The
+        frequencies use the masses set on the Atoms object.
+        With follow_instabilities=True, a stationary point with a negative
+        second variation is followed to a lower one. The result then has
+        lowest_curvature (in hartree at zero temperature, dimensionless at a
+        finite one) and instabilities_followed.
+        The calculator's solvent and cpcmx settings apply to molecules.
         """
         structure = self._resolve_atoms(atoms)
         periodic = {}
@@ -75,8 +91,11 @@ class GksMethods:
             uhf=self.uhf,
             params=self.params,
             efield=self.efield,
+            stress=stress,
+            follow_instabilities=follow_instabilities,
+            masses=structure.get_masses() if structure.has("masses") else None,
             **periodic,
-            **self._scf_conditions(derived="get_gks"),
+            **self._scf_conditions(derived="get_gks", allow_field=True),
         ))
 
     @_au.ase_result(

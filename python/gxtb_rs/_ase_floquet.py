@@ -29,9 +29,12 @@ class FloquetMethods(FloquetOptimizationMethods):
     """Monochromatic field response for molecular singlets."""
 
     @_au.ase_result(
-        (_au._ENERGY, "energy quasienergies"),
-        (_au._HESSIAN, "hessian curvature"),
-        (_au._GRADIENT, "gradient"),
+        (_au._ENERGY, "quasienergies frozen_surface_energy"),
+        (_au._HESSIAN, "quasienergy_hessian frozen_surface_hessian"),
+        (_au._GRADIENT, "quasienergy_gradient frozen_surface_gradient"),
+        (_au._AREA, "alpha_gradient"),
+        (_au._BETA_GRADIENT, "beta_shg_gradient"),
+        (_au._GAMMA_GRADIENT, "gamma_thg_gradient"),
     )
     def get_floquet_hessian(
         self: CalculatorContext,
@@ -62,7 +65,25 @@ class FloquetMethods(FloquetOptimizationMethods):
         )
 
     @_au.ase_result(
-        (_au._ENERGY, "quasienergies energy"),
+        (
+            _au._ENERGY,
+            "energy quasienergies unwrapped_quasienergies frozen_surface_energy total_quasienergy "
+            "reference_total_energy max_fock_change",
+        ),
+        (
+            _au._GRADIENT,
+            "tangent_gradient gradient quasienergy_gradient reference_energy_gradient "
+            "frozen_surface_gradient nuclear_gradient nuclear_forces",
+        ),
+        (
+            _au._HESSIAN,
+            "tangent_curvature curvature quasienergy_curvature reference_energy_curvature "
+            "frozen_surface_curvature nuclear_hessian",
+        ),
+        (_au._DIPOLE, "harmonics harmonics_real harmonics_imag rt_harmonics rt_harmonics_real rt_harmonics_imag"),
+        (_au._AREA, "alpha_gradient"),
+        (_au._BETA_GRADIENT, "beta_shg_gradient"),
+        (_au._GAMMA_GRADIENT, "gamma_thg_gradient"),
     )
     def get_floquet_path(
         self: CalculatorContext,
@@ -73,7 +94,7 @@ class FloquetMethods(FloquetOptimizationMethods):
         polarization: ArrayLike = (0.0, 0.0, 1.0),
         **kwargs: Any,
     ) -> dict[str, Any]:
-        """Evaluate supplied ASE geometries with dimensionless tangents dR(bohr)/ds(bohr)."""
+        """Evaluate supplied ASE geometries with dimensionless tangents dR/ds, in eV and angstrom."""
         if not len(images):
             raise ValueError("a Floquet path needs at least one molecular geometry")
         geometries = []
@@ -105,8 +126,9 @@ class FloquetMethods(FloquetOptimizationMethods):
 
     @_au.ase_result(
         (_au._ENERGY, "total_quasienergy reference_total_energy quasienergies max_fock_change"),
-        (_au._GRADIENT, "nuclear_gradient"),
-        (_au._DIPOLE, "harmonics_real harmonics_imag rt_harmonics_real rt_harmonics_imag"),
+        (_au._GRADIENT, "nuclear_gradient nuclear_forces"),
+        (_au._HESSIAN, "nuclear_hessian"),
+        (_au._DIPOLE, "harmonics harmonics_real harmonics_imag rt_harmonics rt_harmonics_real rt_harmonics_imag"),
     )
     def get_floquet_scc(
         self: CalculatorContext,
@@ -117,7 +139,9 @@ class FloquetMethods(FloquetOptimizationMethods):
         atoms: Any = None,
         **kwargs: Any,
     ) -> dict[str, Any]:
-        """Solve the self-consistent periodic molecular density and return its residual and harmonics."""
+        """Solve the self-consistent periodic molecular density and return its residual and harmonics.
+
+        ``omega`` and ``field`` are in atomic units."""
         atoms = self._resolve_atoms(atoms)
         numbers, positions = self._molecular_arrays(atoms, "get_floquet_scc")
         options = dict(self._scf_conditions(derived="get_floquet_scc"))
@@ -151,7 +175,9 @@ class FloquetMethods(FloquetOptimizationMethods):
         atoms: Any = None,
         **kwargs: Any,
     ) -> dict[str, Any]:
-        """Separate alpha, optical rectification, SHG, Kerr and THG for the incident polarization."""
+        """Separate alpha, optical rectification, SHG, Kerr and THG for the incident polarization.
+
+        ``omega`` and ``amplitudes`` are in atomic units."""
         atoms = self._resolve_atoms(atoms)
         numbers, positions = self._molecular_arrays(atoms, "get_floquet_nonlinear")
         options = dict(self._scf_conditions(derived="get_floquet_nonlinear"))
@@ -188,7 +214,9 @@ class FloquetMethods(FloquetOptimizationMethods):
         atoms: Any = None,
         **kwargs: Any,
     ) -> dict[str, Any]:
-        """Project quasienergy and multiphoton response derivatives along a Cartesian nuclear pattern."""
+        """Project quasienergy and multiphoton response derivatives along a Cartesian nuclear pattern.
+
+        ``omega`` and ``field`` are in atomic units."""
         atoms = self._resolve_atoms(atoms)
         numbers, positions = self._molecular_arrays(atoms, "get_floquet_geometry")
         options = dict(self._scf_conditions(derived="get_floquet_geometry"))
@@ -209,8 +237,8 @@ class FloquetMethods(FloquetOptimizationMethods):
         )
 
     @_au.ase_result(
-        (_au._ENERGY, "quasienergies all_quasienergies field_free_energies"),
-        (_au._DIPOLE, "harmonics_real harmonics_imag rectified_dipole"),
+        (_au._ENERGY, "quasienergies quasienergy_shifts all_quasienergies field_free_energies"),
+        (_au._DIPOLE, "harmonics harmonics_real harmonics_imag rectified_dipole"),
     )
     def get_floquet_multitone(
         self: CalculatorContext,
@@ -244,7 +272,7 @@ class FloquetMethods(FloquetOptimizationMethods):
 
     @_au.ase_result(
         (_au._ENERGY, "analysis_frequencies"),
-        (_au._DIPOLE, "dipoles harmonics_real harmonics_imag"),
+        (_au._DIPOLE, "dipoles harmonics harmonics_real harmonics_imag"),
     )
     def get_floquet_dynamics(
         self: CalculatorContext,
@@ -257,7 +285,9 @@ class FloquetMethods(FloquetOptimizationMethods):
         atoms: Any = None,
         **kwargs: Any,
     ) -> dict[str, Any]:
-        """Return time-dependent populations and dipoles for a prepared molecule."""
+        """Return time-dependent populations and dipoles for a prepared molecule.
+
+        ``frequencies``, ``fields`` and ``duration`` are in atomic units."""
         atoms = self._resolve_atoms(atoms)
         numbers, positions = self._molecular_arrays(atoms, "get_floquet_dynamics")
         options = dict(self._scf_conditions(derived="get_floquet_dynamics"))
@@ -280,7 +310,7 @@ class FloquetMethods(FloquetOptimizationMethods):
 
     @_au.ase_result(
         (_au._ENERGY, "quasienergies quasienergy_shifts all_quasienergies field_free_energies"),
-        (_au._DIPOLE, "harmonics_real harmonics_imag rectified_dipole"),
+        (_au._DIPOLE, "harmonics harmonics_real harmonics_imag rectified_dipole"),
     )
     def get_floquet_spectrum(
         self: CalculatorContext,
@@ -290,7 +320,7 @@ class FloquetMethods(FloquetOptimizationMethods):
         polarization: ArrayLike = (0.0, 0.0, 1.0),
         **kwargs: Any,
     ) -> dict[str, Any]:
-        """Return dressed orbitals and electronic dipole harmonics in e angstrom."""
+        """Return dressed orbitals with energies in eV and electronic dipole harmonics in e angstrom."""
         atoms = self._resolve_atoms(atoms)
         numbers, positions = self._molecular_arrays(atoms, "get_floquet_spectrum")
         options = dict(self._scf_conditions(derived="get_floquet_spectrum"))

@@ -47,7 +47,14 @@ def test_bias_and_environment_on_public_gamma(
     calculator = GxTB(efield=field, **controls, **native_options)
     ase = calculator.get_second_hyperpolarizability(atoms)
     assert ase["converged"] and ase["route"] == native["route"]
-    np.testing.assert_allclose(ase["tensor"], tensor, atol=2e-8, rtol=0)
+    # The ASE surface reports gamma in e^4 angstrom^4 / eV^3 (0.5.1 unit
+    # boundary); compare in that unit with the tolerance scaled alike.
+    from gxtb_rs import _ase_units as _au
+
+    gamma_to_ase = _au._factor(*_au._GAMMA[:2])
+    np.testing.assert_allclose(
+        ase["tensor"], tensor * gamma_to_ase, atol=2e-8 * gamma_to_ase, rtol=0
+    )
     baseline = gxtb_native.second_hyperpolarizability(
         numbers, positions, efield=field if environment != "gas" else None, **controls
     )
@@ -92,11 +99,35 @@ def test_bias_and_environment_on_public_gamma(
 
 
 @pytest.mark.parametrize("mode", ["scf", "post-scf"])
-def test_restoring_free_energy_requires_its_own_higher_derivatives(mode: str) -> None:
-    with pytest.raises(NotImplementedError, match="restoring free energy"):
-        gxtb_native.second_hyperpolarizability(
-            [8, 1, 1],
-            [[0.03, 0.05, 0.1], [1.45, 1.1, -0.2], [-1.52, 1.04, 0.17]],
-            cpcmx="water",
-            cpcmx_mode=mode,
+def test_restoring_free_energy_gamma_matches_field_differences(mode: str) -> None:
+    """gamma with the restoring free energy is d(beta)/dF of the same model."""
+    numbers = [8, 1, 1]
+    positions = [[0.03, 0.05, 0.1], [1.45, 1.1, -0.2], [-1.52, 1.04, 0.17]]
+    options = {
+        "cpcmx": "water",
+        "cpcmx_mode": mode,
+        "scf_energy_tol": 1e-13,
+        "scf_density_tol": 1e-11,
+        "scf_residual_tol": 1e-11,
+    }
+
+    def beta(field: np.ndarray) -> np.ndarray:
+        report = gxtb_native.hyperpolarizability(
+            numbers, positions, efield=field.tolist(), **options
         )
+        assert report["converged"]
+        return np.asarray(report["tensor"])
+
+    # The restoring term varies on a field scale of about 1e-3 atomic units, so
+    # the steps are small and the h^2 error is removed by extrapolation.
+    axis = np.eye(3)[0]
+    coarse, fine = (
+        (beta(h * axis) - beta(-h * axis)) / (2 * h) for h in (2e-4, 1e-4)
+    )
+    difference = (4 * fine - coarse) / 3
+    report = gxtb_native.second_hyperpolarizability(numbers, positions, **options)
+    assert report["converged"]
+    gamma = np.asarray(report["tensor"])[..., 0]
+    scale = np.max(np.abs(gamma))
+    assert np.max(np.abs(gamma - fine)) < np.max(np.abs(gamma - coarse)) / 3
+    np.testing.assert_allclose(difference, gamma, atol=1e-3 * scale, rtol=0)

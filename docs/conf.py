@@ -28,8 +28,10 @@ exclude_patterns = ["_build", "sphinx"]
 nitpicky = True
 myst_heading_anchors = 6
 myst_enable_extensions = ["amsmath", "dollarmath"]
-html_theme = "alabaster"
+html_theme = "furo"
 html_title = f"{project} {release}"
+html_static_path = ["_static"]
+html_css_files = ["gxtb.css"]
 
 ANCHOR = re.compile(r'^<a id="([a-z0-9_-]+)"></a>$', flags=re.MULTILINE)
 

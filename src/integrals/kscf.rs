@@ -34,6 +34,7 @@ use std::cmp::Ordering;
 use faer::{Mat, c64};
 
 use super::*;
+use crate::periodic::torus::TorusAlgebra;
 use crate::periodic::complex::{
     ComplexEigenDecomposition, ComplexMetric, bloch_matrix, bloch_matrix_with_phases,
     generalized_hermitian_eigen, unit_phase,
@@ -68,20 +69,68 @@ pub struct KscfBands {
 }
 
 impl KscfBands {
+    /// All (n, k) band energies ascending — the k analogue of the molecular
+    /// orbital-energy list (downstream HOMO/LUMO reporting).
+    pub(crate) fn ascending_energies(&self) -> Vec<f64> {
+        let mut values: Vec<f64> = self.band_energies.iter().flatten().copied().collect();
+        values.sort_by(|a, b| a.partial_cmp(b).unwrap_or(Ordering::Equal));
+        values
+    }
+
     /// Electronic entropy contribution in Eh per primitive cell for a mesh
-    /// filled with nonuniform weights. A uniform mesh uses the molecular
-    /// compatibility filling on its full spectrum.
-    pub(crate) fn nonuniform_entropy_term(&self, kt: f64) -> Option<f64> {
+    /// filled with nonuniform weights at `degeneracy` electrons per orbital.
+    /// A uniform mesh uses the molecular compatibility filling on its full
+    /// spectrum.
+    pub(crate) fn nonuniform_entropy_term(&self, degeneracy: usize, kt: f64) -> Option<f64> {
         if self.kpoints.windows(2).all(|pair| pair[0].weight == pair[1].weight) {
             return None;
         }
-        Some(2.0 * self.kpoints.iter().zip(&self.band_energies).zip(&self.occupations)
+        Some(degeneracy as f64 * self.kpoints.iter().zip(&self.band_energies).zip(&self.occupations)
             .map(|((point, energies), occupations)| {
                 point.weight * crate::scf::thermal::spectrum_entropy(
                     energies, occupations, self.fermi_level, kt, false,
                 )
             })
             .sum::<f64>())
+    }
+}
+
+impl GeneratedScfState {
+    /// The Mermin term `−T·S_el` (Eh) of the whole cell or supercell this
+    /// state was converged on. Zero at `kt = 0`. A mesh folded by time
+    /// reversal is summed with its own weights, per channel.
+    pub(crate) fn electronic_entropy_term(&self, kt: f64) -> Result<f64> {
+        let electronic = &self.electronic_state;
+        let degeneracy = if self.unrestricted_scf.is_some() { 1 } else { 2 };
+        let channels = [self.kpoint_bands.as_ref(), self.kpoint_bands_beta.as_ref()];
+        let reduced: Vec<f64> = channels
+            .into_iter()
+            .flatten()
+            .filter_map(|bands| bands.nonuniform_entropy_term(degeneracy, kt))
+            .collect();
+        if !reduced.is_empty() {
+            let copies: usize = self
+                .scc_options
+                .kpoint_grid
+                .ok_or_else(|| {
+                    GxtbError::InvalidInput(
+                        "a reduced k-point entropy needs the supercell mesh".into(),
+                    )
+                })?
+                .iter()
+                .product();
+            return Ok(reduced.iter().sum::<f64>() * copies as f64);
+        }
+        Ok(match self.unrestricted_scf.as_ref() {
+            Some(unrestricted) => unrestricted.electronic_entropy_term(
+                electronic.alpha_electron_count.unwrap_or_default(),
+                electronic.beta_electron_count.unwrap_or_default(),
+                kt,
+            ),
+            None => self
+                .scf
+                .electronic_entropy_term(electronic.electron_count.unwrap_or_default(), kt),
+        })
     }
 }
 
@@ -128,7 +177,7 @@ impl KpointSpec {
                 "k grid factors must be positive, got {factors:?}"
             )));
         }
-        let n_cells = factors[0] * factors[1] * factors[2];
+        let n_cells = crate::periodic::kpoints::grid_points(factors)?;
         if nao_super == 0 || !nao_super.is_multiple_of(n_cells) {
             return Err(GxtbError::InvalidInput(format!(
                 "k-point SCF: {nao_super} supercell AOs are not divisible by {n_cells} replicas"
@@ -268,6 +317,8 @@ pub(crate) struct KpointDensityDerivative {
     spec: KpointSpec,
     solves: Vec<ComplexEigenDecomposition>,
     occupations: Vec<Vec<f64>>,
+    /// Electrons per orbital: 2 for a closed shell, 1 per spin channel.
+    degeneracy: usize,
     rule: super::density_derivative::FillingRule,
 }
 
@@ -319,7 +370,8 @@ impl KpointDensityDerivative {
             let vectors = &self.solves[k_index].vectors;
             let half = vectors.as_ref() * response.as_ref();
             let density_k = half.as_ref() * vectors.adjoint();
-            accumulate_home_density(&mut response_super, &density_k, spec, k, 2.0 * k.weight);
+            let weight = self.degeneracy as f64 * k.weight;
+            accumulate_home_density(&mut response_super, &density_k, spec, k, weight);
         }
         expand_home_density(&mut response_super, spec);
         response_super.symmetrize();
@@ -404,19 +456,25 @@ impl<'a> PreparedKpointMetric<'a> {
         Ok(Self { spec, overlap, points })
     }
 
-    pub(super) fn density_step(&self, fock: &Matrix, electrons: usize, kt: f64) -> Result<(Matrix, KscfBands)> {
-        let (density, bands, _, _) = kpoint_density_core(fock, self, electrons, kt)?;
+    /// The supercell density of `electrons` at `degeneracy` electrons per
+    /// orbital (2 for a closed shell, 1 per spin channel), and the bands.
+    pub(super) fn density_step(
+        &self, fock: &Matrix, electrons: usize, degeneracy: usize, kt: f64,
+    ) -> Result<(Matrix, KscfBands)> {
+        let (density, bands, _, _) = kpoint_density_core(fock, self, electrons, degeneracy, kt)?;
         Ok((density, bands))
     }
     /// Exact derivative of the filling map for the auxiliary Hamiltonian.
     pub(super) fn density_with_derivative(
-        &self, fock: &Matrix, electrons: usize, kt: f64,
+        &self, fock: &Matrix, electrons: usize, degeneracy: usize, kt: f64,
     ) -> Result<(Matrix, KpointDensityDerivative)> {
-        let (density, bands, solves, rule) = kpoint_density_core(fock, self, electrons, kt)?;
+        let (density, bands, solves, rule) =
+            kpoint_density_core(fock, self, electrons, degeneracy, kt)?;
         let derivative = KpointDensityDerivative {
             spec: self.spec.clone(),
             occupations: bands.occupations,
             solves,
+            degeneracy,
             rule,
         };
         Ok((density, derivative))
@@ -428,6 +486,7 @@ fn kpoint_density_core(
     fock_super: &Matrix,
     metric: &PreparedKpointMetric<'_>,
     electrons: usize,
+    degeneracy: usize,
     kt: f64,
 ) -> Result<(
     Matrix,
@@ -508,7 +567,9 @@ fn kpoint_density_core(
         .windows(2)
         .all(|pair| pair[0].weight == pair[1].weight);
     let (sorted_occupations, fermi_level, rule) = if uniform {
-        let filling = crate::scf::fermi_filling_detail(&sorted_values, electrons as f64 / 2.0, kt);
+        let filling = crate::scf::fermi_filling_detail(
+            &sorted_values, electrons as f64 / degeneracy as f64, kt,
+        );
         let rule = filling.rule(kt);
         (filling.occupations, filling.level, rule)
     } else {
@@ -516,9 +577,10 @@ fn kpoint_density_core(
             .iter()
             .map(|&(k_index, _)| spec.kpoints[k_index].weight)
             .collect();
-        // Target is per PRIMITIVE cell: `Σ_k w_k Σ_n f = N_el/(2 n_cells)`,
-        // since the weights sum to 1 while `electrons` counts the supercell.
-        let target = electrons as f64 / (2.0 * n_cells as f64);
+        // Target is per PRIMITIVE cell: `Σ_k w_k Σ_n f = N_el/(g n_cells)`
+        // at `g` electrons per orbital, since the weights sum to 1 while
+        // `electrons` counts the supercell.
+        let target = electrons as f64 / (degeneracy as f64 * n_cells as f64);
         let (occupations, level) = crate::scf::weighted_fermi_occupations_with_level(
             &sorted_values,
             &sorted_weights,
@@ -538,7 +600,7 @@ fn kpoint_density_core(
         occupations[k_index][band] = sorted_occupations[rank];
     }
 
-    // P(T_c) = Σ_k w_k Re[e^{−ik·T_c} P(k)], P(k) = 2 Σ_n f_nk C_n C_nᴴ.
+    // P(T_c) = Σ_k w_k Re[e^{−ik·T_c} P(k)], P(k) = g Σ_n f_nk C_n C_nᴴ.
     let mut density_super = Matrix::zeros(nao_super, nao_super);
     let mut density_k = Mat::<c64>::zeros(nao_p, nao_p);
     for (k_index, k) in spec.kpoints.iter().enumerate() {
@@ -550,7 +612,7 @@ fn kpoint_density_core(
             if filling == 0.0 {
                 continue;
             }
-            let scale = c64::new(2.0 * filling, 0.0);
+            let scale = c64::new(degeneracy as f64 * filling, 0.0);
             for row in 0..nao_p {
                 let coeff_row = solves[k_index].vectors[(row, band)] * scale;
                 for col in 0..nao_p {
@@ -602,27 +664,56 @@ pub(crate) fn run_generated_kpoint_scf(
     };
     density.symmetrize();
 
-    let mut variables = initial_variables;
-    let mut fock_diis = DensityDiisMixer::new(options.diis_size);
-    let mut mixed_fock: Option<Matrix> = None;
-    let mut history = Vec::new();
-    let mut previous_energy = None;
-    let kt = options.resolved_electronic_kt();
     // The k-split driver mixes the REAL supercell Fock, so it takes exactly
     // the restricted driver's accelerator (closed-shell resolved default =
     // the ADIIS→CDIIS hybrid). Keeping the mixer identical on both sides is
     // what preserves the k-fold ↔ real-supercell identity gates to FP noise:
     // with different mixers the two fixed points agree only to the SCC stop
     // tolerance (~4e-6 charges), which the 1e-6 identity gates reject.
-    let eigen_context = crate::scf::GeneralizedEigenContext::new(&input.overlap)?;
     let kind = options.mixer.unwrap_or(crate::accel::MixerKind::AdiisCdiis);
     if let Some(plan) = super::direct_minimization::direct_plan(kind) {
         return super::direct_minimization::run_generated_kpoint_direct_minimization(
-            input, potential, options, variables, spec, plan,
+            input, potential, options, initial_variables, spec, plan,
         );
     }
+    let torus = std::sync::Arc::new(TorusAlgebra::new(spec.factors, n)?);
+    potential.torus = Some(torus.clone());
+    let result =
+        kpoint_scf_cycles(input, potential, options, density, initial_variables, spec, &torus, kind);
+    potential.torus = None;
+    result
+}
+
+/// The cycles of [`run_generated_kpoint_scf`], with the products of their
+/// matrices taken per k point.
+#[allow(clippy::too_many_arguments)]
+fn kpoint_scf_cycles(
+    input: &ScfInput,
+    potential: &mut GeneratedSccPotential,
+    options: &ScfOptions,
+    mut density: Matrix,
+    mut variables: GeneratedSccVariables,
+    spec: &KpointSpec,
+    torus: &TorusAlgebra,
+    kind: crate::accel::MixerKind,
+) -> Result<(ScfResult, KscfBands)> {
+    let n = input.h_core.nrows();
+    let mut fock_diis = DensityDiisMixer::new(options.diis_size);
+    let mut mixed_fock: Option<Matrix> = None;
+    let mut history = Vec::new();
+    let mut previous_energy = None;
+    let kt = options.resolved_electronic_kt();
     let metric = PreparedKpointMetric::new(&input.overlap, spec)?;
+    // `S^{−1/2}`: the inner products of the orthonormal residuals, all the
+    // accelerator reads, do not depend on the orthonormal basis.
+    let orthonormal = torus.inverse_square_root(&input.overlap)?;
     let mut accelerator = make_fock_accelerator(kind, options)?;
+    // `F P S − S P F`, whose second term is the transpose of the first.
+    let commutator = |fock: &Matrix, density: &Matrix| -> Result<Matrix> {
+        let mut residual = torus.mul(fock, &torus.mul(density, &input.overlap)?)?;
+        crate::matrix::antisymmetrize(&mut residual);
+        Ok(residual)
+    };
 
     for cycle in 1..=options.max_cycles {
         print_generated_scc_variables("input", cycle, &variables);
@@ -632,10 +723,9 @@ pub(crate) fn run_generated_kpoint_scf(
 
         let mut fock_mixer_error = f64::INFINITY;
         let (next_mixed_fock, residual_rms) = if let Some(accelerator) = accelerator.as_mut() {
-            let raw_commutator =
-                generated_fock_commutator_residual(&target_fock, &density, &input.overlap)?;
+            let raw_commutator = commutator(&target_fock, &density)?;
             let residual_rms = raw_commutator.rms();
-            let residual = eigen_context.orthonormalize(&raw_commutator)?;
+            let residual = torus.mul(&torus.mul(&orthonormal, &raw_commutator)?, &orthonormal)?;
             if cycle > 1 {
                 let current_fock = mixed_fock.as_ref().ok_or_else(|| {
                     GxtbError::InvalidInput("missing previous mixed Fock".to_string())
@@ -651,9 +741,7 @@ pub(crate) fn run_generated_kpoint_scf(
             mixed.symmetrize();
             (mixed, residual_rms)
         } else {
-            let residual =
-                generated_fock_commutator_residual(&target_fock, &density, &input.overlap)?;
-            let residual_rms = residual.rms();
+            let residual_rms = commutator(&target_fock, &density)?.rms();
             // Reference convergence metric (V172): the Fock-mixer residual RMS.
             let next_mixed_fock = if cycle == 1 {
                 target_fock
@@ -700,7 +788,7 @@ pub(crate) fn run_generated_kpoint_scf(
             shifted = next_mixed_fock.clone();
             if kt > 0.0 {
                 let (canonical, _) =
-                    metric.density_step(&next_mixed_fock, input.electrons, kt)?;
+                    metric.density_step(&next_mixed_fock, input.electrons, 2, kt)?;
                 crate::scf::apply_thermal_level_shift_to_fock(
                     &mut shifted, &input.overlap, &density, &canonical, 2.0,
                     options.level_shift, kt,
@@ -713,7 +801,7 @@ pub(crate) fn run_generated_kpoint_scf(
             &shifted
         };
         let (mut next_density, _bands) =
-            metric.density_step(diagonalization_fock, input.electrons, kt)?;
+            metric.density_step(diagonalization_fock, input.electrons, 2, kt)?;
         next_density.symmetrize();
 
         let density_delta = next_density.sub(&density)?.rms();
@@ -760,14 +848,14 @@ pub(crate) fn run_generated_kpoint_scf(
                 &next_variables,
             )?;
             let (canonical, bands) =
-                metric.density_step(&final_fock, input.electrons, kt)?;
+                metric.density_step(&final_fock, input.electrons, 2, kt)?;
             if kt <= 0.0 || canonical.sub(&next_density)?.max_abs() <= options.density_tolerance {
                 return Ok((
                     ScfResult {
                         energy_electronic: final_energy,
                         density: next_density,
                         fock: final_fock,
-                        orbital_energies: flattened_band_energies(&bands),
+                        orbital_energies: bands.ascending_energies(),
                         cycles: cycle,
                         converged: true,
                         history,
@@ -786,13 +874,13 @@ pub(crate) fn run_generated_kpoint_scf(
 
     let (final_fock, final_energy) =
         build_generated_fock_for_variables(input, potential, &density, &variables)?;
-    let (_, bands) = metric.density_step(&final_fock, input.electrons, kt)?;
+    let (_, bands) = metric.density_step(&final_fock, input.electrons, 2, kt)?;
     Ok((
         ScfResult {
             energy_electronic: final_energy,
             density,
             fock: final_fock,
-            orbital_energies: flattened_band_energies(&bands),
+            orbital_energies: bands.ascending_energies(),
             cycles: options.max_cycles,
             converged: false,
             history,
@@ -800,18 +888,6 @@ pub(crate) fn run_generated_kpoint_scf(
         },
         bands,
     ))
-}
-
-/// All (n, k) band energies ascending — the k analogue of the molecular
-/// orbital-energy list (downstream HOMO/LUMO reporting).
-fn flattened_band_energies(bands: &KscfBands) -> Vec<f64> {
-    let mut values: Vec<f64> = bands
-        .band_energies
-        .iter()
-        .flat_map(|band| band.iter().copied())
-        .collect();
-    values.sort_by(|a, b| a.partial_cmp(b).unwrap_or(Ordering::Equal));
-    values
 }
 
 // ===========================================================================
@@ -830,17 +906,10 @@ fn flattened_band_energies(bands: &KscfBands) -> Vec<f64> {
 ///
 /// # Why this is not yet called from a driver
 ///
-/// It is the SOLVER half of design §9.3 (the commensurate lab-frame spin spiral). The other half — a spin-polarized
-/// periodic reference to fold — does not exist: the k-point SCF refuses open
-/// shells outright ("k-point SCF (kpoint_grid) supports closed-shell systems
-/// only (PBC Phase 5b)", raised by `integrals::cycle_build` on the
-/// `options.kpoint_grid.is_some()` branch of the unrestricted path), and that
-/// file belongs to another stage. Shipping the pencil gated is what this
-/// stage CAN do honestly; wiring it is blocked, not forgotten.
-///
-/// The line reference this paragraph used to carry (`cycle_build.rs:706-709`)
-/// had drifted to unrelated code; the quoted message is the stable identifier
-/// and is what the grep should be (a review).
+/// It is the SOLVER half of design §9.3 (the commensurate lab-frame spin
+/// spiral). The mesh reference that exists is the collinear one of the
+/// unrestricted k-point SCF, one real image set per spin; a spinor mesh SCF
+/// that fills this pencil is not wired.
 #[derive(Clone, Debug)]
 // The commensurate lab-frame spin spiral solver surface; see the note above. Its only readers are this
 // module's own gates, which is exactly what `not(test)` records.
@@ -1238,7 +1307,7 @@ mod tests {
                             .expect("reference density");
 
                     let (density, bands) =
-                        metric.density_step(h_super, electrons, 0.0).expect("k density");
+                        metric.density_step(h_super, electrons, 2, 0.0).expect("k density");
 
                     let mut max_diff = 0.0_f64;
                     for i in 0..density.nrows() {

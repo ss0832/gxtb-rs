@@ -805,7 +805,7 @@ fn d4_potentials(
     const GWCUT: f64 = 1.0e-7;
     // ★the periodic Γ Hessian work: the production periodic D4 charge potential
     // (`d4srev_pairwise_scf_energy_potential_images`) sums the SAME pairwise
-    // expression over lattice images with a 60-bohr cutoff, skipping only a
+    // expression over lattice images within `D4_SCF_PAIR_CUTOFF`, skipping only a
     // self-pair's HOME image. Rebuilding it over the home cell alone made this
     // `F_R` channel ~1.7e-4 wrong (`periodic_fock_geometry_d4_channel_coverage_probe`),
     // the same class of defect as the former home-cell `dH0/dR`.
@@ -1087,19 +1087,21 @@ fn cpcm_charge_potentials(
     {
         // A template that failed to fill is `None`: every coordinate then
         // factorizes for itself and reports its own error, as before.
+        // Filled from inside the per-coordinate rayon loop, and the fill
+        // itself runs faer's rayon solves: holding a `get_or_init` guard
+        // across them lets a waiting worker pick up another coordinate that
+        // asks for this cache and wait on itself (a deadlock).
         let template = shared.and_then(|shared| {
-            shared
-                .cpcmx_value_cache
-                .get_or_init(|| {
-                    crate::solvation::cpcmx::potential_geometry_value_cache(
-                        request,
-                        &positions,
-                        &atomic_numbers,
-                        &ctx.q_atom,
-                    )
-                    .ok()
-                })
-                .as_ref()
+            crate::threads::initialize_parallel_cache(&shared.cpcmx_value_cache, || {
+                crate::solvation::cpcmx::potential_geometry_value_cache(
+                    request,
+                    &positions,
+                    &atomic_numbers,
+                    &ctx.q_atom,
+                )
+                .ok()
+            })
+            .as_ref()
         });
         crate::solvation::cpcmx::potential_geometry(
             request,
@@ -1594,6 +1596,7 @@ fn analytic_fock_geometry_terms_inner(
     include_aes_sector: bool,
 ) -> Result<Vec<(&'static str, Matrix)>> {
     let potential = &generated.scc_potential;
+    potential.refuse_density_head("the analytic Fock geometry derivative")?;
     let state = &generated.electronic_state;
     let ndof = 3 * molecule.len();
     if coordinate >= ndof {
@@ -1727,7 +1730,7 @@ fn analytic_fock_geometry_terms_inner(
     // CPCM-X — ANALYTIC since the Jet-valued CPCM-X charges retirement (design §11b): the same
     // product rule, with `∂G/∂R_a` read off a first-order Jet whose apparent
     // surface charge σ is solved IN JET ARITHMETIC through `JetLinearSolve`
-    // (`cpcm_charge_potentials`). Variationality of σ kills `dσ/dR` in the
+    // (`cpcm_charge_potentials`). Variationality of σ removes `dσ/dR` in the
     // ENERGY gradient only; the POTENTIAL's first derivative needs it, which is
     // why this row could not simply reuse the fixed-charge force kernels.
     // The per-channel FD row it replaces stays as the cross gate
@@ -1808,7 +1811,7 @@ fn analytic_fock_geometry_terms_inner(
         // loop with no image sum and no Ewald long-range part, and building
         // its periodic analytic form is a piece of new physics (the strain
         // sibling in `periodic_stress` took the AES sector its own milestone).
-        // Measured cost of pretending otherwise:
+        // Measured cost of the opposite assumption:
         // `periodic_fock_geometry_channel_sweep` reads 1.6e-2 for `+aes`
         // against 1.1e-6 for every other sector.
         //
@@ -2108,96 +2111,135 @@ fn aes_fock_geometry_terms_periodic(
         fock_true_potential
     };
 
-    // ∂V/∂R|_y on the Cartesian seed of this coordinate (every image moves).
-    let mut pattern = vec![[0.0f64; 3]; nat];
-    pattern[coordinate / 3][coordinate % 3] = 1.0;
-    let dirs = JetDirections::new(vec![Direction::Cartesian(pattern)], 1)?;
-    let geometry = periodic.seed.seed::<1, 1, 2>(&dirs)?;
-    let base_jet = aes_interaction::<1, 1, 2>(
-        &geometry,
-        multipoles,
-        Some(&shared.aes_params.dipole_scales),
-        false,
-        ReciprocalPhase::General,
-    )?;
-    // The Jet's VALUE must be the production potential, or its derivative is
-    // that of a different kernel (the strain sector's guard, same tolerance
-    // form: `atol + rtol * scale`).
-    let value_scale = base_potential
-        .charge_potential
-        .iter()
-        .fold(base_potential.energy.abs(), |acc, v| acc.max(v.abs()))
-        .max(1.0e-12);
-    let mut worst = (base_jet.energy.value() - base_potential.energy).abs();
-    for atom in 0..nat {
-        worst = worst.max(
-            (base_jet.charge_potential[atom].value() - base_potential.charge_potential[atom]).abs(),
-        );
-        for axis in 0..3 {
-            worst = worst.max(
-                (base_jet.dipole_potential[atom][axis].value()
-                    - base_potential.dipole_potential[atom][axis])
-                    .abs(),
-            );
-            for other in 0..3 {
-                worst = worst.max(
-                    (base_jet.quadrupole_potential[atom][axis][other].value()
-                        - base_potential.quadrupole_potential[atom][axis][other])
-                        .abs(),
-                );
-            }
-        }
-    }
-    if !(worst <= 1.0e-15 + 1.0e-10 * value_scale) {
-        return Err(GxtbError::InvalidInput(format!(
-            "periodic AES F_R: the Jet AES interaction does not reproduce the production periodic \
-             AES potential (max |Δ| = {worst:.3e} against scale {value_scale:.3e}), so its \
-             geometry derivative would be of a different kernel"
-        )));
-    }
-    let mut base_derivative = aes_jet_potential_derivative(&base_jet)?;
-    aes_add_potential(
-        &mut base_derivative,
-        &crate::formula::aes_atomic_multipole_energy_potential_periodic(
-            positions,
-            &dy_multipoles,
-            cell,
-            false,
-        )?,
-    );
-    let fock_derivative = if fock_full {
-        base_derivative.clone()
+    // Of the state's own multipoles the derivatives are kept; those of others
+    // (transition multipoles) are formed here.
+    let owned;
+    let derivatives = if fock_full {
+        &None
+    } else if cache_usable {
+        &periodic.derivatives
     } else {
-        let jet = aes_interaction::<1, 1, 2>(
+        owned = periodic_aes_derivatives(
+            parameters,
+            molecule,
+            options,
+            &potential.shells,
+            multipoles,
+            fock_potential,
+            shared.options_local.initial_charge_derivatives.is_some(),
+        )?;
+        &owned
+    };
+    // `(∂V_base, ∂V_fock, the Fock map's derivative at V_fock)`.
+    let general = || -> Result<_> {
+        // ∂V/∂R|_y on the Cartesian seed of this coordinate (every image moves).
+        let mut pattern = vec![[0.0f64; 3]; nat];
+        pattern[coordinate / 3][coordinate % 3] = 1.0;
+        let dirs = JetDirections::new(vec![Direction::Cartesian(pattern)], 1)?;
+        let (seed, items) =
+            periodic.general(parameters, molecule, options, &potential.shells)?;
+        let geometry = seed.seed::<1, 1, 2>(&dirs)?;
+        let base_jet = aes_interaction::<1, 1, 2>(
             &geometry,
             multipoles,
             Some(&shared.aes_params.dipole_scales),
-            true,
+            false,
             ReciprocalPhase::General,
         )?;
-        let mut derivative = aes_jet_potential_derivative(&jet)?;
+        // The Jet's VALUE must be the production potential, or its derivative is
+        // that of a different kernel (the strain sector's guard, same tolerance
+        // form: `atol + rtol * scale`).
+        let value_scale = base_potential
+            .charge_potential
+            .iter()
+            .fold(base_potential.energy.abs(), |acc, v| acc.max(v.abs()))
+            .max(1.0e-12);
+        let mut worst = (base_jet.energy.value() - base_potential.energy).abs();
+        for atom in 0..nat {
+            worst = worst.max(
+                (base_jet.charge_potential[atom].value() - base_potential.charge_potential[atom]).abs(),
+            );
+            for axis in 0..3 {
+                worst = worst.max(
+                    (base_jet.dipole_potential[atom][axis].value()
+                        - base_potential.dipole_potential[atom][axis])
+                        .abs(),
+                );
+                for other in 0..3 {
+                    worst = worst.max(
+                        (base_jet.quadrupole_potential[atom][axis][other].value()
+                            - base_potential.quadrupole_potential[atom][axis][other])
+                            .abs(),
+                    );
+                }
+            }
+        }
+        if !(worst <= 1.0e-15 + 1.0e-10 * value_scale) {
+            return Err(GxtbError::InvalidInput(format!(
+                "periodic AES F_R: the Jet AES interaction does not reproduce the production periodic \
+                 AES potential (max |Δ| = {worst:.3e} against scale {value_scale:.3e}), so its \
+                 geometry derivative would be of a different kernel"
+            )));
+        }
+        let mut base_derivative = aes_jet_potential_derivative(&base_jet)?;
         aes_add_potential(
-            &mut derivative,
+            &mut base_derivative,
             &crate::formula::aes_atomic_multipole_energy_potential_periodic(
                 positions,
                 &dy_multipoles,
                 cell,
-                true,
+                false,
             )?,
         );
-        derivative
-    };
+        let fock_derivative = if fock_full {
+            base_derivative.clone()
+        } else {
+            let jet = aes_interaction::<1, 1, 2>(
+                &geometry,
+                multipoles,
+                Some(&shared.aes_params.dipole_scales),
+                true,
+                ReciprocalPhase::General,
+            )?;
+            let mut derivative = aes_jet_potential_derivative(&jet)?;
+            aes_add_potential(
+                &mut derivative,
+                &crate::formula::aes_atomic_multipole_energy_potential_periodic(
+                    positions,
+                    &dy_multipoles,
+                    cell,
+                    true,
+                )?,
+            );
+            derivative
+        };
 
-    let mut aes_fock = crate::integrals::aes_fock_from_potential_geometry_derivative_periodic(
-        &view,
-        molecule,
-        &potential.shells,
-        &periodic.items,
-        &shared.options_local,
-        &shared.basis_cn_derivatives,
-        fock_potential,
-        coordinate,
-    )?;
+        let aes_fock = crate::integrals::aes_fock_from_potential_geometry_derivative_periodic(
+            &view,
+            molecule,
+            &potential.shells,
+            items,
+            &shared.options_local,
+            &shared.basis_cn_derivatives,
+            fock_potential,
+            coordinate,
+        )?;
+        Ok((base_derivative, fock_derivative, aes_fock))
+    };
+    let (base_derivative, fock_derivative, mut aes_fock) = match derivatives {
+        Some((potentials, map)) => {
+            // Both flavours of the potential are the same for the tensors.
+            let moved = potentials.component(multipoles, dy, coordinate)?;
+            let map = map.component(
+                &potential.shells,
+                &shared.options_local,
+                &shared.basis_cn_derivatives,
+                coordinate,
+            )?;
+            (moved.clone(), moved, map)
+        }
+        None => general()?,
+    };
     let built_cache;
     let cache = match potential.aes_moment_block_cache.as_ref() {
         Some(cache) => cache,
@@ -2635,10 +2677,64 @@ pub(crate) struct FockGeometryShared {
 /// the state's fixed multipoles (rebuilt per coordinate before; identical
 /// inputs give identical outputs, so one build serves all coordinates).
 pub(crate) struct PeriodicAesShared {
-    seed: crate::jet::builder::CartesianOverlapSeed,
-    items: Vec<crate::integrals::AesDerivativeWorkItem>,
+    /// The derivatives of the potentials and of their Fock map at the state's
+    /// multipoles, where the lattice tensors and the image kernels apply.
+    derivatives: Option<(
+        super::periodic::aes_second::AesPotentialDerivatives,
+        crate::integrals::AesMapDerivative,
+    )>,
+    /// The Jet seed and the work items of the general route, on first use.
+    general: std::sync::OnceLock<(
+        crate::jet::builder::CartesianOverlapSeed,
+        Vec<crate::integrals::AesDerivativeWorkItem>,
+    )>,
     base_potential: crate::formula::AesAtomicMultipolePotential,
     fock_true_potential: crate::formula::AesAtomicMultipolePotential,
+}
+
+impl PeriodicAesShared {
+    fn general(
+        &self,
+        parameters: &crate::parameters::ParameterStore,
+        molecule: &Molecule,
+        options: &GeneratedScfOptions,
+        shells: &[crate::integrals::ShellBasis],
+    ) -> Result<&(
+        crate::jet::builder::CartesianOverlapSeed,
+        Vec<crate::integrals::AesDerivativeWorkItem>,
+    )> {
+        if let Some(general) = self.general.get() {
+            return Ok(general);
+        }
+        let built = (
+            crate::jet::builder::CartesianOverlapSeed::build(parameters, molecule, options)?,
+            crate::integrals::aes_moment_derivative_work_items(molecule, shells)?,
+        );
+        Ok(self.general.get_or_init(|| built))
+    }
+}
+
+/// See [`PeriodicAesShared::derivatives`]; `potential` is the one the Fock map
+/// is applied to, `charge` whether the basis charges move.
+fn periodic_aes_derivatives(
+    parameters: &crate::parameters::ParameterStore,
+    molecule: &Molecule,
+    options: &GeneratedScfOptions,
+    shells: &[crate::integrals::ShellBasis],
+    multipoles: &crate::formula::AesAtomicMultipoles,
+    potential: &crate::formula::AesAtomicMultipolePotential,
+    charge: bool,
+) -> Result<
+    Option<(
+        super::periodic::aes_second::AesPotentialDerivatives,
+        crate::integrals::AesMapDerivative,
+    )>,
+> {
+    let potentials = super::periodic::aes_second::AesPotentialDerivatives::new(
+        parameters, molecule, options, multipoles,
+    )?;
+    let map = crate::integrals::AesMapDerivative::new(molecule, shells, potential, charge)?;
+    Ok(potentials.zip(map))
 }
 
 /// Build the coordinate-independent AES F_R ingredients once (see
@@ -2677,24 +2773,28 @@ pub(crate) fn build_fock_geometry_shared(
                     "AES multipoles present but the shared build found none".to_string(),
                 )
             })?;
+        let [base_potential, fock_true_potential] = [false, true].map(|fock| {
+            crate::formula::aes_atomic_multipole_energy_potential_periodic(
+                &positions,
+                state_multipoles,
+                cell,
+                fock,
+            )
+        });
+        let (base_potential, fock_true_potential) = (base_potential?, fock_true_potential?);
         Some(PeriodicAesShared {
-            seed: crate::jet::builder::CartesianOverlapSeed::build(parameters, molecule, options)?,
-            items: crate::integrals::aes_moment_derivative_work_items(
+            derivatives: periodic_aes_derivatives(
+                parameters,
                 molecule,
+                options,
                 &generated.scc_potential.shells,
-            )?,
-            base_potential: crate::formula::aes_atomic_multipole_energy_potential_periodic(
-                &positions,
                 state_multipoles,
-                cell,
-                false,
+                &fock_true_potential,
+                options_local.initial_charge_derivatives.is_some(),
             )?,
-            fock_true_potential: crate::formula::aes_atomic_multipole_energy_potential_periodic(
-                &positions,
-                state_multipoles,
-                cell,
-                true,
-            )?,
+            general: std::sync::OnceLock::new(),
+            base_potential,
+            fock_true_potential,
         })
     } else {
         None
@@ -3186,6 +3286,12 @@ pub(crate) fn analytic_fock_geometry_derivatives_all_with_aes(
     )>,
 ) -> Result<Vec<Matrix>> {
     use rayon::prelude::*;
+    if options.nn_path().is_some() {
+        let coordinates: Vec<usize> = (0..3 * molecule.len()).collect();
+        return crate::nn::path::fock_columns(
+            calculator, molecule, options, generated, density, &coordinates,
+        );
+    }
     let ndof = 3 * molecule.len();
     let shared = {
         let shared_scope = crate::profiler::profile_scope("hessian.response.fr_shared");
@@ -3238,6 +3344,11 @@ pub(crate) fn analytic_fock_geometry_derivatives_for(
                 "F_R coordinate {coordinate} out of range (3N = {ndof})"
             )));
         }
+    }
+    if options.nn_path().is_some() {
+        return crate::nn::path::fock_columns(
+            calculator, molecule, options, generated, density, coordinates,
+        );
     }
     let shared = {
         let shared_scope = crate::profiler::profile_scope("hessian.response.fr_shared");
@@ -3466,6 +3577,17 @@ pub(crate) fn analytic_spin_fock_geometry_derivatives(
     let state = &generated.electronic_state;
     let mut total_density = p_alpha.clone();
     total_density.add_assign(p_beta)?;
+    if options.nn_path().is_some() {
+        return crate::nn::path::spin_fock_columns(
+            calculator,
+            molecule,
+            options,
+            generated,
+            &total_density,
+            &[coordinate],
+        )
+        .map(|mut columns| columns.remove(0));
+    }
 
     // (a) the spin-free channels at the total density, exchange excluded.
     let terms = analytic_fock_geometry_terms(
@@ -3828,6 +3950,88 @@ mod tests {
                 "the periodic AES F_R DIAG cutoff {cutoff} bohr: atom {moved} has {near} image pairs within 1e-2 \
                  of it, nearest at {margin:.3e} bohr"
             );
+        }
+    }
+
+    /// The kept derivatives of a cell against the general route, which seeds
+    /// each coordinate: every coordinate of an ionic cell with atoms off their
+    /// sites and of an open-shell one, for the state's own multipoles and for
+    /// others.
+    #[test]
+    fn the_kept_aes_derivatives_match_the_general_route() {
+        use crate::integrals::with_general_route;
+        use crate::periodic::Lattice;
+        let calc = calculator();
+        let nacl = Molecule::new(
+            vec![atom(11, [0.0, 0.0, 0.0]), atom(17, [5.36, 5.25, 5.31])],
+            0,
+        )
+        .unwrap()
+        .with_cell(Lattice::new([[0.0, 5.3, 5.3], [5.3, 0.0, 5.3], [5.3, 5.3, 0.0]]).unwrap());
+        let amidogen = Molecule::with_charge_and_multiplicity(
+            vec![
+                atom(7, [0.0, 0.0, 0.0]),
+                atom(1, [1.52, 0.0, 1.17]),
+                atom(1, [-1.52, 0.1, 1.17]),
+            ],
+            0,
+            2,
+        )
+        .unwrap()
+        .with_cell(Lattice::new([[8.0, 0.0, 0.0], [0.0, 8.2, 0.0], [0.3, 0.0, 7.9]]).unwrap());
+        for (system, molecule) in [("NaCl", nacl), ("NH2", amidogen)] {
+            let mut options = GeneratedScfOptions::default();
+            options.include_derivative_buffers = true;
+            options.need_hessian = true;
+            let generated = calc.generate_scf_state(&molecule, options.clone()).unwrap();
+            let state = &generated.electronic_state;
+            let own = state.aes_atomic_multipoles.as_ref().unwrap();
+            let derivatives = state.aes_atomic_multipole_derivatives.as_ref().unwrap();
+            let mut other = own.clone();
+            for (index, charge) in other.charges.iter_mut().enumerate() {
+                *charge += 0.1 * (1.0 + index as f64);
+                other.dipoles[index][index] -= 0.2;
+            }
+            let shared = || {
+                build_fock_geometry_shared(&calc, &molecule, &options, &generated).unwrap().unwrap()
+            };
+            let kept = shared();
+            assert!(kept.periodic.as_ref().unwrap().derivatives.is_some());
+            let general = with_general_route(shared);
+            assert!(general.periodic.as_ref().unwrap().derivatives.is_none());
+            for (which, multipoles) in [("own", own), ("other", &other)] {
+                for coordinate in 0..3 * molecule.len() {
+                    let terms = |shared: &FockGeometryShared| {
+                        aes_fock_geometry_terms_periodic(
+                            &calc,
+                            &molecule,
+                            &options,
+                            &generated,
+                            coordinate,
+                            Some(shared),
+                            multipoles,
+                            derivatives,
+                        )
+                        .unwrap()
+                    };
+                    let new = terms(&kept);
+                    let old = terms(&general);
+                    assert_eq!(new.len(), old.len());
+                    for ((name, new), (old_name, old)) in new.iter().zip(&old) {
+                        assert_eq!(name, old_name);
+                        assert!(old.max_abs() > 1.0e-7, "{system} {name}: nothing to compare");
+                        let worst = max_abs_diff(new, old);
+                        assert!(
+                            worst <= 1.0e-12,
+                            "{system} {which} {name} {coordinate}: {worst:e} of {:e}",
+                            old.max_abs()
+                        );
+                    }
+                }
+            }
+            // Only the general route built the Jet seed.
+            assert!(kept.periodic.as_ref().unwrap().general.get().is_none());
+            assert!(general.periodic.as_ref().unwrap().general.get().is_some());
         }
     }
 
@@ -4342,7 +4546,7 @@ mod tests {
         )
         .expect("analytic F_R");
 
-        // Coordinate 6 (cell-1 Na, x): the entry-localized worst offender of
+        // Coordinate 6 (cell-1 Na, x): the entry-localized largest deviation of
         // the pre-fix defect (spurious −1.0e-2 on a symmetry-zero diagonal).
         let coordinate = 6usize;
         let step = 1.0e-3;
@@ -4386,7 +4590,7 @@ mod tests {
     /// `F_R` (`d4_potentials`). That channel HAS its image sum (see the
     /// ★the periodic Γ Hessian work note inside `d4_potentials`: rebuilding over the home cell
     /// alone measured ~1.7e-4 on this probe before the pairwise expression
-    /// was image-summed with the production 60-bohr cutoff and rigid
+    /// was image-summed with the production cutoff and rigid
     /// self-images; post-fix the probe measures 6.2e-8 against a reference
     /// magnitude of 1.6e-1). The bound is ratcheted to 1e-6 (16× above the
     /// measured floor, 100× below the pre-fix defect) — re-measure and

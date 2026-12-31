@@ -633,7 +633,7 @@ mod tests {
     /// at the production step 1e-6 on the N2-like fixture), and is a
     /// step-INDEPENDENT 1.45e-1 for s|p (there the 1/step parts cancel but an
     /// O(1) gauge offset remains). Had production ever reached that fallback
-    /// it would have returned garbage; it was unreachable only because
+    /// it would have returned undefined values; it was unreachable only because
     /// `diatomic_frame_scaled_overlap_derivs` uses projectors at every orientation
     /// (wider than the fallback's `1e-14` gate) first. The gross-error
     /// assertion pins that finding — and why the fallback is now a typed

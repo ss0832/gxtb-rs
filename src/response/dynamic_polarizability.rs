@@ -188,6 +188,15 @@ pub struct DynamicPolarizabilityOptions {
     pub excitation_tolerance: f64,
     /// Davidson iteration cap of that solve.
     pub excitation_max_iterations: usize,
+    /// Include the TIME-ODD exchange kernel (`response::time_odd_exchange`):
+    /// `(A−B) = Δ + K⁻` with `K⁻` the antisymmetric-sector response of the
+    /// complex unified exchange, i.e. the density functional of the complex
+    /// g-xTB Hamiltonian instead of its real-symmetric extension `E(Sym P)`.
+    /// `false` (the default) keeps `(A−B) = Δ`. Supported for the undamped
+    /// response of a gapped molecular reference at zero electronic
+    /// temperature, closed or open shell; every other combination is refused
+    /// with the reason.
+    pub time_odd_exchange: bool,
 }
 
 impl Default for DynamicPolarizabilityOptions {
@@ -199,6 +208,7 @@ impl Default for DynamicPolarizabilityOptions {
             near_resonance_window: 1.0e-2,
             excitation_tolerance: 1.0e-9,
             excitation_max_iterations: 300,
+            time_odd_exchange: false,
         }
     }
 }
@@ -328,8 +338,8 @@ pub struct RpaFieldSpectrum {
 /// `omegas` are real, non-negative frequencies in Eh. Every one of them is
 /// validated against `ω₁` BEFORE any response solve runs, so an inadmissible
 /// frequency costs one cheap lowest-root Davidson and nothing else.
-/// Post-SCF CPCM-X accepts only the undamped static frequency. Its reported
-/// RPA energy describes the conductor reference.
+/// Post-SCF CPCM-X adds the quasi-energy derivative of its restoring free
+/// energy. Its reported RPA energy describes the conductor reference.
 pub fn dynamic_polarizability(
     generated: &mut GeneratedScfState,
     scf_options: &GeneratedScfOptions,
@@ -398,6 +408,7 @@ fn dynamic_polarizability_impl(
         &generated.scc_potential.molecule,
         "the frequency-dependent polarizability",
     )?;
+    crate::response::degenerate_shell::warn_derivatives(&*generated, "frequency-dependent polarizability");
     for &omega in omegas {
         if !omega.is_finite() || omega < 0.0 {
             return Err(GxtbError::InvalidInput(format!(
@@ -407,6 +418,22 @@ fn dynamic_polarizability_impl(
     }
     let iterated_basis = super::polarizability::has_iterated_basis(generated, scf_options);
     let post_scf_solvent = crate::solvation::cpcmx_post::requested(scf_options);
+    if dynamic.time_odd_exchange {
+        super::time_odd_exchange::refuse_unsupported(
+            generated,
+            "the frequency-dependent polarizability",
+            iterated_basis,
+            post_scf_solvent,
+            damping,
+        )?;
+        return solve_frequencies(generated, scf_options, config, omegas, f64::NAN, Some(dynamic));
+    }
+    if post_scf_solvent
+        && !iterated_basis
+        && (damping.is_some() || omegas.iter().any(|&omega| omega != 0.0))
+    {
+        return post_scf_driven(generated, scf_options, config, omegas, dynamic, damping);
+    }
     if iterated_basis || post_scf_solvent {
         use crate::solvation::cpcmx_post::electric;
         if omegas.is_empty() {
@@ -421,7 +448,6 @@ fn dynamic_polarizability_impl(
             });
         }
         if post_scf_solvent {
-            electric::require_undamped_static(omegas.iter().all(|&omega| omega == 0.0), damping)?;
             electric::require_static_reference(&generated.scc_potential.molecule, scf_options, 2)?;
         }
         let alpha = super::polarizability::static_polarizability_with_config(
@@ -480,7 +506,58 @@ fn dynamic_polarizability_impl(
     for &omega in omegas {
         refuse_resonant(omega, omega_1, dynamic.near_resonance_window)?;
     }
-    solve_frequencies(generated, scf_options, config, omegas, omega_1)
+    solve_frequencies(generated, scf_options, config, omegas, omega_1, None)
+}
+
+/// Post-SCF CPCM-X at a mixed list of frequencies: the conductor response plus
+/// the restoring part of the quasi-energy derivative. The static undamped
+/// entries keep the isothermal free-energy derivative.
+fn post_scf_driven(
+    generated: &mut GeneratedScfState,
+    scf_options: &GeneratedScfOptions,
+    config: &ResponseSolverConfig,
+    omegas: &[f64],
+    dynamic: &DynamicPolarizabilityOptions,
+    damping: Option<f64>,
+) -> Result<Vec<DynamicPolarizability>> {
+    use crate::solvation::cpcmx_post::electric;
+    let (driven, fixed): (Vec<f64>, Vec<f64>) = omegas
+        .iter()
+        .partition(|&&omega| electric::is_driven(omega == 0.0, damping));
+    let conductor = electric::conductor_options(scf_options);
+    let mut results =
+        dynamic_polarizability_impl(generated, &conductor, config, &driven, dynamic, damping)?;
+    let sets: Vec<[f64; 1]> = driven.iter().map(|&omega| [omega]).collect();
+    let sets: Vec<&[f64]> = sets.iter().map(|set| set.as_slice()).collect();
+    let corrections =
+        electric::driven_corrections(generated, scf_options, &sets, damping, config)?;
+    for (alpha, correction) in results.iter_mut().zip(corrections) {
+        for (index, value) in correction.values.iter().enumerate() {
+            alpha.tensor[index / 3][index % 3] += value.re;
+            if let Some(imaginary) = alpha.tensor_imaginary.as_mut() {
+                imaginary[index / 3][index % 3] += value.im;
+            }
+        }
+        let status = correction.status;
+        alpha.converged &= status.converged;
+        alpha.max_cg_residual = alpha.max_cg_residual.max(status.max_residual);
+        alpha.iterations = alpha.iterations.max(status.iterations);
+        alpha.warnings.push(electric::DRIVEN_NOTE.into());
+    }
+    let mut results = results.into_iter();
+    let mut statics =
+        dynamic_polarizability_impl(generated, scf_options, config, &fixed, dynamic, None)?
+            .into_iter();
+    Ok(omegas
+        .iter()
+        .filter_map(|&omega| {
+            if electric::is_driven(omega == 0.0, damping) {
+                results.next()
+            } else {
+                statics.next()
+            }
+        })
+        .collect())
 }
 
 /// The `ω ≥ ω₁` / near-resonance gate (design §10 (dynamic polarizability)). Separated from the
@@ -516,17 +593,22 @@ pub(crate) fn refuse_resonant(omega: f64, omega_1: f64, window: f64) -> Result<(
 
 /// The solves themselves, with the resonance gate ALREADY applied (or
 /// deliberately bypassed by the module's negative-curvature test).
+///
+/// `time_odd` selects the time-odd exchange kernel. Its resonance gate needs
+/// the odd operator, so it is applied inside, from the lowest root of the
+/// paired problem with `(A−B) = Δ + K⁻`, and `omega_1` is ignored.
 fn solve_frequencies(
     generated: &mut GeneratedScfState,
     scf_options: &GeneratedScfOptions,
     config: &ResponseSolverConfig,
     omegas: &[f64],
     omega_1: f64,
+    time_odd: Option<&DynamicPolarizabilityOptions>,
 ) -> Result<Vec<DynamicPolarizability>> {
     if generated.electronic_state.alpha_density.is_some() {
-        unrestricted_frequencies(generated, scf_options, config, omegas, omega_1)
+        unrestricted_frequencies(generated, scf_options, config, omegas, omega_1, time_odd)
     } else {
-        restricted_frequencies(generated, scf_options, config, omegas, omega_1)
+        restricted_frequencies(generated, scf_options, config, omegas, omega_1, time_odd)
     }
 }
 
@@ -598,6 +680,7 @@ fn restricted_frequencies(
     config: &ResponseSolverConfig,
     omegas: &[f64],
     omega_1: f64,
+    time_odd: Option<&DynamicPolarizabilityOptions>,
 ) -> Result<Vec<DynamicPolarizability>> {
     let density_total = generated
         .electronic_state
@@ -618,6 +701,23 @@ fn restricted_frequencies(
     let sc = overlap.mul(&propagator.orbital_coefficients)?;
     let sc_t = sc.transpose();
     let scale = frequency_shift_scale(&propagator)?;
+    let (odd, omega_1) = match time_odd {
+        None => (None, omega_1),
+        Some(dynamic) => {
+            let odd = super::time_odd_exchange::TimeOddExchange::restricted(generated, &propagator)?;
+            let omega_1 = super::time_odd_exchange::restricted_lowest_excitation(
+                generated,
+                scf_options,
+                &propagator,
+                &odd,
+                dynamic,
+            )?;
+            for &omega in omegas {
+                refuse_resonant(omega, omega_1, dynamic.near_resonance_window)?;
+            }
+            (Some(odd), omega_1)
+        }
+    };
 
     let mut results = Vec::with_capacity(omegas.len());
     for &omega in omegas {
@@ -636,13 +736,18 @@ fn restricted_frequencies(
                     // ω = 0 SKIPS the term (rather than adding an exact zero),
                     // which is what makes the static limit bit-identical.
                     if omega_squared != 0.0 {
-                        image.add_assign(&frequency_shift_ao(
-                            &sc,
-                            &sc_t,
-                            &scale,
-                            omega_squared,
-                            dp_ao,
-                        )?)?;
+                        match &odd {
+                            Some(odd) => image.add_assign(
+                                &odd.frequency_shift_ao(omega_squared, &[dp_ao])?[0],
+                            )?,
+                            None => image.add_assign(&frequency_shift_ao(
+                                &sc,
+                                &sc_t,
+                                &scale,
+                                omega_squared,
+                                dp_ao,
+                            )?)?,
+                        }
                     }
                     Ok(Density::restricted(image))
                 };
@@ -768,6 +873,22 @@ impl UnrestrictedPaired {
         label: &str,
         config: &ResponseSolverConfig,
     ) -> Result<(ResponseSolution<f64>, [Matrix; 2])> {
+        self.solve_with(generated, scf_options, operator, omega, label, config, None)
+    }
+
+    /// [`Self::solve`] with an optional time-odd exchange operator: with
+    /// `Some(odd)` the shift is `−ω² (Δ + K⁻)⁻¹` instead of `−ω² Δ⁻¹`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn solve_with(
+        &self,
+        generated: &mut GeneratedScfState,
+        scf_options: &GeneratedScfOptions,
+        operator: &Matrix,
+        omega: f64,
+        label: &str,
+        config: &ResponseSolverConfig,
+        odd: Option<&super::time_odd_exchange::TimeOddExchange>,
+    ) -> Result<(ResponseSolution<f64>, [Matrix; 2])> {
         let omega_squared = omega * omega;
         let rhs = SpinPair {
             alpha: project_occ_virt(&self.system.alpha, operator)?,
@@ -788,7 +909,11 @@ impl UnrestrictedPaired {
                     da,
                     db,
                 )?;
-                if omega_squared != 0.0 {
+                if omega_squared != 0.0 && let Some(odd) = odd {
+                    let shift = odd.frequency_shift_ao(omega_squared, &[da, db])?;
+                    ka.add_assign(&shift[0])?;
+                    kb.add_assign(&shift[1])?;
+                } else if omega_squared != 0.0 {
                     ka.add_assign(&frequency_shift_ao(
                         &self.sc[0],
                         &self.sc_t[0],
@@ -837,6 +962,7 @@ fn unrestricted_frequencies(
     config: &ResponseSolverConfig,
     omegas: &[f64],
     omega_1: f64,
+    time_odd: Option<&DynamicPolarizabilityOptions>,
 ) -> Result<Vec<DynamicPolarizability>> {
     let density_total = generated
         .electronic_state
@@ -846,19 +972,38 @@ fn unrestricted_frequencies(
         .clone();
     let field_ops = field_coupling_operators(&mut generated.scc_potential, &density_total)?;
     let paired = UnrestrictedPaired::from_state(generated)?;
+    let (odd, omega_1) = match time_odd {
+        None => (None, omega_1),
+        Some(dynamic) => {
+            let odd =
+                super::time_odd_exchange::TimeOddExchange::unrestricted(generated, &paired.system)?;
+            let omega_1 = super::time_odd_exchange::unrestricted_lowest_excitation(
+                generated,
+                scf_options,
+                &paired,
+                &odd,
+                dynamic,
+            )?;
+            for &omega in omegas {
+                refuse_resonant(omega, omega_1, dynamic.near_resonance_window)?;
+            }
+            (Some(odd), omega_1)
+        }
+    };
 
     let mut results = Vec::with_capacity(omegas.len());
     for &omega in omegas {
         let mut tensor = [[0.0; 3]; 3];
         let mut report = ResponseReport::new();
         for kappa in 0..3 {
-            let (solution, [alpha_u, beta_u]) = paired.solve(
+            let (solution, [alpha_u, beta_u]) = paired.solve_with(
                 generated,
                 scf_options,
                 &field_ops[kappa],
                 omega,
                 &frequency_label(kappa, omega),
                 config,
+                odd.as_ref(),
             )?;
             report.absorb(&solution);
             let dp = paired.system.amplitudes_to_ao_densities(&SpinPair {
@@ -1374,6 +1519,7 @@ mod tests {
             &ResponseSolverConfig::default(),
             &[omega],
             omega_1,
+            None,
         )
         .expect_err("an indefinite operator must be refused, not solved");
         let GxtbError::InvalidInput(message) = &error else {

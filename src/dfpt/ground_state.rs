@@ -88,7 +88,7 @@ use faer::c64;
 use faer::mat::Mat;
 
 use crate::error::{GxtbError, Result};
-use crate::integrals::GeneratedScfState;
+use crate::integrals::{GeneratedScfOptions, GeneratedScfState};
 use crate::matrix::Matrix;
 use crate::molecule::Molecule;
 use crate::periodic::complex::{
@@ -105,6 +105,24 @@ use crate::scf::weighted_fermi_occupations_with_level;
 /// plan's rule is a typed refusal rather than a badly converged solve. The
 /// value is the single [`ResponseSolverConfig::min_denominator`] (design §2.2).
 pub const MINIMUM_DENOMINATOR: f64 = ResponseSolverConfig::DEFAULT.min_denominator;
+
+/// The SCF options of a Bloch reference on the BvK supercell of
+/// `replication`: an open shell runs on the k-point mesh itself, so that both
+/// spin densities carry the translations of the primitive cell. The Γ SCF of
+/// the supercell can settle on a magnetic or orbital order that differs from
+/// cell to cell, which has no Bloch states of the primitive cell. A closed
+/// shell keeps the caller's options.
+pub(crate) fn bloch_reference_options(
+    supercell: &Molecule,
+    replication: [usize; 3],
+    mut options: GeneratedScfOptions,
+) -> GeneratedScfOptions {
+    let open_shell = supercell.spin_multiplicity() > 1 || options.force_unrestricted;
+    if open_shell && replication.iter().product::<usize>() > 1 {
+        options.kpoint_grid = Some(replication);
+    }
+    options
+}
 
 /// Which reference a [`BlochGroundState`] was built from.
 ///

@@ -15,6 +15,27 @@ def _integers(values):
     return [int(value) for value in values]
 
 
+def mesh(values):
+    """Three positive integers, the divisions of a Gamma-centred k mesh.
+
+    ASE also describes a mesh by a dictionary, a list of k points or a density,
+    which can stand for a mesh shifted off Gamma. None of these is taken for
+    the Gamma-centred mesh of the same size.
+    """
+    try:
+        divisions = [int(value) for value in values]
+        whole = all(value == n for value, n in zip(values, divisions))
+    except (TypeError, ValueError):
+        divisions, whole = [], False
+    if len(divisions) != 3 or not whole or min(divisions) < 1:
+        raise ValueError(
+            f"kpts={values!r}: three positive integers (n1, n2, n3) are expected, the "
+            "divisions of a Gamma-centred mesh. Shifted meshes (Monkhorst-Pack with even "
+            "divisions) and lists of k points are not available"
+        )
+    return divisions
+
+
 def _field(values):
     return [float(value) for value in values]
 
@@ -53,7 +74,7 @@ class CalculatorSettings:
     charge = Setting(int, optional=False)
     uhf = Setting(int, optional=False)
     efield = Setting(_field)
-    kpts = Setting(_integers)
+    kpts = Setting(mesh)
     phonon_replication = Setting(_integers, optional=False)
     born_replication = Setting(_integers, optional=False)
     dfpt_replication = Setting(_integers, optional=False)
@@ -72,6 +93,9 @@ class CalculatorSettings:
     unrestricted = Setting(bool, optional=False)
     roks = Setting(bool, optional=False)
     stabilize = Setting(bool, optional=False)
+    keep_degenerate_state = Setting(bool, optional=False)
+    saddle_check = Setting(str)
+    descend_saddle = Setting(bool, optional=False)
     solvent = Setting(str)
     solvent_params = Setting(str)
     cpcmx = Setting(str)

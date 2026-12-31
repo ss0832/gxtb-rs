@@ -26,6 +26,10 @@
 //! all three matrices, including the full dH0_Γ product rule (PBC Phase 7).
 
 use super::derivative_sink::{DerivativeFamily, DerivativeSink, MaterializeSink};
+use super::image_folds::{
+    EhtPrefactor, FoldedEht, FoldedOperator, Motion, ResponseSets, StrainChains, base_shell,
+    fold_eht, fold_overlap, response_sets,
+};
 use super::*;
 use crate::formula::h0::{
     eht_prefactor, hamiltonian_pair_scale, shell_polynomial, shell_polynomial_deriv_r,
@@ -197,6 +201,214 @@ pub(crate) fn build_periodic_band_matrices(
 /// two destinations share (every element bit-for-bit) and where they differ
 /// (the summation order of the trace).
 #[allow(clippy::too_many_arguments)]
+/// Folded per-pair blocks, merged IN PAIR ORDER (deterministic; mirrors
+/// the molecular overlap driver's convention).
+struct FoldedPair {
+    left_index: usize,
+    right_index: usize,
+    raw: Matrix,
+    scaled: Matrix,
+    h0: Matrix,
+    raw_derivative_blocks: Vec<(usize, Matrix)>,
+    scaled_derivative_blocks: Vec<(usize, Matrix)>,
+    h0_derivative_blocks: Vec<(usize, Matrix)>,
+}
+
+/// The displacements `A − B − T` of the images that a pair of the band fold
+/// includes ([`band_pair_image_included`]).
+fn band_displacements(
+    left: &ShellBasis,
+    right: &ShellBasis,
+    images: impl Iterator<Item = crate::periodic::LatticeImage>,
+    cutoff: f64,
+) -> Vec<[f64; 3]> {
+    images
+        .filter_map(|image| {
+            let d: [f64; 3] = std::array::from_fn(|axis| {
+                left.center[axis] - right.center[axis] - image.translation[axis]
+            });
+            let distance2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+            band_pair_image_included(
+                left,
+                right,
+                image.is_home(),
+                distance2.sqrt(),
+                distance2,
+                cutoff,
+            )
+            .then_some(d)
+        })
+        .collect()
+}
+
+/// `S` of one pair over `displacements`.
+fn fold_band_overlap(
+    [left, right]: [&ShellBasis; 2],
+    responses: &ResponseSets<'_>,
+    motion: Motion,
+    displacements: &[[f64; 3]],
+) -> Option<FoldedOperator> {
+    fold_overlap(
+        base_shell(left),
+        base_shell(right),
+        (&left.coefficients, &right.coefficients),
+        responses,
+        motion,
+        displacements.iter().copied(),
+    )
+}
+
+/// `S̃` and `H0` of one pair over `displacements`; `level` asks for the
+/// derivative of `H0` by the shell levels.
+fn fold_band_eht(
+    index: [usize; 2],
+    [left, right]: [&ShellBasis; 2],
+    options: &GeneratedScfOptions,
+    responses: &ResponseSets<'_>,
+    motion: Motion,
+    level: bool,
+    displacements: &[[f64; 3]],
+) -> Option<FoldedEht> {
+    let (a, b) = (left.h0_shell, right.h0_shell);
+    let rcov = a.covalent_radius + b.covalent_radius;
+    let pair_scale = hamiltonian_pair_scale(a, b);
+    let wolfsberg = wolfsberg_pair(a, b);
+    fold_eht(
+        left,
+        right,
+        options.diatomic_scales,
+        responses,
+        motion,
+        level,
+        (index[0] == index[1]).then_some(a.level),
+        displacements.iter().copied(),
+        |distance| {
+            let polynomial_a = shell_polynomial(a.shpoly_element, a.shpoly_shell, distance, rcov);
+            let polynomial_b = shell_polynomial(b.shpoly_element, b.shpoly_shell, distance, rcov);
+            let mut out = EhtPrefactor {
+                value: eht_prefactor(a.level, b.level, wolfsberg, polynomial_a, polynomial_b)
+                    * pair_scale,
+                slope: 0.0,
+                level_slope: 0.5 * wolfsberg * polynomial_a * polynomial_b * pair_scale,
+            };
+            if motion != Motion::None {
+                let slope_a =
+                    shell_polynomial_deriv_r(a.shpoly_element, a.shpoly_shell, distance, rcov);
+                let slope_b =
+                    shell_polynomial_deriv_r(b.shpoly_element, b.shpoly_shell, distance, rcov);
+                out.slope = wolfsberg
+                    * 0.5
+                    * (a.level + b.level)
+                    * (slope_a * polynomial_b + polynomial_a * slope_b)
+                    * pair_scale;
+            }
+            out
+        },
+    )
+}
+
+/// One pair of [`build_periodic_band_matrices_into`] on the image kernels of
+/// [`super::image_folds`]: the image rule, the EHT rule and the derivative
+/// channels of the general loop below, with the images summed before anything
+/// is transformed. `None` leaves the pair to that loop.
+fn fold_band_pair(
+    index: [usize; 2],
+    shells: [&ShellBasis; 2],
+    images: &(impl Iterator<Item = crate::periodic::LatticeImage> + Clone),
+    cutoff: f64,
+    options: &GeneratedScfOptions,
+    shell_level_derivatives: &[Vec<f64>],
+    coordination_derivatives: &[Vec<[f64; 3]>],
+) -> Result<Option<FoldedPair>> {
+        let [left, right] = shells;
+    let derivatives = options.include_derivative_buffers;
+    let atoms = [left.atom_index, right.atom_index];
+    let direct = derivatives && atoms[0] != atoms[1];
+    let clock = crate::profiler::profile_enabled().then(std::time::Instant::now);
+    let displacements = band_displacements(left, right, images.clone(), cutoff);
+    let responses = |h0: bool| -> ResponseSets<'_> {
+        if derivatives {
+            response_sets(
+                left,
+                right,
+                options.initial_charge_derivatives.is_some(),
+                h0,
+            )
+        } else {
+            [None; 4]
+        }
+    };
+    let motion = Motion::centre(direct);
+    let (Some(raw), Some(eht)) = (
+        fold_band_overlap(shells, &responses(false), motion, &displacements),
+        fold_band_eht(
+            index,
+            shells,
+            options,
+            &responses(true),
+            motion,
+            derivatives,
+            &displacements,
+        ),
+    ) else {
+        return Ok(None);
+    };
+    let same_shell = index[0] == index[1];
+    if let Some(clock) = clock {
+        crate::profiler::record_batch("band.values", displacements.len() as u64, clock.elapsed());
+    }
+
+    let mut blocks: [Vec<(usize, Matrix)>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+    if derivatives {
+        for component in 0..shell_level_derivatives.len() {
+            let (moved_atom, axis) = (component / 3, component % 3);
+            let scalars = [
+                response_scalar_dq(left, moved_atom, axis, options),
+                response_scalar_dcn(left, moved_atom, axis, coordination_derivatives),
+                response_scalar_dq(right, moved_atom, axis, options),
+                response_scalar_dcn(right, moved_atom, axis, coordination_derivatives),
+            ];
+            let levels = &shell_level_derivatives[component];
+            let level_sum = levels[index[0]] + levels[index[1]];
+            let mut hamiltonian = eht
+                .hamiltonian
+                .component(moved_atom, axis, atoms, scalars)?
+                .unwrap_or_else(|| Matrix::zeros(left.ao_count, right.ao_count));
+            if let Some(level) = &eht.level {
+                hamiltonian.add_scaled_assign(level, level_sum)?;
+            }
+            if same_shell {
+                for row in 0..left.ao_count {
+                    hamiltonian[(row, row)] += levels[index[0]];
+                }
+            }
+            let family = [
+                raw.component(moved_atom, axis, atoms, scalars)?,
+                eht.overlap.component(moved_atom, axis, atoms, scalars)?,
+                Some(hamiltonian),
+            ];
+            for (list, block) in blocks.iter_mut().zip(family) {
+                if let Some(block) = block
+                    && block.max_abs() > 0.0
+                {
+                    list.push((component, block));
+                }
+            }
+        }
+    }
+    let [raw_derivative_blocks, scaled_derivative_blocks, h0_derivative_blocks] = blocks;
+    Ok(Some(FoldedPair {
+        left_index: index[0],
+        right_index: index[1],
+        raw: raw.value,
+        scaled: eht.overlap.value,
+        h0: eht.hamiltonian.value,
+        raw_derivative_blocks,
+        scaled_derivative_blocks,
+        h0_derivative_blocks,
+    }))
+}
+
 pub(crate) fn build_periodic_band_matrices_into(
     molecule: &Molecule,
     cell: &crate::periodic::Lattice,
@@ -230,18 +442,6 @@ pub(crate) fn build_periodic_band_matrices_into(
     let mut scaled_overlap = Matrix::zeros(nao, nao);
     let mut h0 = Matrix::zeros(nao, nao);
 
-    // Folded per-pair blocks, merged IN PAIR ORDER (deterministic; mirrors
-    // the molecular overlap driver's convention).
-    struct FoldedPair {
-        left_index: usize,
-        right_index: usize,
-        raw: Matrix,
-        scaled: Matrix,
-        h0: Matrix,
-        raw_derivative_blocks: Vec<(usize, Matrix)>,
-        scaled_derivative_blocks: Vec<(usize, Matrix)>,
-        h0_derivative_blocks: Vec<(usize, Matrix)>,
-    }
     // DIAG_BAND_DERIV_ENTRY="row,col,comp": dump every image/channel
     // contribution the H0 derivative buffer accumulates into that global
     // entry (diagnostic for the P2-remainder-3 image-assignment hunt).
@@ -259,6 +459,8 @@ pub(crate) fn build_periodic_band_matrices_into(
     let separate = FORCE_SEPARATE_OVERLAP_PASSES.with(std::cell::Cell::get);
     #[cfg(not(test))]
     let separate = false;
+    let general_route =
+        separate || diag_entry.is_some() || super::image_folds::general_route_requested();
     let compute = |left_index: usize, right_index: usize| -> Result<FoldedPair> {
         let left = &shells[left_index];
         let right = &shells[right_index];
@@ -269,6 +471,20 @@ pub(crate) fn build_periodic_band_matrices_into(
         let wolfsberg = wolfsberg_pair(a, b);
         let same_shell = left_index == right_index;
         let different_atoms = left.atom_index != right.atom_index;
+
+        if !general_route
+            && let Some(folded) = fold_band_pair(
+                [left_index, right_index],
+                [left, right],
+                &images,
+                cutoff,
+                options,
+                &shell_level_derivatives,
+                qvszp_basis_coordination_derivatives,
+            )?
+        {
+            return Ok(folded);
+        }
 
         let mut raw = Matrix::zeros(left.ao_count, right.ao_count);
         let mut scaled = Matrix::zeros(left.ao_count, right.ao_count);
@@ -512,7 +728,9 @@ pub(crate) fn build_periodic_band_matrices_into(
 
     {
         use rayon::prelude::*;
+        let first_cell = nat / sink.cells();
         let pairs: Vec<(usize, usize)> = (0..shells.len())
+            .filter(|&left| shells[left].atom_index < first_cell)
             .flat_map(|left| (left..shells.len()).map(move |right| (left, right)))
             .collect();
         for chunk in pairs.chunks(64) {
@@ -573,6 +791,135 @@ pub(crate) fn build_periodic_band_matrices_into(
     Ok((raw_overlap, scaled_overlap, h0))
 }
 
+/// `f` of every shell pair `left ≤ right` with the displacements its band fold
+/// includes, in pair order.
+fn map_band_pairs<T: Send>(
+    molecule: &Molecule,
+    cell: &crate::periodic::Lattice,
+    shells: &[ShellBasis],
+    cutoff: f64,
+    f: impl Fn([usize; 2], [&ShellBasis; 2], &[[f64; 3]]) -> Result<T> + Sync,
+) -> Result<Vec<T>> {
+    use rayon::prelude::*;
+    let images = crate::periodic::lattice_translations_iter(
+        cell,
+        cutoff,
+        crate::periodic::pair_margin(cell, molecule.atoms()),
+    )?;
+    let pairs: Vec<[usize; 2]> = (0..shells.len())
+        .flat_map(|left| (left..shells.len()).map(move |right| [left, right]))
+        .collect();
+    pairs
+        .into_par_iter()
+        .map(|index| {
+            let pair = index.map(|shell| &shells[shell]);
+            let displacements = band_displacements(pair[0], pair[1], images.clone(), cutoff);
+            f(index, pair, &displacements)
+        })
+        .collect()
+}
+
+pub(super) fn invalid_shell([left, right]: [&ShellBasis; 2]) -> GxtbError {
+    GxtbError::InvalidInput(format!(
+        "the shells at atoms {} and {} have a missing or invalid exponent",
+        left.atom_index, right.atom_index
+    ))
+}
+
+/// `Σ_μν matrix_μν block_μν` over the pair's part of `matrix`.
+pub(super) fn block_trace(matrix: &Matrix, [left, right]: [&ShellBasis; 2], block: &Matrix) -> f64 {
+    let mut trace = 0.0;
+    for row in 0..left.ao_count {
+        for col in 0..right.ao_count {
+            trace += matrix[(left.ao_offset + row, right.ao_offset + col)] * block[(row, col)];
+        }
+    }
+    trace
+}
+
+/// The weight of a pair in `Σ_s V_s Σ_{μ∈s} (P S)_μμ`: a pair of two shells
+/// stands for its mirror image too.
+fn pair_potential([left, right]: [usize; 2], shell_potential: &[f64]) -> f64 {
+    if left == right {
+        shell_potential[left]
+    } else {
+        shell_potential[left] + shell_potential[right]
+    }
+}
+
+/// The sum of strain derivatives stored `3α + β`.
+pub(super) fn sum_strain_legs(legs: &[[f64; 9]]) -> [[f64; 3]; 3] {
+    let mut virial = [[0.0; 3]; 3];
+    for leg in legs {
+        for (component, value) in leg.iter().enumerate() {
+            virial[component / 3][component % 3] += value;
+        }
+    }
+    virial
+}
+
+/// The strain derivative of a sum of pair terms whose derivatives by the four
+/// basis variables of the pair's atoms are given.
+pub(super) fn sum_chain_legs(legs: &[([usize; 2], [f64; 4])], chains: StrainChains<'_>) -> [[f64; 3]; 3] {
+    let nat = chains.coordination.len();
+    let (mut charge, mut coordination) = (vec![0.0; nat], vec![0.0; nat]);
+    for (atoms, adjoint) in legs {
+        charge[atoms[0]] += adjoint[0];
+        coordination[atoms[0]] += adjoint[1];
+        charge[atoms[1]] += adjoint[2];
+        coordination[atoms[1]] += adjoint[3];
+    }
+    let mut virial = [[0.0; 3]; 3];
+    for atom in 0..nat {
+        for (alpha, row) in virial.iter_mut().enumerate() {
+            for (beta, value) in row.iter_mut().enumerate() {
+                *value += coordination[atom] * chains.coordination[atom][alpha][beta];
+                if let Some(rows) = chains.charge {
+                    *value += charge[atom] * rows[atom][alpha][beta];
+                }
+            }
+        }
+    }
+    virial
+}
+
+/// The nine `∂S_Γ/∂ε_αβ` (`3α + β`): the displacements with
+/// [`Motion::Strain`], the basis responses with `chains`.
+fn overlap_strain_matrices(
+    molecule: &Molecule,
+    cell: &crate::periodic::Lattice,
+    shells: &[ShellBasis],
+    cutoff: f64,
+    motion: Motion,
+    chains: Option<StrainChains<'_>>,
+) -> Result<Vec<Matrix>> {
+    let nao = shells.last().map_or(0, |s| s.ao_offset + s.ao_count);
+    let pairs = map_band_pairs(molecule, cell, shells, cutoff, |index, pair, displacements| {
+        let [left, right] = pair;
+        let responses = match chains {
+            Some(chains) => response_sets(left, right, chains.charge.is_some(), false),
+            None => [None; 4],
+        };
+        let Some(raw) = fold_band_overlap(pair, &responses, motion, displacements) else {
+            return Err(invalid_shell(pair));
+        };
+        let strain = match chains {
+            Some(chains) => {
+                raw.strain_components([left.atom_index, right.atom_index], chains)?
+            }
+            None => raw.strain.expect("a strain fold carries its strain"),
+        };
+        Ok((index, strain))
+    })?;
+    let mut out = vec![Matrix::zeros(nao, nao); 9];
+    for ([left, right], strain) in &pairs {
+        for (matrix, block) in out.iter_mut().zip(strain) {
+            add_symmetric_block(matrix, &shells[*left], &shells[*right], block);
+        }
+    }
+    Ok(out)
+}
+
 /// DIRECT (frozen-CN, frozen q-vSZP-basis) virial of the Γ-BvK BAND sector: the
 /// Hellmann–Feynman band energy `tr(P·H0_Γ)` and the overlap-orthogonality
 /// Pulay term `−tr(W·S_Γ)` (`W` = energy-weighted density), strained through the
@@ -608,122 +955,24 @@ pub(crate) fn periodic_band_stress_direct(
     density: &Matrix,
     weighted_density: &Matrix,
 ) -> Result<[[f64; 3]; 3]> {
-    let images = crate::periodic::lattice_translations_iter(
-        cell,
-        cutoff,
-        crate::periodic::pair_margin(cell, molecule.atoms()),
-    )?;
-    use rayon::prelude::*;
-    let partials = (0..shells.len())
-        .into_par_iter()
-        .map(|left_index| -> Result<[[f64; 3]; 3]> {
-            let mut local = [[0.0f64; 3]; 3];
-            let left = &shells[left_index];
-            for right_index in left_index..shells.len() {
-                let right = &shells[right_index];
-                let a = left.h0_shell;
-                let b = right.h0_shell;
-                let rcov = a.covalent_radius + b.covalent_radius;
-                let pair_scale = hamiltonian_pair_scale(a, b);
-                let wolfsberg = wolfsberg_pair(a, b);
-                let pair_factor = if left_index == right_index { 1.0 } else { 2.0 };
-                let mut shifted = right.clone();
-                for image in images.clone() {
-                    let t = image.translation;
-                    let delta = [
-                        left.center[0] - right.center[0] - t[0],
-                        left.center[1] - right.center[1] - t[1],
-                        left.center[2] - right.center[2] - t[2],
-                    ];
-                    let distance2 = delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2];
-                    let distance = distance2.sqrt();
-                    // Home block (δ = 0) is strain-inert; skip it and anything past
-                    // the SAME screen the band fold uses.
-                    if distance <= 1.0e-12 {
-                        continue;
-                    }
-                    if !band_pair_image_included(
-                        left,
-                        right,
-                        image.is_home(),
-                        distance,
-                        distance2,
-                        cutoff,
-                    ) {
-                        continue;
-                    }
-                    shifted.center = [
-                        right.center[0] + t[0],
-                        right.center[1] + t[1],
-                        right.center[2] + t[2],
-                    ];
-                    let scaled_block =
-                        scaled_spherical_block(left, &shifted, options.diatomic_scales)?;
-                    let (_, d_raw_block) = raw_spherical_block_derivs_wrt_a(left, &shifted)?;
-                    let (_, d_scaled_block) = scaled_spherical_block_derivs_wrt_a(
-                        left,
-                        &shifted,
-                        options.diatomic_scales,
-                    )?;
-
-                    let polynomial_a =
-                        shell_polynomial(a.shpoly_element, a.shpoly_shell, distance, rcov);
-                    let polynomial_b =
-                        shell_polynomial(b.shpoly_element, b.shpoly_shell, distance, rcov);
-                    let prefactor =
-                        eht_prefactor(a.level, b.level, wolfsberg, polynomial_a, polynomial_b)
-                            * pair_scale;
-                    let dpoly_a_dr =
-                        shell_polynomial_deriv_r(a.shpoly_element, a.shpoly_shell, distance, rcov);
-                    let dpoly_b_dr =
-                        shell_polynomial_deriv_r(b.shpoly_element, b.shpoly_shell, distance, rcov);
-                    let level_average = 0.5 * (a.level + b.level);
-                    let dprefactor_dr = wolfsberg
-                        * level_average
-                        * (dpoly_a_dr * polynomial_b + polynomial_a * dpoly_b_dr)
-                        * pair_scale;
-
-                    for alpha in 0..3 {
-                        for beta in 0..3 {
-                            let pref_strain = dprefactor_dr * delta[alpha] * delta[beta] / distance;
-                            let mut acc = 0.0;
-                            for row in 0..left.ao_count {
-                                let i = left.ao_offset + row;
-                                for col in 0..right.ao_count {
-                                    let j = right.ao_offset + col;
-                                    let dscaled = d_scaled_block[alpha][(row, col)] * delta[beta];
-                                    let dh0 = pref_strain * scaled_block[(row, col)]
-                                        + prefactor * dscaled;
-                                    let dsraw = d_raw_block[alpha][(row, col)] * delta[beta];
-                                    acc += density[(i, j)] * dh0 - weighted_density[(i, j)] * dsraw;
-                                }
-                            }
-                            local[alpha][beta] += pair_factor * acc;
-                        }
-                    }
-                }
-            }
-            Ok(local)
-        })
-        .collect::<Result<Vec<[[f64; 3]; 3]>>>()?;
-    // ORDERED, not `try_reduce`: `f64` addition is not associative, so the
-    // grouping of this sum is part of its value, and a work-stealing
-    // reduction groups by thread count and load. Collecting in item order
-    // and summing serially makes the result depend only on the item
-    // enumeration. The serial tail is one add per item; the cost of this
-    // function is the integral work inside the map.
-    let virial = {
-        let mut total = [[0.0f64; 3]; 3];
-        for partial in &partials {
-            for i in 0..3 {
-                for j in 0..3 {
-                    total[i][j] += partial[i][j];
-                }
-            }
-        }
-        total
-    };
-    Ok(virial)
+    let legs = map_band_pairs(molecule, cell, shells, cutoff, |index, pair, displacements| {
+        let none = [None; 4];
+        let raw = fold_band_overlap(pair, &none, Motion::Strain, displacements);
+        let eht = fold_band_eht(index, pair, options, &none, Motion::Strain, false, displacements);
+        let (Some(raw), Some(eht)) = (raw, eht) else {
+            return Err(invalid_shell(pair));
+        };
+        let (Some(overlap), Some(hamiltonian)) = (&raw.strain, &eht.hamiltonian.strain) else {
+            unreachable!("a strain fold carries its strain");
+        };
+        let factor = if index[0] == index[1] { 1.0 } else { 2.0 };
+        Ok(std::array::from_fn::<f64, 9, _>(|component| {
+            factor
+                * (block_trace(density, pair, &hamiltonian[component])
+                    - block_trace(weighted_density, pair, &overlap[component]))
+        }))
+    })?;
+    Ok(sum_strain_legs(&legs))
 }
 
 /// `CN`-LEVEL chain of the Γ-BvK band stress — the CN sibling of the direct band
@@ -800,106 +1049,34 @@ pub(crate) fn periodic_band_shell_level_adjoint(
     cutoff: f64,
     density: &Matrix,
 ) -> Result<Vec<f64>> {
-    let images = crate::periodic::lattice_translations_iter(
-        cell,
-        cutoff,
-        crate::periodic::pair_margin(cell, molecule.atoms()),
-    )?;
-    let nshell = shells.len();
-    use rayon::prelude::*;
-    // Each `left_index` row accumulates a private per-shell level adjoint (writing both
-    // its own and the partner shell), reduced by summing the vectors.
-    let partials = (0..nshell)
-        .into_par_iter()
-        .map(|left_index| -> Result<Vec<f64>> {
-            let mut local = vec![0.0f64; nshell];
-            let left = &shells[left_index];
-            for right_index in left_index..nshell {
-                let right = &shells[right_index];
-                let a = left.h0_shell;
-                let b = right.h0_shell;
-                let rcov = a.covalent_radius + b.covalent_radius;
-                let pair_scale = hamiltonian_pair_scale(a, b);
-                let wolfsberg = wolfsberg_pair(a, b);
-                let same_shell = left_index == right_index;
-                let pair_factor = if same_shell { 1.0 } else { 2.0 };
-                let mut shifted = right.clone();
-                for image in images.clone() {
-                    let t = image.translation;
-                    let delta = [
-                        left.center[0] - right.center[0] - t[0],
-                        left.center[1] - right.center[1] - t[1],
-                        left.center[2] - right.center[2] - t[2],
-                    ];
-                    let distance2 = delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2];
-                    let distance = distance2.sqrt();
-                    if !band_pair_image_included(
-                        left,
-                        right,
-                        image.is_home(),
-                        distance,
-                        distance2,
-                        cutoff,
-                    ) {
-                        continue;
-                    }
-                    shifted.center = [
-                        right.center[0] + t[0],
-                        right.center[1] + t[1],
-                        right.center[2] + t[2],
-                    ];
-                    let scaled_block =
-                        scaled_spherical_block(left, &shifted, options.diatomic_scales)?;
-                    let polynomial_a =
-                        shell_polynomial(a.shpoly_element, a.shpoly_shell, distance, rcov);
-                    let polynomial_b =
-                        shell_polynomial(b.shpoly_element, b.shpoly_shell, distance, rcov);
-                    let dprefactor_dlevel =
-                        0.5 * wolfsberg * polynomial_a * polynomial_b * pair_scale;
-                    let home_same_shell = same_shell && image.is_home();
-                    // Prefactor leg: Σ_{μν, excl. the home-same-shell diagonal} P_μν S̃_μν.
-                    let mut pref_sum = 0.0;
-                    for row in 0..left.ao_count {
-                        let i = left.ao_offset + row;
-                        for col in 0..right.ao_count {
-                            if home_same_shell && row == col {
-                                continue;
-                            }
-                            let j = right.ao_offset + col;
-                            pref_sum += density[(i, j)] * scaled_block[(row, col)];
-                        }
-                    }
-                    let contrib = pair_factor * dprefactor_dlevel * pref_sum;
-                    local[left_index] += contrib;
-                    local[right_index] += contrib;
-                    // Home diagonal level leg: H0_μμ = level_left (pair_factor = 1).
-                    if home_same_shell {
-                        for row in 0..left.ao_count {
-                            let i = left.ao_offset + row;
-                            local[left_index] += density[(i, i)];
-                        }
-                    }
-                }
-            }
-            Ok(local)
-        })
-        .collect::<Result<Vec<Vec<f64>>>>()?;
-    // ORDERED, not `try_reduce`: `f64` addition is not associative, so the
-    // grouping of this sum is part of its value, and a work-stealing
-    // reduction groups by thread count and load. Collecting in item order
-    // and summing serially makes the result depend only on the item
-    // enumeration. The serial tail is one add per item; the cost of this
-    // function is the integral work inside the map.
-    let level_adjoint = {
-        let mut total = vec![0.0f64; nshell];
-        for partial in &partials {
-            for (x, y) in total.iter_mut().zip(partial.iter()) {
-                *x += *y;
-            }
+    let legs = map_band_pairs(molecule, cell, shells, cutoff, |index, pair, displacements| {
+        let eht = fold_band_eht(
+            index,
+            pair,
+            options,
+            &[None; 4],
+            Motion::None,
+            true,
+            displacements,
+        );
+        let Some(level) = eht.and_then(|eht| eht.level) else {
+            return Err(invalid_shell(pair));
+        };
+        let factor = if index[0] == index[1] { 1.0 } else { 2.0 };
+        Ok((index, factor * block_trace(density, pair, &level)))
+    })?;
+    let mut adjoint = vec![0.0; shells.len()];
+    for ([left, right], value) in legs {
+        adjoint[left] += value;
+        adjoint[right] += value;
+    }
+    // The home diagonal of a shell is its level.
+    for (shell, value) in shells.iter().zip(&mut adjoint) {
+        for ao in shell.ao_offset..shell.ao_offset + shell.ao_count {
+            *value += density[(ao, ao)];
         }
-        total
-    };
-    Ok(level_adjoint)
+    }
+    Ok(adjoint)
 }
 
 /// q-vSZP BASIS-COEFFICIENT strain chain of the Γ-BvK band stress — BOTH the
@@ -935,146 +1112,46 @@ pub(crate) fn periodic_band_basis_strain_stress(
     cn_strain_derivatives: &[[[f64; 3]; 3]],
     q_strain_derivatives: Option<&[[[f64; 3]; 3]]>,
 ) -> Result<[[f64; 3]; 3]> {
-    let images = crate::periodic::lattice_translations_iter(
-        cell,
-        cutoff,
-        crate::periodic::pair_margin(cell, molecule.atoms()),
-    )?;
-    let nshell = shells.len();
-    let nat = molecule.len();
-    // Enable the `dq` response blocks when the charge leg is requested (the
-    // builder gates them on `initial_charge_derivatives.is_some()`; the VALUES
-    // are unused here — we drive with `q_strain_derivatives`).
-    let resp_options: GeneratedScfOptions = {
-        let mut o = options.clone();
-        if q_strain_derivatives.is_some() && o.initial_charge_derivatives.is_none() {
-            o.initial_charge_derivatives = Some(vec![vec![[0.0; 3]; nat]; nat]);
-        }
-        o
-    };
-    let mut cn_adjoint = vec![0.0; nat];
-    let mut q_adjoint = vec![0.0; nat];
-    for left_index in 0..nshell {
-        for right_index in left_index..nshell {
-            let left = &shells[left_index];
-            let right = &shells[right_index];
-            let a = left.h0_shell;
-            let b = right.h0_shell;
-            let rcov = a.covalent_radius + b.covalent_radius;
-            let pair_scale = hamiltonian_pair_scale(a, b);
-            let wolfsberg = wolfsberg_pair(a, b);
-            let same_shell = left_index == right_index;
-            let pair_factor = if same_shell { 1.0 } else { 2.0 };
-            let mut shifted = right.clone();
-            for image in images.clone() {
-                let t = image.translation;
-                let delta = [
-                    left.center[0] - right.center[0] - t[0],
-                    left.center[1] - right.center[1] - t[1],
-                    left.center[2] - right.center[2] - t[2],
-                ];
-                let distance2 = delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2];
-                let distance = distance2.sqrt();
-                if !band_pair_image_included(
-                    left,
-                    right,
-                    image.is_home(),
-                    distance,
-                    distance2,
-                    cutoff,
-                ) {
-                    continue;
-                }
-                shifted.center = [
-                    right.center[0] + t[0],
-                    right.center[1] + t[1],
-                    right.center[2] + t[2],
-                ];
-                let polynomial_a =
-                    shell_polynomial(a.shpoly_element, a.shpoly_shell, distance, rcov);
-                let polynomial_b =
-                    shell_polynomial(b.shpoly_element, b.shpoly_shell, distance, rcov);
-                let prefactor =
-                    eht_prefactor(a.level, b.level, wolfsberg, polynomial_a, polynomial_b)
-                        * pair_scale;
-                let home_same_shell = same_shell && image.is_home();
-                let scaled_resp = scaled_basis_pair_response_blocks(left, &shifted, &resp_options)?;
-                let raw_resp = raw_basis_pair_response_blocks(left, &shifted, &resp_options)?;
-
-                // H0 (scaled) leg: Σ P_μν prefactor S̃^{dcn}_μν, home-diag excluded.
-                let contract_scaled = |block: &Matrix| -> f64 {
-                    let mut acc = 0.0;
-                    for row in 0..left.ao_count {
-                        let i = left.ao_offset + row;
-                        for col in 0..right.ao_count {
-                            if home_same_shell && row == col {
-                                continue;
-                            }
-                            let j = right.ao_offset + col;
-                            acc += density[(i, j)] * prefactor * block[(row, col)];
-                        }
-                    }
-                    acc
-                };
-                // Overlap Pulay leg: Σ W_μν S^{dcn}_μν (all entries).
-                let contract_raw = |block: &Matrix| -> f64 {
-                    let mut acc = 0.0;
-                    for row in 0..left.ao_count {
-                        let i = left.ao_offset + row;
-                        for col in 0..right.ao_count {
-                            let j = right.ao_offset + col;
-                            acc += weighted_density[(i, j)] * block[(row, col)];
-                        }
-                    }
-                    acc
-                };
-                if let Some(block) = &scaled_resp.left_dcn {
-                    cn_adjoint[left.atom_index] += pair_factor * contract_scaled(block);
-                }
-                if let Some(block) = &scaled_resp.right_dcn {
-                    cn_adjoint[right.atom_index] += pair_factor * contract_scaled(block);
-                }
-                if let Some(block) = &raw_resp.left_dcn {
-                    cn_adjoint[left.atom_index] -= pair_factor * contract_raw(block);
-                }
-                if let Some(block) = &raw_resp.right_dcn {
-                    cn_adjoint[right.atom_index] -= pair_factor * contract_raw(block);
-                }
-                if q_strain_derivatives.is_some() {
-                    if let Some(block) = &scaled_resp.left_dq {
-                        q_adjoint[left.atom_index] += pair_factor * contract_scaled(block);
-                    }
-                    if let Some(block) = &scaled_resp.right_dq {
-                        q_adjoint[right.atom_index] += pair_factor * contract_scaled(block);
-                    }
-                    if let Some(block) = &raw_resp.left_dq {
-                        q_adjoint[left.atom_index] -= pair_factor * contract_raw(block);
-                    }
-                    if let Some(block) = &raw_resp.right_dq {
-                        q_adjoint[right.atom_index] -= pair_factor * contract_raw(block);
-                    }
-                }
-            }
-        }
-    }
-    let mut virial = [[0.0; 3]; 3];
-    for c in 0..nat {
-        for alpha in 0..3 {
-            for beta in 0..3 {
-                virial[alpha][beta] += cn_adjoint[c] * cn_strain_derivatives[c][alpha][beta];
-            }
-        }
-    }
-    if let Some(q_strain) = q_strain_derivatives {
-        for c in 0..nat {
-            for alpha in 0..3 {
-                for beta in 0..3 {
-                    virial[alpha][beta] += q_adjoint[c] * q_strain[c][alpha][beta];
-                }
-            }
-        }
-    }
-    Ok(virial)
+    let charge = q_strain_derivatives.is_some();
+    let legs = map_band_pairs(molecule, cell, shells, cutoff, |index, pair, displacements| {
+        let [left, right] = pair;
+        let raw = fold_band_overlap(
+            pair,
+            &response_sets(left, right, charge, false),
+            Motion::None,
+            displacements,
+        );
+        let eht = fold_band_eht(
+            index,
+            pair,
+            options,
+            &response_sets(left, right, charge, true),
+            Motion::None,
+            false,
+            displacements,
+        );
+        let (Some(raw), Some(eht)) = (raw, eht) else {
+            return Err(invalid_shell(pair));
+        };
+        let factor = if index[0] == index[1] { 1.0 } else { 2.0 };
+        let trace = |matrix: &Matrix, block: &Option<Matrix>| {
+            block
+                .as_ref()
+                .map_or(0.0, |block| factor * block_trace(matrix, pair, block))
+        };
+        let adjoint: [f64; 4] = std::array::from_fn(|slot| {
+            trace(density, &eht.hamiltonian.responses[slot])
+                - trace(weighted_density, &raw.responses[slot])
+        });
+        Ok(([left.atom_index, right.atom_index], adjoint))
+    })?;
+    Ok(sum_chain_legs(
+        &legs,
+        StrainChains {
+            charge: q_strain_derivatives,
+            coordination: cn_strain_derivatives,
+        },
+    ))
 }
 
 /// DIRECT part of the SCC charge-response (Mulliken) overlap stress — the strain
@@ -1107,96 +1184,20 @@ pub(crate) fn periodic_charge_response_overlap_stress(
     density: &Matrix,
     shell_potential: &[f64],
 ) -> Result<[[f64; 3]; 3]> {
-    let images = crate::periodic::lattice_translations_iter(
-        cell,
-        cutoff,
-        crate::periodic::pair_margin(cell, molecule.atoms()),
-    )?;
-    let nshell = shells.len();
-    use rayon::prelude::*;
-    // Each `left_index` row of shell pairs is independent — accumulate a private virial
-    // per row and reduce (the per-pair overlap-gradient is the pair×image hot loop).
-    let partials = (0..nshell)
-        .into_par_iter()
-        .map(|left_index| -> Result<[[f64; 3]; 3]> {
-            let mut local = [[0.0f64; 3]; 3];
-            let left = &shells[left_index];
-            for right_index in left_index..nshell {
-                let right = &shells[right_index];
-                let coeff = if left_index == right_index {
-                    shell_potential[left_index]
-                } else {
-                    shell_potential[left_index] + shell_potential[right_index]
-                };
-                if coeff == 0.0 {
-                    continue;
-                }
-                let mut shifted = right.clone();
-                for image in images.clone() {
-                    let t = image.translation;
-                    let delta = [
-                        left.center[0] - right.center[0] - t[0],
-                        left.center[1] - right.center[1] - t[1],
-                        left.center[2] - right.center[2] - t[2],
-                    ];
-                    let distance2 = delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2];
-                    let distance = distance2.sqrt();
-                    if distance <= 1.0e-12 {
-                        continue;
-                    }
-                    if !band_pair_image_included(
-                        left,
-                        right,
-                        image.is_home(),
-                        distance,
-                        distance2,
-                        cutoff,
-                    ) {
-                        continue;
-                    }
-                    shifted.center = [
-                        right.center[0] + t[0],
-                        right.center[1] + t[1],
-                        right.center[2] + t[2],
-                    ];
-                    let (_, d_raw_block) = raw_spherical_block_derivs_wrt_a(left, &shifted)?;
-                    for alpha in 0..3 {
-                        let mut acc = 0.0;
-                        for row in 0..left.ao_count {
-                            let i = left.ao_offset + row;
-                            for col in 0..right.ao_count {
-                                let j = right.ao_offset + col;
-                                acc += density[(i, j)] * d_raw_block[alpha][(row, col)];
-                            }
-                        }
-                        let scaled = -coeff * acc;
-                        for beta in 0..3 {
-                            local[alpha][beta] += scaled * delta[beta];
-                        }
-                    }
-                }
-            }
-            Ok(local)
-        })
-        .collect::<Result<Vec<[[f64; 3]; 3]>>>()?;
-    // ORDERED, not `try_reduce`: `f64` addition is not associative, so the
-    // grouping of this sum is part of its value, and a work-stealing
-    // reduction groups by thread count and load. Collecting in item order
-    // and summing serially makes the result depend only on the item
-    // enumeration. The serial tail is one add per item; the cost of this
-    // function is the integral work inside the map.
-    let virial = {
-        let mut total = [[0.0f64; 3]; 3];
-        for partial in &partials {
-            for i in 0..3 {
-                for j in 0..3 {
-                    total[i][j] += partial[i][j];
-                }
-            }
+    let legs = map_band_pairs(molecule, cell, shells, cutoff, |index, pair, displacements| {
+        let weight = pair_potential(index, shell_potential);
+        if weight == 0.0 {
+            return Ok([0.0; 9]);
         }
-        total
-    };
-    Ok(virial)
+        let raw = fold_band_overlap(pair, &[None; 4], Motion::Strain, displacements);
+        let Some(strain) = raw.and_then(|raw| raw.strain) else {
+            return Err(invalid_shell(pair));
+        };
+        Ok(strain
+            .each_ref()
+            .map(|block| -weight * block_trace(density, pair, block)))
+    })?;
+    Ok(sum_strain_legs(&legs))
 }
 
 /// q-vSZP BASIS-COEFFICIENT CN leg of the SCC charge-response (Mulliken) overlap
@@ -1222,114 +1223,39 @@ pub(crate) fn periodic_charge_response_basis_strain_stress(
     molecule: &Molecule,
     cell: &crate::periodic::Lattice,
     shells: &[ShellBasis],
-    options: &GeneratedScfOptions,
+    _options: &GeneratedScfOptions,
     cutoff: f64,
     density: &Matrix,
     shell_potential: &[f64],
     cn_strain_derivatives: &[[[f64; 3]; 3]],
     q_strain_derivatives: Option<&[[[f64; 3]; 3]]>,
 ) -> Result<[[f64; 3]; 3]> {
-    let images = crate::periodic::lattice_translations_iter(
-        cell,
-        cutoff,
-        crate::periodic::pair_margin(cell, molecule.atoms()),
-    )?;
-    let nshell = shells.len();
-    let nat = molecule.len();
-    // Enable the `dq` response blocks when the charge leg is requested.
-    let resp_options: GeneratedScfOptions = {
-        let mut o = options.clone();
-        if q_strain_derivatives.is_some() && o.initial_charge_derivatives.is_none() {
-            o.initial_charge_derivatives = Some(vec![vec![[0.0; 3]; nat]; nat]);
+    let charge = q_strain_derivatives.is_some();
+    let legs = map_band_pairs(molecule, cell, shells, cutoff, |index, pair, displacements| {
+        let [left, right] = pair;
+        let atoms = [left.atom_index, right.atom_index];
+        let weight = pair_potential(index, shell_potential);
+        if weight == 0.0 {
+            return Ok((atoms, [0.0; 4]));
         }
-        o
-    };
-    let mut cn_adjoint = vec![0.0; nat];
-    let mut q_adjoint = vec![0.0; nat];
-    for left_index in 0..nshell {
-        for right_index in left_index..nshell {
-            let left = &shells[left_index];
-            let right = &shells[right_index];
-            let coeff = if left_index == right_index {
-                shell_potential[left_index]
-            } else {
-                shell_potential[left_index] + shell_potential[right_index]
-            };
-            if coeff == 0.0 {
-                continue;
-            }
-            let mut shifted = right.clone();
-            for image in images.clone() {
-                let t = image.translation;
-                let delta = [
-                    left.center[0] - right.center[0] - t[0],
-                    left.center[1] - right.center[1] - t[1],
-                    left.center[2] - right.center[2] - t[2],
-                ];
-                let distance2 = delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2];
-                let distance = distance2.sqrt();
-                if !band_pair_image_included(
-                    left,
-                    right,
-                    image.is_home(),
-                    distance,
-                    distance2,
-                    cutoff,
-                ) {
-                    continue;
-                }
-                shifted.center = [
-                    right.center[0] + t[0],
-                    right.center[1] + t[1],
-                    right.center[2] + t[2],
-                ];
-                let raw_resp = raw_basis_pair_response_blocks(left, &shifted, &resp_options)?;
-                let contract = |block: &Matrix| -> f64 {
-                    let mut acc = 0.0;
-                    for row in 0..left.ao_count {
-                        let i = left.ao_offset + row;
-                        for col in 0..right.ao_count {
-                            let j = right.ao_offset + col;
-                            acc += density[(i, j)] * block[(row, col)];
-                        }
-                    }
-                    acc
-                };
-                if let Some(block) = &raw_resp.left_dcn {
-                    cn_adjoint[left.atom_index] -= coeff * contract(block);
-                }
-                if let Some(block) = &raw_resp.right_dcn {
-                    cn_adjoint[right.atom_index] -= coeff * contract(block);
-                }
-                if q_strain_derivatives.is_some() {
-                    if let Some(block) = &raw_resp.left_dq {
-                        q_adjoint[left.atom_index] -= coeff * contract(block);
-                    }
-                    if let Some(block) = &raw_resp.right_dq {
-                        q_adjoint[right.atom_index] -= coeff * contract(block);
-                    }
-                }
-            }
-        }
-    }
-    let mut virial = [[0.0; 3]; 3];
-    for c in 0..nat {
-        for alpha in 0..3 {
-            for beta in 0..3 {
-                virial[alpha][beta] += cn_adjoint[c] * cn_strain_derivatives[c][alpha][beta];
-            }
-        }
-    }
-    if let Some(q_strain) = q_strain_derivatives {
-        for c in 0..nat {
-            for alpha in 0..3 {
-                for beta in 0..3 {
-                    virial[alpha][beta] += q_adjoint[c] * q_strain[c][alpha][beta];
-                }
-            }
-        }
-    }
-    Ok(virial)
+        let responses = response_sets(left, right, charge, false);
+        let Some(raw) = fold_band_overlap(pair, &responses, Motion::None, displacements) else {
+            return Err(invalid_shell(pair));
+        };
+        let adjoint = raw.responses.each_ref().map(|block| {
+            block
+                .as_ref()
+                .map_or(0.0, |block| -weight * block_trace(density, pair, block))
+        });
+        Ok((atoms, adjoint))
+    })?;
+    Ok(sum_chain_legs(
+        &legs,
+        StrainChains {
+            charge: q_strain_derivatives,
+            coordination: cn_strain_derivatives,
+        },
+    ))
 }
 
 /// FOLDED raw-overlap strain-derivative matrices `∂S_Γ/∂ε_αβ` (DIRECT leg,
@@ -1349,67 +1275,7 @@ pub(crate) fn periodic_raw_overlap_strain_derivatives(
     shells: &[ShellBasis],
     cutoff: f64,
 ) -> Result<Vec<Matrix>> {
-    let images = crate::periodic::lattice_translations_iter(
-        cell,
-        cutoff,
-        crate::periodic::pair_margin(cell, molecule.atoms()),
-    )?;
-    let nao = shells.last().map(|s| s.ao_offset + s.ao_count).unwrap_or(0);
-    let nshell = shells.len();
-    let mut derivatives = vec![Matrix::zeros(nao, nao); 9];
-    for left_index in 0..nshell {
-        for right_index in left_index..nshell {
-            let left = &shells[left_index];
-            let right = &shells[right_index];
-            let mut shifted = right.clone();
-            for image in images.clone() {
-                let t = image.translation;
-                let delta = [
-                    left.center[0] - right.center[0] - t[0],
-                    left.center[1] - right.center[1] - t[1],
-                    left.center[2] - right.center[2] - t[2],
-                ];
-                let distance2 = delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2];
-                let distance = distance2.sqrt();
-                if distance <= 1.0e-12 {
-                    continue;
-                }
-                if !band_pair_image_included(
-                    left,
-                    right,
-                    image.is_home(),
-                    distance,
-                    distance2,
-                    cutoff,
-                ) {
-                    continue;
-                }
-                shifted.center = [
-                    right.center[0] + t[0],
-                    right.center[1] + t[1],
-                    right.center[2] + t[2],
-                ];
-                let (_, d_raw_block) = raw_spherical_block_derivs_wrt_a(left, &shifted)?;
-                for alpha in 0..3 {
-                    for beta in 0..3 {
-                        let mut block = Matrix::zeros(left.ao_count, right.ao_count);
-                        for row in 0..left.ao_count {
-                            for col in 0..right.ao_count {
-                                block[(row, col)] = d_raw_block[alpha][(row, col)] * delta[beta];
-                            }
-                        }
-                        add_symmetric_block(
-                            &mut derivatives[3 * alpha + beta],
-                            left,
-                            right,
-                            &block,
-                        );
-                    }
-                }
-            }
-        }
-    }
-    Ok(derivatives)
+    overlap_strain_matrices(molecule, cell, shells, cutoff, Motion::Strain, None)
 }
 
 /// FOLDED raw-overlap BASIS-COEFFICIENT strain-derivative matrices (9 `nao×nao`,
@@ -1426,95 +1292,22 @@ pub(crate) fn periodic_raw_overlap_basis_strain_derivatives(
     molecule: &Molecule,
     cell: &crate::periodic::Lattice,
     shells: &[ShellBasis],
-    options: &GeneratedScfOptions,
+    _options: &GeneratedScfOptions,
     cutoff: f64,
     cn_strain_derivatives: &[[[f64; 3]; 3]],
     q_strain_derivatives: Option<&[[[f64; 3]; 3]]>,
 ) -> Result<Vec<Matrix>> {
-    let images = crate::periodic::lattice_translations_iter(
+    overlap_strain_matrices(
+        molecule,
         cell,
+        shells,
         cutoff,
-        crate::periodic::pair_margin(cell, molecule.atoms()),
-    )?;
-    let nao = shells.last().map(|s| s.ao_offset + s.ao_count).unwrap_or(0);
-    let nshell = shells.len();
-    let nat = molecule.len();
-    let resp_options: GeneratedScfOptions = {
-        let mut o = options.clone();
-        if q_strain_derivatives.is_some() && o.initial_charge_derivatives.is_none() {
-            o.initial_charge_derivatives = Some(vec![vec![[0.0; 3]; nat]; nat]);
-        }
-        o
-    };
-    let mut derivatives = vec![Matrix::zeros(nao, nao); 9];
-    for left_index in 0..nshell {
-        for right_index in left_index..nshell {
-            let left = &shells[left_index];
-            let right = &shells[right_index];
-            let la = left.atom_index;
-            let ra = right.atom_index;
-            let mut shifted = right.clone();
-            for image in images.clone() {
-                let t = image.translation;
-                let delta = [
-                    left.center[0] - right.center[0] - t[0],
-                    left.center[1] - right.center[1] - t[1],
-                    left.center[2] - right.center[2] - t[2],
-                ];
-                let distance2 = delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2];
-                let distance = distance2.sqrt();
-                if !band_pair_image_included(
-                    left,
-                    right,
-                    image.is_home(),
-                    distance,
-                    distance2,
-                    cutoff,
-                ) {
-                    continue;
-                }
-                shifted.center = [
-                    right.center[0] + t[0],
-                    right.center[1] + t[1],
-                    right.center[2] + t[2],
-                ];
-                let raw_resp = raw_basis_pair_response_blocks(left, &shifted, &resp_options)?;
-                for alpha in 0..3 {
-                    for beta in 0..3 {
-                        let mut block = Matrix::zeros(left.ao_count, right.ao_count);
-                        let mut any = false;
-                        if let Some(b) = &raw_resp.left_dcn {
-                            block.add_scaled_assign(b, cn_strain_derivatives[la][alpha][beta])?;
-                            any = true;
-                        }
-                        if let Some(b) = &raw_resp.right_dcn {
-                            block.add_scaled_assign(b, cn_strain_derivatives[ra][alpha][beta])?;
-                            any = true;
-                        }
-                        if let Some(q_strain) = q_strain_derivatives {
-                            if let Some(b) = &raw_resp.left_dq {
-                                block.add_scaled_assign(b, q_strain[la][alpha][beta])?;
-                                any = true;
-                            }
-                            if let Some(b) = &raw_resp.right_dq {
-                                block.add_scaled_assign(b, q_strain[ra][alpha][beta])?;
-                                any = true;
-                            }
-                        }
-                        if any {
-                            add_symmetric_block(
-                                &mut derivatives[3 * alpha + beta],
-                                left,
-                                right,
-                                &block,
-                            );
-                        }
-                    }
-                }
-            }
-        }
-    }
-    Ok(derivatives)
+        Motion::None,
+        Some(StrainChains {
+            charge: q_strain_derivatives,
+            coordination: cn_strain_derivatives,
+        }),
+    )
 }
 
 /// Per-image (UNFOLDED) band blocks for the k-point layer: `S(T)`, `S̃(T)`,

@@ -923,7 +923,7 @@ fn mesh_q_points(mesh: [usize; 3], replication: [usize; 3]) -> Result<Vec<[f64; 
             )));
         }
     }
-    let mut out = Vec::with_capacity(mesh[0] * mesh[1] * mesh[2]);
+    let mut out = crate::periodic::kpoints::reserve_points(crate::periodic::kpoints::grid_points(mesh)?)?;
     for i in 0..mesh[0] {
         for j in 0..mesh[1] {
             for k in 0..mesh[2] {

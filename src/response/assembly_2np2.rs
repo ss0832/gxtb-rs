@@ -106,7 +106,7 @@
 //!
 //! # Gauge
 //!
-//! Only the OCCUPIED columns of every rotation enter (`f` kills the virtual
+//! Only the OCCUPIED columns of every rotation enter (`f` removes the virtual
 //! columns), so `U_vv` and `U_ov` are irrelevant — asserted by re-running the
 //! whole chain with random `vv`/`ov` blocks, exactly as `assembly_2np1` does.
 //!

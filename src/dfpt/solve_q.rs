@@ -85,7 +85,7 @@ use crate::error::{GxtbError, Result};
 use crate::response::ResponseSolverConfig;
 use crate::response::solver::{
     AmpBlock, Amplitude, DenseField, Density, FermiDiracSmearing, ResponseSolution,
-    SolverKind, SpinLayout, WARNING_PREFIX, occupation_response,
+    SolverKind, UNRESOLVED_CURVATURE, WARNING_PREFIX, occupation_response,
 };
 
 use super::ground_state::BlochGroundState;
@@ -252,46 +252,19 @@ impl<'a> QResponseSolver<'a> {
     /// Build the `(k+q, k)` system of `ground` and bind it to `kernel`, which
     /// must have been built at the SAME `q` and on the same k grid.
     ///
-    /// Refuses an open-shell k stack with a typed deferral (the per-spin
-    /// `KPair` blocks and the coupled per-spin kernel are the periodic open-shell response's open-shell
-    /// leg, not wired here or in [`RouteBKernel`]).
+    /// A closed shell; [`Self::new_open_shell`] takes a collinear open shell.
     pub fn new(
         ground: &BlochGroundState,
         kernel: &'a RouteBKernel,
         q_fractional: [f64; 3],
     ) -> Result<Self> {
-        let layout_q = kernel.layout().q_fractional();
-        for axis in 0..3 {
-            if !((layout_q[axis] - q_fractional[axis]).abs() <= Q_MATCH_TOLERANCE) {
-                return Err(GxtbError::InvalidInput(format!(
-                    "the q-phased kernel carries q = {layout_q:?}, the solve was asked for \
-                     {q_fractional:?}"
-                )));
-            }
-        }
+        Self::check_kernel_q(kernel, q_fractional)?;
         let qpairs = QPairSystem::build(ground, q_fractional)?;
-        if qpairs.system().layout != SpinLayout::Restricted {
-            // The refusal used to name TWO missing objects, "per-spin KPair
-            // blocks AND the coupled per-spin q-phased kernel". The first
-            // landed with periodic open-shell response: `dfpt::field_unrestricted` builds a
-            // `BlochGroundState` per spin channel
-            // (`from_supercell_state_for_spin`) and stacks them into ONE
-            // `ResponseSystem` with `SpinLayout::Unrestricted`, which is
-            // exactly that object, and the solver's Krylov loop couples them.
-            // What is left is the q-PHASING of the kernel: `RouteBKernel`
-            // refuses an open-shell state, so there is no `K_q` for the two
-            // coupled channels to be closed with (compliance audit
-            //).
-            return Err(GxtbError::NotImplemented {
-                feature: "the per-q DFPT solve on an OPEN-SHELL k stack. The per-spin KPair \
-                          blocks EXIST (dfpt::field_unrestricted stacks a per-spin \
-                          BlochGroundState into one ResponseSystem with \
-                          SpinLayout::Unrestricted); what is missing is the q-phased kernel for \
-                          them — dfpt::kernel_q::RouteBKernel::build refuses an open-shell state, \
-                          so the coupled per-spin K_q does not exist"
+        if kernel.spin_resolved() {
+            return Err(GxtbError::InvalidInput(
+                "a closed-shell reference was paired with an open-shell q-phased kernel"
                     .to_string(),
-                stage: "periodic open-shell response (design §0.3 open-shell policy)".to_string(),
-            });
+            ));
         }
         // metallic DFPT (theory §17) — where the refusal used to be.
         //
@@ -305,35 +278,66 @@ impl<'a> QResponseSolver<'a> {
         // gapped state whose occupations saturate at double precision they
         // produce the same bits (§17.7/§17.8).
         //
-        // What is still refused, elsewhere and by name: the OPEN-SHELL metal
-        // and the metallic `d/dk` field response, both in
-        // [`crate::response::solver::occupation_response`].
-        //
-        // The open-shell one is NOT a gap in the physics. The molecular half
-        // of open-shell metallic DFPT landed as
-        // [`crate::hessian::metallic::UnrestrictedSmearedState`]: each spin is
-        // filled against its own electron count, so `N_α` and `N_β` are
-        // separately conserved and there are TWO constraints with TWO
-        // multipliers `δμ_α ≠ δμ_β` — a shared `δμ` is rejected there
-        // precisely because it would let spin flow between the channels at
-        // first order. What is missing on THIS route is one step earlier and
-        // is refused just above at the periodic open-shell response: an open-shell k stack has no per-spin
-        // `KPair` blocks and no coupled per-spin q-phased kernel, so a
-        // periodic open-shell metal never reaches the occupation response at
-        // all. When it does, its constraint structure has to be ESTABLISHED
-        // for the k-stacked unrestricted SCF rather than carried over from
-        // the molecular one — `hessian::metallic` records that a periodic
-        // pair of channels may legitimately share one reservoir, which is the
-        // opposite answer to the molecular one and is not settled here.
+        // Refused elsewhere, by name: the open-shell metal on this route
+        // ([`QPairSystem::build_open_shell`]) and the metallic `d/dk` field
+        // response ([`crate::response::solver::occupation_response`]). The
+        // D(q) of an open-shell metal comes from the supercell Hessian, whose
+        // two channels carry a level and a multiplier each
+        // ([`crate::hessian::metallic::UnrestrictedSmearedState`]).
+        Self::bind(ground, kernel, qpairs, q_fractional)
+    }
+
+    /// The solver of a collinear open shell at integer filling: both spin
+    /// channels in one system, coupled by an open-shell `kernel`. Each solve
+    /// takes a perturbation per channel ([`Self::solve_open_shell`]), and every
+    /// k-indexed field of its result runs over the alpha grid and then over the
+    /// beta grid.
+    pub fn new_open_shell(
+        alpha: &BlochGroundState,
+        beta: &BlochGroundState,
+        kernel: &'a RouteBKernel,
+        q_fractional: [f64; 3],
+    ) -> Result<Self> {
+        Self::check_kernel_q(kernel, q_fractional)?;
+        if !kernel.spin_resolved() {
+            return Err(GxtbError::InvalidInput(
+                "an open-shell reference was paired with a closed-shell q-phased kernel"
+                    .to_string(),
+            ));
+        }
+        let qpairs = QPairSystem::build_open_shell(alpha, beta, q_fractional)?;
+        Self::bind(alpha, kernel, qpairs, q_fractional)
+    }
+
+    fn check_kernel_q(kernel: &RouteBKernel, q_fractional: [f64; 3]) -> Result<()> {
+        let layout_q = kernel.layout().q_fractional();
+        for axis in 0..3 {
+            if !((layout_q[axis] - q_fractional[axis]).abs() <= Q_MATCH_TOLERANCE) {
+                return Err(GxtbError::InvalidInput(format!(
+                    "the q-phased kernel carries q = {layout_q:?}, the solve was asked for \
+                     {q_fractional:?}"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    fn bind(
+        ground: &BlochGroundState,
+        kernel: &'a RouteBKernel,
+        qpairs: QPairSystem,
+        q_fractional: [f64; 3],
+    ) -> Result<Self> {
         let kpoints = qpairs.kpoints().to_vec();
-        if kpoints.len() != kernel.kpoints().len() {
+        let channels = 1 + usize::from(kernel.spin_resolved());
+        if kpoints.len() != channels * kernel.kpoints().len() {
             return Err(GxtbError::DimensionMismatch {
                 context: "q-phased kernel k grid".to_string(),
                 expected: format!("{} points", kpoints.len()),
-                actual: format!("{}", kernel.kpoints().len()),
+                actual: format!("{}", channels * kernel.kpoints().len()),
             });
         }
-        for (mine, theirs) in kpoints.iter().zip(kernel.kpoints().iter()) {
+        for (mine, theirs) in kpoints.iter().zip(kernel.kpoints().iter().cycle()) {
             for axis in 0..3 {
                 if !((mine[axis] - theirs[axis]).abs() <= 1.0e-9) {
                     return Err(GxtbError::InvalidInput(format!(
@@ -415,23 +419,70 @@ impl<'a> QResponseSolver<'a> {
         perturbation: &PhononPerturbation,
         config: &ResponseSolverConfig,
     ) -> Result<QResponse> {
+        if self.kernel.spin_resolved() {
+            return Err(GxtbError::InvalidInput(
+                "an open-shell q-response needs the perturbation of each spin channel \
+                 (QResponseSolver::solve_open_shell)"
+                    .to_string(),
+            ));
+        }
+        self.solve_channels(&[perturbation], config)
+    }
+
+    /// [`Self::solve`] for a collinear open shell. The two perturbations are
+    /// the same displacement with the derivative of each spin's Fock matrix.
+    pub fn solve_open_shell(
+        &self,
+        alpha: &PhononPerturbation,
+        beta: &PhononPerturbation,
+        config: &ResponseSolverConfig,
+    ) -> Result<QResponse> {
+        if !self.kernel.spin_resolved() {
+            return Err(GxtbError::InvalidInput(
+                "a closed-shell q-response takes one perturbation (QResponseSolver::solve)"
+                    .to_string(),
+            ));
+        }
+        if (alpha.atom, alpha.axis) != (beta.atom, beta.axis) {
+            return Err(GxtbError::InvalidInput(format!(
+                "the two spin channels were given different displacements ({:?} and {:?})",
+                (alpha.atom, alpha.axis),
+                (beta.atom, beta.axis)
+            )));
+        }
+        self.solve_channels(&[alpha, beta], config)
+    }
+
+    /// The first-order equations of [`Self::solve`], with one perturbation per
+    /// spin channel of the k list.
+    fn solve_channels(
+        &self,
+        perturbations: &[&PhononPerturbation],
+        config: &ResponseSolverConfig,
+    ) -> Result<QResponse> {
         config.validate()?;
-        for axis in 0..3 {
-            if !((perturbation.q_fractional[axis] - self.q_fractional[axis]).abs()
-                <= Q_MATCH_TOLERANCE)
-            {
-                return Err(GxtbError::InvalidInput(format!(
-                    "the phonon perturbation carries q = {:?}, the solver q = {:?}",
-                    perturbation.q_fractional, self.q_fractional
-                )));
+        for perturbation in perturbations {
+            for axis in 0..3 {
+                if !((perturbation.q_fractional[axis] - self.q_fractional[axis]).abs()
+                    <= Q_MATCH_TOLERANCE)
+                {
+                    return Err(GxtbError::InvalidInput(format!(
+                        "the phonon perturbation carries q = {:?}, the solver q = {:?}",
+                        perturbation.q_fractional, self.q_fractional
+                    )));
+                }
             }
         }
+        let perturbation = perturbations[0];
         if let Some(smearing) = self.qpairs.smearing() {
             return self.solve_metallic(perturbation, config, smearing);
         }
         let nk = self.kpoints.len();
         let system = self.qpairs.system();
         let kpairs = &system.pairs[0];
+        let grid = nk / perturbations.len();
+        // Electrons in a filled band: 2 for a closed shell, 1 per channel.
+        let full = system.layout.f_max();
 
         // --- (1) the perturbation in Bloch and band form ---------------------
         let mut fock_mo = Vec::with_capacity(nk);
@@ -447,7 +498,7 @@ impl<'a> QResponseSolver<'a> {
             let cr = pair.right.coefficients();
             let bands_l = pair.left.bands();
             let bands_r = pair.right.bands();
-            let fock = perturbation.fock_at(k);
+            let fock = perturbations[index / grid].fock_at(k);
             let overlap = perturbation.overlap_at(k);
             if fock.nrows() != cl.nrows() || overlap.nrows() != cl.nrows() {
                 return Err(GxtbError::DimensionMismatch {
@@ -477,12 +528,12 @@ impl<'a> QResponseSolver<'a> {
                     u_oo[(row, column)] = -0.5 * s_mo[(m, n)];
                 }
             }
-            // P^{S,b} = C_o(k+q)[−½(𝔰_oo f + f 𝔰_oo)]C_o(k)ᴴ = 4 C_o U_oo C_oᴴ
-            // (closed shell, f = 2 on the occupied block), weight inside.
+            // P^{S,b} = C_o(k+q)[−½(𝔰_oo f + f 𝔰_oo)]C_o(k)ᴴ = 2f C_o U_oo C_oᴴ
+            // (f = 2 on the occupied block of a closed shell), weight inside.
             let mut band_block = Mat::<c64>::zeros(bands_l, bands_r);
             for (row, &m) in occ_l.iter().enumerate() {
                 for (column, &n) in occ_r.iter().enumerate() {
-                    band_block[(m, n)] = 4.0 * u_oo[(row, column)];
+                    band_block[(m, n)] = 2.0 * full * u_oo[(row, column)];
                 }
             }
             metric_density.push(ao_sandwich(cl, &band_block, cr, self.weight)?);
@@ -507,16 +558,16 @@ impl<'a> QResponseSolver<'a> {
             let cl = pair.left.coefficients();
             let cr = pair.right.coefficients();
             let mut band_block = Mat::<c64>::zeros(pair.left.bands(), pair.right.bands());
-            // P^{(1)} = C(k+q)[U f + f V]C(k)ᴴ, f = 2 on the occupied block:
+            // P^{(1)} = C(k+q)[U f + f V]C(k)ᴴ, f on the occupied block:
             // the `·o` columns of U and the `o·` rows of V.
             for &n in pair.right.occupied() {
                 for m in 0..pair.left.bands() {
-                    band_block[(m, n)] += 2.0 * u_full[(m, n)];
+                    band_block[(m, n)] += full * u_full[(m, n)];
                 }
             }
             for &m in pair.left.occupied() {
                 for n in 0..pair.right.bands() {
-                    band_block[(m, n)] += 2.0 * v_full[(m, n)];
+                    band_block[(m, n)] += full * v_full[(m, n)];
                 }
             }
             density.push(ao_sandwich(cl, &band_block, cr, self.weight)?);
@@ -560,17 +611,17 @@ impl<'a> QResponseSolver<'a> {
             let mut band_block = Mat::<c64>::zeros(pair.left.bands(), pair.right.bands());
             for &n in occ_r {
                 for m in 0..pair.left.bands() {
-                    band_block[(m, n)] += 2.0 * eps_r[n] * u_full[(m, n)];
+                    band_block[(m, n)] += full * eps_r[n] * u_full[(m, n)];
                 }
             }
             for &m in occ_l {
                 for n in 0..pair.right.bands() {
-                    band_block[(m, n)] += 2.0 * eps_l[m] * v_full[(m, n)];
+                    band_block[(m, n)] += full * eps_l[m] * v_full[(m, n)];
                 }
             }
             for (row, &m) in occ_l.iter().enumerate() {
                 for (column, &n) in occ_r.iter().enumerate() {
-                    band_block[(m, n)] += 2.0 * eps_b[(row, column)];
+                    band_block[(m, n)] += full * eps_b[(row, column)];
                 }
             }
             energy_weighted.push(ao_sandwich(cl, &band_block, cr, self.weight)?);
@@ -1280,7 +1331,7 @@ impl<'a> QResponseSolver<'a> {
                 .map(|block| Mat::<c64>::zeros(block.nrows(), block.ncols()))
                 .collect());
         }
-        let image = self.kernel.apply(&Density::k_stacked(blocks.to_vec()))?;
+        let image = self.kernel.apply_from(&Density::k_stacked(blocks.to_vec()), reference)?;
         Ok(image.k_blocks(0)?.to_vec())
     }
 
@@ -1490,12 +1541,17 @@ impl<'a> QResponseSolver<'a> {
             let ap = apply(&p)?;
             iterations += 1;
             let denom = metric.inner(&p, &ap)?;
-            if denom.abs() < BREAKDOWN {
+            // The length of `p` in |g|: the signed one is zero on every direction
+            // whose two blocks mirror each other, which at a zone-boundary `q`
+            // is all of them.
+            let norm = self.qpairs.weighted_norm(&p)?.powi(2);
+            if norm < BREAKDOWN {
                 break;
             }
-            if denom < 0.0 {
+            // A flat direction is refused whatever the sign it rounds to.
+            if denom < UNRESOLVED_CURVATURE * norm || denom <= 0.0 {
                 return Err(GxtbError::InvalidInput(format!(
-                    "response solve ({label}): the curvature ⟨p, Ap⟩_g = {denom:.3e} is negative \
+                    "response solve ({label}): the curvature ⟨p, Ap⟩_g = {denom:.3e} is not positive \
                      at iteration {iterations} — D + K̃_q is not positive definite in the \
                      signed-occupation metric (an unstable reference state)"
                 )));

@@ -94,6 +94,8 @@ use crate::jet::linear::{JetLinearSolve, JetValueFactorization};
 use crate::jet::seed::{Direction, seed};
 use crate::jet::{Jet, LhsOps, Scalar};
 
+mod active_variables;
+
 /// COSMO cavity scaling on the van-der-Waals radii (the standard 1.2).
 pub const CAVITY_RADIUS_SCALE: f64 = 1.2;
 
@@ -1356,6 +1358,17 @@ pub(crate) fn surface_charge_jet_at_factor<const D: usize, const ORDER: usize, c
     grid_size: usize,
     f: f64,
 ) -> Result<(Vec<Jet<D, ORDER, N>>, Vec<Jet<D, ORDER, N>>)> {
+    let surface = active_variables::Surface {
+        model,
+        positions,
+        atomic_numbers,
+        charges,
+        grid_size,
+        factor: f,
+    };
+    if let Some(solved) = surface.solve()? {
+        return Ok((solved.charges, solved.atomic_potentials));
+    }
     surface_charge_jet_at_factor_cached(
         model,
         positions,
@@ -1932,6 +1945,25 @@ pub(crate) fn conductor_surface_jet_cached<const D: usize, const ORDER: usize, c
     geometry_cache: Option<&mut JetSurfaceGeometryCache<D, ORDER, N>>,
 ) -> Result<ConductorJetSurface<D, ORDER, N>> {
     let _scope = crate::profiler::profile_scope("solvation.cpcm.conductor_surface_jet");
+    if cache.is_none() && geometry_cache.is_none() {
+        let surface = active_variables::Surface {
+            model,
+            positions,
+            atomic_numbers,
+            charges,
+            grid_size,
+            factor: 1.0,
+        };
+        if let Some(solved) = surface.solve()? {
+            return Ok(ConductorJetSurface {
+                owners: solved.owners,
+                positions: solved.positions,
+                areas: solved.areas,
+                charges: solved.charges,
+                potentials: solved.segment_potentials,
+            });
+        }
+    }
     let radii = cavity_radii(model, atomic_numbers)?;
     // The charge solve builds (or reuses) the Jet cavity of these positions;
     // its point set is the `build_cavity(positions, radii, grid)` this body

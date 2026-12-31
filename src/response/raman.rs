@@ -66,17 +66,15 @@
 //!
 //! # Scope (typed refusals, the FD route stays for the rest)
 //!
-//! Zero applied field, no NN shifts, molecular. Closed shell: gas phase or
-//! ALPB solvation (the ALPB half of the design §11b refusal was lifted by stage
-//! The generic solvation value paths — the `charge.alpb` `F_R` column and the kernel-geometry channel are
-//! analytic Jet chains; CPCM-X still takes the geometry-difference route).
-//! Open shell (the open-shell frozen-kernel engine, [`analytic_raman_tensor_unrestricted`]): gas phase —
-//! the symmetric `2n+1` form on the per-spin legs (`3N + 3` solves,
-//! [`RAMAN_DALPHA_DR_SYMMETRIC`]), its R-slot density partner read off the
-//! open-shell frozen-kernel engine, which does not yet carry the solvation
-//! operator (the generic solvation value paths). `vibrational.rs` routes Raman here when those hold and
-//! prints why it falls back otherwise, exactly as the analytic APT does for
-//! IR.
+//! Molecular, no NN shifts. ALPB, CPCM and self-consistent CPCM-X solvation
+//! enter through the `F_R` column and the kernel-geometry channel of the
+//! closed shell, and through the frozen-kernel engine of the open shell
+//! ([`analytic_raman_tensor_unrestricted`]: the symmetric `2n+1` form on the
+//! per-spin legs, `3N + 3` solves, [`RAMAN_DALPHA_DR_SYMMETRIC`]). Post-SCF
+//! CPCM-X adds the geometry derivative of its restoring polarizability for
+//! closed shells at integer occupation. `vibrational.rs` routes Raman here
+//! when [`analytic_raman_applies`] agrees and prints why it falls back
+//! otherwise, exactly as the analytic APT does for IR.
 //!
 //! # Convergence policy (design §2.2)
 //!
@@ -129,6 +127,10 @@ pub struct RamanOptions {
     /// The assembly's convergence policy.
     pub assembly: AssemblyOptions,
 }
+
+/// The six independent pairs of field axes.
+pub(crate) const FIELD_PAIRS: [(usize, usize); 6] =
+    [(0, 0), (0, 1), (0, 2), (1, 1), (1, 2), (2, 2)];
 
 /// The analytic Raman derivatives.
 #[derive(Clone, Debug)]
@@ -251,15 +253,6 @@ pub fn analytic_raman_applies(
             class.label()
         )));
     }
-    if !class.is_restricted() && scf_options.solvation.is_some() {
-        return Err(GxtbError::InvalidInput(format!(
-            "open-shell analytic Raman with implicit solvation ({} reference) needs the \
-             solvated open-shell frozen-kernel engine (the R-slot density partner under ALPB / \
-             CPCM-X, the generic solvation value paths / design §11b); the geometry-difference route handles solvated \
-             open shells",
-            class.label()
-        )));
-    }
     if scf_options.iterate_qvszp_basis_charges {
         return Err(GxtbError::InvalidInput(
             "analytic Raman for the iterated q-vSZP basis needs its mixed basis-charge response; the geometry-difference route differentiates the coupled static polarizability"
@@ -270,35 +263,21 @@ pub fn analytic_raman_applies(
     // geometry derivative enters F_R and its unit-field geometry derivative
     // enters F_{FR}. It adds no density-kernel or two-field frozen term.
     if scf_options.nn_shifts.is_some() {
-        return Err(GxtbError::InvalidInput(
-            "analytic Raman under --nn would omit the d(shift)/dR chain; the \
-             geometry-difference route stays consistent there"
-                .to_string(),
-        ));
-    }
-    // ALPB: LIFTED by the generic solvation value paths (design §11b (ii)) — the `charge.alpb` `F_R`
-    // column and the kernel-geometry channel are analytic Jet chains now.
-    //
-    // CPCM-X: HALF there. The `charge.alpb` `F_R` column IS analytic under
-    // CPCM-X since the Jet-valued CPCM-X charges retirement (σ through `JetLinearSolve`,
-    // `hessian::fock_geometry::cpcm_charge_potentials`); what is still missing
-    // is the OTHER object, the kernel-geometry channel, which materializes the
-    // whole atom-by-atom operator derivative (see `response::kernel_geometry`
-    // for why that shape, and not a missing chain, is what blocks CPCM-X). So
-    // the geometry-difference route still serves CPCM-X — and note that
-    // lifting this refusal also retires the `raman-cpcmx` fallback-reason case
-    // in `tests/cli_matrix.rs`.
-    if let Some(request) = scf_options.solvation.as_ref()
-        && request.method == crate::solvation::SolvationMethod::Cpcm
-    {
-        return Err(GxtbError::InvalidInput(
-            "analytic Raman with CPCM-X solvation needs the kernel-geometry channel, which \
-             materializes the atom-by-atom solvation operator derivative and has no CPCM-X \
-             form yet (the other object it needs, the analytic charge.alpb F_R column, IS \
-             analytic under CPCM-X since the Jet-valued CPCM-X charges surface-charge Jet; the ALPB half of both \
-             landed in the generic solvation value paths); the geometry-difference route handles CPCM-X"
-                .to_string(),
-        ));
+        if scf_options.nn_path().is_none() {
+            return Err(GxtbError::InvalidInput(
+                "analytic Raman with NN parameter shifts needs shifts that follow the geometry"
+                    .to_string(),
+            ));
+        }
+        if scf_options.resolved_electronic_kt() > 0.0
+            || crate::solvation::cpcmx_post::requested(scf_options)
+        {
+            return Err(GxtbError::InvalidInput(
+                "analytic Raman with NN parameter shifts has neither smeared occupations nor \
+                 post-SCF CPCM-X"
+                    .to_string(),
+            ));
+        }
     }
     Ok(())
 }
@@ -314,9 +293,48 @@ pub fn analytic_raman_tensor_with_options(
     raman: &RamanOptions,
 ) -> Result<RamanDerivatives> {
     analytic_raman_applies(molecule, scf_options)?;
-    let mut options = scf_options.clone();
+    if scf_options.nn_path().is_some() {
+        let mixed = crate::nn::path_hessian::following_raman_tensor(
+            calculator,
+            molecule,
+            scf_options,
+            raman,
+        )?;
+        let dalpha_dr = mixed
+            .values
+            .chunks_exact(FIELD_PAIRS.len())
+            .map(|values| {
+                let mut row = [[0.0; 3]; 3];
+                for (&(a, b), value) in FIELD_PAIRS.iter().zip(values) {
+                    row[a][b] = -value;
+                    row[b][a] = -value;
+                }
+                row
+            })
+            .collect();
+        return Ok(RamanDerivatives {
+            dalpha_dr,
+            converged: mixed.converged,
+            max_cg_residual: mixed.max_residual,
+            warnings: mixed.warnings,
+            solve_count: mixed.leg_solves,
+            observable: RAMAN_DALPHA_DR_SYMMETRIC,
+            provenance: mixed.provenance,
+        });
+    }
+    let mut options = crate::nn::path::fitted(scf_options, molecule)?;
     options.include_derivative_buffers = true;
+    if crate::solvation::cpcmx_post::requested(&options) {
+        let closed_shell = options.reference_class_for(molecule).is_restricted()
+            && options.scf.electronic_kt.is_none_or(|kt| kt <= 0.0);
+        return if closed_shell {
+            post_scf_solvated_raman(calculator, molecule, &options, raman)
+        } else {
+            post_scf_solvated_raman_by_strength(calculator, molecule, &options, raman)
+        };
+    }
     let mut generated = calculator.generate_scf_state(molecule, options.clone())?;
+    crate::response::degenerate_shell::warn_derivatives(&generated, "Raman tensor");
     if molecule.cell().is_some() {
         return periodic_gamma_raman(calculator, molecule, &options, generated, raman);
     }
@@ -529,6 +547,90 @@ pub fn analytic_raman_tensor_with_options(
     })
 }
 
+/// The post-SCF CPCM-X tensor: the conductor's own `dα/dR` plus the restoring
+/// free energy's, both from the conductor density response.
+fn post_scf_solvated_raman(
+    calculator: &GxtbCalculator,
+    molecule: &Molecule,
+    options: &GeneratedScfOptions,
+    raman: &RamanOptions,
+) -> Result<RamanDerivatives> {
+    let conductor = crate::solvation::cpcmx_post::electric::conductor_options(options);
+    let mut result = analytic_raman_tensor_with_options(calculator, molecule, &conductor, raman)?;
+    let mut generated = calculator.generate_scf_state(molecule, conductor)?;
+    let correction = crate::solvation::cpcmx_post::raman::restoring_raman(
+        calculator,
+        molecule,
+        options,
+        &mut generated,
+        &crate::response::taylor_response::TaylorResponseOptions {
+            solver: raman.solver,
+            assembly: raman.assembly,
+        },
+    )?;
+    for (total, extra) in result
+        .dalpha_dr
+        .iter_mut()
+        .flatten()
+        .flatten()
+        .zip(correction.dalpha_dr.iter().flatten().flatten())
+    {
+        *total += extra;
+    }
+    let status = SolveStatus::from_report(&correction.report);
+    result.converged &= status.converged;
+    result.max_cg_residual = result.max_cg_residual.max(status.max_residual);
+    result.solve_count += correction.solve_count;
+    result.warnings.extend(correction.report.warnings);
+    if !status.converged {
+        result.provenance = status.provenance();
+    }
+    Ok(result)
+}
+
+/// The post-SCF CPCM-X tensor of open shells and thermal ensembles: the
+/// conductor's `dα/dR` plus the slope of the self-consistent model's in the
+/// strength of the restoring free energy
+/// (`crate::solvation::restoring_strength`).
+fn post_scf_solvated_raman_by_strength(
+    calculator: &GxtbCalculator,
+    molecule: &Molecule,
+    options: &GeneratedScfOptions,
+    raman: &RamanOptions,
+) -> Result<RamanDerivatives> {
+    use crate::solvation::restoring_strength;
+    let mut result = analytic_raman_tensor_with_options(
+        calculator,
+        molecule,
+        &restoring_strength::conductor(options),
+        raman,
+    )?;
+    let slope = restoring_strength::slope(options, |options| {
+        let part = analytic_raman_tensor_with_options(calculator, molecule, options, raman)?;
+        result.converged &= part.converged;
+        result.max_cg_residual = result.max_cg_residual.max(part.max_cg_residual);
+        result.solve_count += part.solve_count;
+        for line in part.warnings {
+            if !result.warnings.contains(&line) {
+                result.warnings.push(line);
+            }
+        }
+        Ok(part.dalpha_dr.into_iter().flatten().flatten().collect())
+    })?;
+    restoring_strength::add_to(
+        result.dalpha_dr.iter_mut().flatten().flatten(),
+        &slope.values,
+    );
+    result.warnings.push(restoring_strength::note("Raman tensor", &slope));
+    result.provenance = Provenance::from_convergence_with(
+        Provenance::FiniteDifference { step: restoring_strength::STEP },
+        result.converged,
+        result.max_cg_residual,
+        0,
+    );
+    Ok(result)
+}
+
 /// The OPEN-SHELL route (the open-shell frozen-kernel engine, third increment): the symmetric `2n+1` form
 /// on the per-spin first-order legs — the `3N` coupled UCPHF nuclear legs
 /// plus the three field legs (`3N + 3` solves, [`RAMAN_DALPHA_DR_SYMMETRIC`])
@@ -585,6 +687,7 @@ pub fn analytic_raman_tensor_unrestricted(
     // engine of theory §30 on the state's Γ torus instead.
     analytic_raman_applies(molecule, options)?;
     analytic_raman_applies(&generated.scc_potential.molecule, options)?;
+    crate::response::degenerate_shell::warn_derivatives(&generated, "Raman tensor");
     if generated.scc_potential.electric_field != options.electric_field {
         return Err(GxtbError::InvalidInput(
             "analytic Raman requires the electric field of the supplied SCF reference".into(),
@@ -1000,6 +1103,41 @@ pub(crate) fn field_geometry_frozen_fock(
     let saved = generated.scc_potential.electric_field;
     let mut unit = [0.0; 3];
     unit[axis] = 1.0;
+    if options.nn_path().is_some() {
+        // Along the path of the shifts the whole Fock moves. It is linear in
+        // the field, so a unit field less none is the derivative.
+        let mut columns = |field| -> Result<Vec<Matrix>> {
+            generated.scc_potential.electric_field = field;
+            let state: &GeneratedScfState = generated;
+            let coordinates: Vec<usize> = (0..ndof).collect();
+            if state.electronic_state.alpha_density.is_some() {
+                let columns = crate::nn::path::spin_fock_columns(
+                    calculator,
+                    molecule,
+                    options,
+                    state,
+                    &density,
+                    &coordinates,
+                )?;
+                // The field does not see the spin: both channels hold it.
+                return Ok(columns.into_iter().map(|(alpha, _)| alpha).collect());
+            }
+            crate::nn::path::fock_columns(
+                calculator,
+                molecule,
+                options,
+                state,
+                &density,
+                &coordinates,
+            )
+        };
+        let result = columns(Some(unit)).and_then(|with| {
+            let without = columns(None)?;
+            with.iter().zip(&without).map(|(a, b)| a.sub(b)).collect()
+        });
+        generated.scc_potential.electric_field = saved;
+        return result;
+    }
     generated.scc_potential.electric_field = Some(unit);
     let result = {
         let state: &GeneratedScfState = generated;
@@ -1500,9 +1638,11 @@ mod tests {
         assert_eq!(flagged.dalpha_dr.len(), 9);
     }
 
-    /// The scope refusals are typed and name the fallback.
+    /// Closed and open shells route in the gas phase and in a solvent. The
+    /// remaining refusal, iterated basis charges, is in
+    /// `tests/solvation_edge_cases.rs`.
     #[test]
-    fn out_of_scope_inputs_are_refused_with_the_fallback_named() {
+    fn both_shell_types_route_with_and_without_a_solvent() {
         let radical = Molecule::with_charge_and_multiplicity(
             vec![
                 Atom {
@@ -1526,20 +1666,14 @@ mod tests {
             2,
         )
         .expect("CH3");
-        // The open-shell frozen-kernel engine: the open shell is ROUTED (the symmetric form); only a
-        // solvated open shell still falls back, and the fallback is named.
         assert!(analytic_raman_applies(&radical, &tight_options()).is_ok());
         let mut solvated = tight_options();
         solvated.solvation = Some(
             crate::solvation::SolvationRequest::from_solvent_name("data/parameters", "water")
                 .expect("solvent"),
         );
-        let error = analytic_raman_applies(&radical, &solvated).expect_err("solvated open shell");
-        assert!(error.to_string().contains("geometry-difference"), "{error}");
-        assert!(
-            analytic_raman_applies(&water(), &solvated).is_ok(),
-            "closed shell + ALPB routes"
-        );
+        assert!(analytic_raman_applies(&radical, &solvated).is_ok());
+        assert!(analytic_raman_applies(&water(), &solvated).is_ok());
         assert!(analytic_raman_applies(&water(), &tight_options()).is_ok());
     }
 

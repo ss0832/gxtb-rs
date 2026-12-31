@@ -171,22 +171,27 @@ pub const SPIN_DIPOLE_CONTACT_WEIGHT: f64 = -LAPLACE_DELTA_COEFFICIENT / 3.0;
 /// for non-finite coordinates, or when the point tensor exceeds the
 /// representable range.
 pub fn inverse_distance_hessian(r: [f64; 3]) -> Result<[[f64; 3]; 3]> {
-    let scale = r.iter().fold(0.0_f64, |largest, &value| largest.max(value.abs()));
+    let scale = r
+        .iter()
+        .fold(0.0_f64, |largest, &value| largest.max(value.abs()));
     if scale == 0.0 || r.iter().any(|v| !v.is_finite()) {
         return Err(GxtbError::InvalidInput(
             "the point form of d_a d_b (1/r) requires a finite non-zero separation; \
-             at the origin the delta term is necessary".into(),
+             at the origin the delta term is necessary"
+                .into(),
         ));
     }
     let scaled = r.map(|v| v / scale);
     let length = scaled.iter().map(|v| v * v).sum::<f64>().sqrt();
     let direction = scaled.map(|v| v / length);
     let inverse_cube = length.recip().powi(3);
-    let tensor = std::array::from_fn(|a| std::array::from_fn(|b| {
-        let delta = if a == b { 1.0 } else { 0.0 };
-        let angular = 3.0_f64.mul_add(direction[a] * direction[b], -delta);
-        ((angular * inverse_cube / scale) / scale) / scale
-    }));
+    let tensor = std::array::from_fn(|a| {
+        std::array::from_fn(|b| {
+            let delta = if a == b { 1.0 } else { 0.0 };
+            let angular = 3.0_f64.mul_add(direction[a] * direction[b], -delta);
+            ((angular * inverse_cube / scale) / scale) / scale
+        })
+    });
     if tensor.iter().flatten().any(|v| !v.is_finite()) {
         return Err(GxtbError::InvalidInput(
             "the point dipole tensor exceeds the finite range at this separation".into(),
@@ -310,13 +315,21 @@ pub(crate) fn symmetric_anisotropy(t: [[f64; 3]; 3]) -> f64 {
     let origin = low.midpoint(high);
     let centered: [[f64; 3]; 3] = std::array::from_fn(|a| {
         std::array::from_fn(|b| {
-            if a == b { t[a][a] - origin } else { t[a][b].midpoint(t[b][a]) }
+            if a == b {
+                t[a][a] - origin
+            } else {
+                t[a][b].midpoint(t[b][a])
+            }
         })
     });
     if centered.iter().flatten().any(|v| !v.is_finite()) {
         return f64::NAN;
     }
-    let scale = centered.iter().flatten().map(|v| v.abs()).fold(0.0_f64, f64::max);
+    let scale = centered
+        .iter()
+        .flatten()
+        .map(|v| v.abs())
+        .fold(0.0_f64, f64::max);
     if scale == 0.0 {
         return 0.0;
     }
@@ -474,36 +487,47 @@ fn frobenius_weighted(x: &Matrix, weight: &Matrix, y: &Matrix) -> Result<f64> {
     Ok(acc)
 }
 
-/// The periodic-input deferral every shielding entry point shares.
-///
-/// `pub(crate)` so the CLI can front it beside its other periodic cross-flag
-/// refusals ([`crate::magnetic::ecd::periodic_refusal`] is the precedent):
-/// a periodic input must fail BEFORE the periodic SCF it would otherwise pay
-/// for first.
-///
-/// This is a `NotImplemented` naming converse NMR under PBC rather than a molecular-only
-/// `InvalidInput` because periodic NMR shielding is specified deferred work
-/// (design §8.5 converse NMR, `σ_{N,αβ} = −V ∂M_α/∂m_{N,β}`), not a category
-/// error — the same upgrade the periodic hyperpolarizability got (periodic third-order response).
-/// The molecular integrals underneath would otherwise happily build
-/// molecular-style operators on a Γ-point periodic state and return a
-/// plausible but meaningless number.
-pub(crate) fn periodic_nmr_deferral() -> GxtbError {
-    GxtbError::NotImplemented {
-        feature: "--nmr-shielding is molecular-only; periodic NMR shielding is the converse \
-                  NMR (sigma = -V dM/dm_N), which needs the design §8.4 orbital magnetization \
-                  evaluator AND the mixed second-order response U^(k,m_N): see \
-                  magnetic::periodic::converse_nmr_shieldings"
+/// Shieldings of the nuclei of one primitive cell of a bulk crystal.
+fn periodic_shieldings(
+    state: &GeneratedScfState,
+    model: MagneticModel,
+    solver: &ResponseSolverConfig,
+) -> Result<ShieldingResult> {
+    let options = super::periodic::ConverseNmrOptions {
+        solver: solver.clone(),
+        ..super::periodic::ConverseNmrOptions::default()
+    };
+    let result = super::periodic::direct_nmr_shieldings_with_options(state, &options)?;
+    let mut warnings = vec![
+        "The periodic shielding is the response to a uniform field, with the nuclear moment \
+         repeated in every primitive cell and no average induced field; it is independent of the \
+         gauge origin. Converge it with the k mesh and compare shifts between sites."
             .to_string(),
-        stage: "converse NMR under PBC (design §8.5)".to_string(),
-    }
+    ];
+    warnings.extend(result.warnings);
+    let atoms = state.scc_potential.molecule.atoms();
+    Ok(ShieldingResult {
+        atoms: result
+            .sigma_ppm
+            .iter()
+            .enumerate()
+            .map(|(atom_index, &sigma_ppm)| AtomShielding {
+                atom_index,
+                atomic_number: atoms[atom_index].atomic_number,
+                sigma_ppm,
+                breakdown: None,
+            })
+            .collect(),
+        model,
+        gauge_origin: [0.0; 3],
+        converged: result.converged,
+        warnings,
+        provenance: result.provenance,
+    })
 }
 
 /// The refusals every shielding entry point shares.
 fn refuse_unsupported_shielding(state: &GeneratedScfState, model: MagneticModel) -> Result<()> {
-    if state.scc_potential.molecule.cell().is_some() {
-        return Err(periodic_nmr_deferral());
-    }
     if model == MagneticModel::LondonPhaseInheritance {
         return Err(GxtbError::InvalidInput(
             "NMR shielding under London phase inheritance alone: g-xTB's parameterized H0 never \
@@ -525,11 +549,12 @@ fn refuse_unsupported_shielding(state: &GeneratedScfState, model: MagneticModel)
 /// CPSCF solves (the field response `U^B`, shared with the magnetizability),
 /// then one contraction per nucleus.
 ///
+/// A bulk crystal gives the shieldings of the nuclei of one primitive cell
+/// through [`crate::magnetic::periodic::direct_nmr_shieldings_with_options`].
+///
 /// # Errors
 ///
-/// - [`GxtbError::NotImplemented`] (converse NMR under PBC) for a periodic state (the
-///   converse NMR, not a molecular assembly), [`GxtbError::InvalidInput`]
-///   for [`MagneticModel::LondonPhaseInheritance`]
+/// - [`GxtbError::InvalidInput`] for [`MagneticModel::LondonPhaseInheritance`]
 ///   (the moment does not couple; see `refuse_unsupported_shielding`'s
 ///   message) or a state without a converged density;
 /// - [`GxtbError::NotImplemented`] for a finite-electronic-temperature reference.
@@ -553,6 +578,9 @@ pub fn nmr_shieldings_with_config(
     solver_config: &ResponseSolverConfig,
 ) -> Result<ShieldingResult> {
     refuse_unsupported_shielding(state, model)?;
+    if state.scc_potential.molecule.cell().is_some() {
+        return periodic_shieldings(state, model, solver_config);
+    }
     assert_imaginary_sector_is_exchange_only()?;
     let potential = &state.scc_potential;
     let shells = coulomb_basis_from_potential(potential)?;
@@ -699,6 +727,13 @@ pub fn finite_field_shielding_oracle(
     field_step: f64,
 ) -> Result<ShieldingResult> {
     refuse_unsupported_shielding(state, model)?;
+    if state.scc_potential.molecule.cell().is_some() {
+        return Err(GxtbError::InvalidInput(
+            "the finite-field shielding oracle is molecular: a crystal needs a commensurate flux; \
+             use nmr_shieldings or the converse periodic route"
+                .into(),
+        ));
+    }
     if !(field_step > 0.0) || !field_step.is_finite() {
         return Err(GxtbError::InvalidInput(format!(
             "the finite-B shielding oracle needs a positive finite step, got {field_step}"
@@ -801,7 +836,7 @@ pub fn finite_field_shielding_oracle(
             atomic_number: atom.atomic_number,
             sigma_ppm: sigma[atom_index],
             // The oracle differentiates the TOTAL moment derivative; it has no
-            // split, and zeros here would be a fabricated one.
+            // split, and zeros here would be a made-up one.
             breakdown: None,
         })
         .collect();
@@ -1242,46 +1277,27 @@ mod tests {
         );
     }
 
-    /// A periodic cell is a TYPED converse-NMR deferral (converse NMR under PBC), never a
-    /// plausible number: the molecular operators below would happily build on
-    /// a Γ-point periodic state, so the guard lives at the entry, and the
-    /// CLI fronts the same error before any SCF is paid for.
+    /// The finite-field oracle phases the open AO blocks of a molecule and
+    /// does not accept a cell. The analytic route on a cell is compared with
+    /// the converse method in `tests/pbc_uniform_field.rs`.
     #[test]
-    fn a_periodic_cell_is_a_typed_converse_nmr_deferral() {
+    fn the_finite_field_oracle_is_molecular() {
         let cell =
             crate::periodic::Lattice::new([[20.0, 0.0, 0.0], [0.0, 20.0, 0.0], [0.0, 0.0, 20.0]])
                 .expect("cell");
         let molecule = water_molecule().with_cell(cell);
         let (state, options) = converged(&molecule);
-        let error = nmr_shieldings_with_config(
-            &state,
-            &options,
-            MagneticModel::LondonPhasePlusTmag,
-            &tight_solver(),
-        )
-        .expect_err("a periodic cell must refuse, not return shieldings");
-        let crate::GxtbError::NotImplemented { stage, feature } = &error else {
-            panic!("expected a typed deferral, got {error:?}");
-        };
-        assert!(
-            stage.starts_with("converse NMR under PBC "),
-            "unexpected stage {stage:?}"
-        );
-        assert!(
-            feature.contains("converse"),
-            "the refusal must name the converse NMR: {feature}"
-        );
-        // The oracle shares the entry guard.
-        let oracle_error = finite_field_shielding_oracle(
+        let error = finite_field_shielding_oracle(
             &state,
             &options,
             MagneticModel::LondonPhasePlusTmag,
             1.0e-3,
         )
-        .expect_err("the oracle must refuse a periodic cell too");
+        .expect_err("the oracle must refuse a periodic cell");
         assert!(
-            matches!(oracle_error, crate::GxtbError::NotImplemented { .. }),
-            "oracle refusal is not a typed deferral: {oracle_error:?}"
+            matches!(error, crate::GxtbError::InvalidInput(ref message)
+                if message.contains("commensurate flux")),
+            "{error:?}"
         );
     }
 

@@ -38,7 +38,7 @@
 //! a periodic pattern), NOT because `Σ_a dq_a = 0`. Contracting the raw
 //! supercell positions `R_a = r_κ' + T` with the home column instead — the
 //! bug this module shipped with — leaves `Σ_a dq_a·T_a`
-//! behind, which is a dipole-weighted sum that no conservation law kills: it
+//! behind, which is a dipole-weighted sum that no conservation law removes: it
 //! measured a `3.7e-2 e` violation of `Σ_κ Z_κ = 0` on a `[2,1,1]` NaCl
 //! torus while being identically zero at `[1,1,1]` (where every `T = 0`),
 //! i.e. invisible to the original gate. The replication-invariance gate
@@ -122,7 +122,11 @@ pub fn model_born_charges(
     // The phonon track's tightened tolerances: the charge response is built
     // at the SCF fixed point, and a loose density feeds its residual into
     // every dq/du column.
-    let mut options = crate::phonon::dynmat::tightened_scf(scf_options);
+    let mut options = crate::dfpt::ground_state::bloch_reference_options(
+        molecule,
+        replication,
+        crate::nn::path::fitted(&crate::phonon::dynmat::tightened_scf(scf_options), molecule)?,
+    );
     options.include_derivative_buffers = true;
     let mut generated = calculator.generate_scf_state(molecule, options.clone())?;
 

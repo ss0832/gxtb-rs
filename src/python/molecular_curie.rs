@@ -2,7 +2,7 @@
 // This file is part of gxtb-rs.
 //! Native bindings for the molecular active-space population contribution.
 
-use super::{molecular_setup, to_py_err, zeta_model_from_python};
+use super::{property_setup, to_py_err, zeta_model_from_python};
 use crate::magnetic::{MOLECULAR_CURIE_MODEL, MolecularCurieOptions, molecular_faraday_curie};
 use numpy::{PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::{
@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 /// Weak-field Curie terms of the lowest frozen active-space molecular CI
 /// multiplet. Positions are in bohr.
 #[pyfunction]
-#[pyo3(signature=(numbers, positions, *, guide_charge, active_orbitals, frozen_orbitals=0, bands=6, temperature_kelvin=300.0, zeta=None, provenance=None, model=None, charge=0, params=None, efield=None, scf_max_cycles=None, scf_energy_tol=None, scf_density_tol=None, scf_residual_tol=None, mixer=None, etemp=None, solvent=None, solvent_params=None))]
+#[pyo3(signature=(numbers, positions, *, guide_charge, active_orbitals, frozen_orbitals=0, bands=6, temperature_kelvin=300.0, zeta=None, provenance=None, model=None, charge=0, params=None, efield=None, scf_max_cycles=None, scf_energy_tol=None, scf_density_tol=None, scf_residual_tol=None, mixer=None, etemp=None, solvent=None, solvent_params=None, cpcmx=None, cpcmx_mode=None, keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn molecular_mcd_curie<'py>(
     py: Python<'py>,
@@ -39,9 +39,14 @@ pub(super) fn molecular_mcd_curie<'py>(
     etemp: Option<f64>,
     solvent: Option<String>,
     solvent_params: Option<String>,
+    cpcmx: Option<String>,
+    cpcmx_mode: Option<String>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     let zeta = zeta_model_from_python("molecular_mcd_curie", zeta, provenance, model)?;
-    let (calculator, molecule, scf) = molecular_setup(
+    let (calculator, molecule, scf) = property_setup(
         &numbers,
         &positions,
         charge,
@@ -56,6 +61,12 @@ pub(super) fn molecular_mcd_curie<'py>(
         etemp,
         solvent,
         solvent_params,
+        cpcmx,
+        cpcmx_mode,
+        Some("molecular_mcd_curie"),
+        keep_degenerate_state,
+        saddle_check.clone(),
+        descend_saddle,
     )?;
     let options = MolecularCurieOptions {
         guide_charge,

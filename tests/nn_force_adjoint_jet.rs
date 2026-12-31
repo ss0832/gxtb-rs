@@ -627,7 +627,7 @@ fn the_open_shell_force_adjoint_matches_the_arbitrated_difference() {
             // D_h/4 = -1.395624278e-10 — converged to ~1e-4 relative, ratio
             // 2.617. Such a component is held to an ABSOLUTE bound at the
             // row's scale instead, which is a real constraint (it would catch
-            // a sign error or a dropped leg) while not pretending the stencil
+            // a sign error or a dropped leg) while not stating that the stencil
             // resolves it.
             //
             // THREE STATES, decided by how well the stencil resolves THIS
@@ -676,7 +676,7 @@ fn the_open_shell_force_adjoint_matches_the_arbitrated_difference() {
             } else {
                 // 1e-3 of the row scale: still a real constraint — a sign
                 // error, a dropped leg or a wrong factor would exceed it by
-                // orders — without pretending the stencil resolves the
+                // orders — without stating that the stencil resolves the
                 // component.
                 let bound = 1.0e-3 * row_scale;
                 println!(
@@ -689,7 +689,7 @@ fn the_open_shell_force_adjoint_matches_the_arbitrated_difference() {
                     "spin_scale[{slot}] component {component}: the reference stencil is not \
                      asymptotic (ratio {ratio:.4}, D_h = {:.9e}, D_h/2 = {:.9e}, D_h/4 = \
                      {:.9e}), and the analytic route {value:.6e} differs from it by \
-                     {residual:.3e}, which exceeds {bound:.3e} — too large to blame on the \
+                     {residual:.3e}, which exceeds {bound:.3e} — too large to attribute to the \
                      reference",
                     coarse[component],
                     medium[component],

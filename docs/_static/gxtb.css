@@ -1,0 +1,24 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* This file is part of gxtb-rs. */
+
+/* The theory pages set most equations as preformatted text of about 100
+   columns. Give code and tables the free width of a desktop window, and keep
+   prose at Furo's own line length. Below 83em Furo's layout is unchanged. */
+@media (min-width: 83em) {
+  .page {
+    --gxtb-content-width: clamp(46rem, 100vw - 37rem, 56rem);
+  }
+
+  .content {
+    width: var(--gxtb-content-width);
+  }
+
+  /* Furo centers the three columns through the width of the left one. */
+  .sidebar-drawer {
+    width: calc(50% - var(--gxtb-content-width) / 2 - 3rem);
+  }
+
+  article :is(p, ul, ol) {
+    max-width: 46rem;
+  }
+}

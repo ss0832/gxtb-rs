@@ -10,7 +10,7 @@ use crate::floquet::{
     tracking::{branch_overlap, scc_branch_overlap},
 };
 use crate::python::{
-    build_atoms, capture_solver_warnings, molecular_setup, set_solve_report, to_py_err,
+    build_atoms, capture_solver_warnings, property_setup, set_solve_report, to_py_err,
 };
 use numpy::{PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::prelude::*;
@@ -20,7 +20,7 @@ use pyo3::types::PyDict;
 #[pyo3(signature=(numbers, previous_positions, positions, omega, field, polarization=[0.,0.,1.], *,
     cutoff=4, ramp_steps=8, kernel=None, samples=33, max_iterations=80, tolerance=1e-9, mixing=0.35, phase=0., charge=0, uhf=0, params=None, scf_max_cycles=None,
     scf_energy_tol=None, scf_density_tol=None, scf_residual_tol=None, mixer=None,
-    etemp=None, solvent=None, solvent_params=None))]
+    etemp=None, solvent=None, solvent_params=None, cpcmx=None, cpcmx_mode=None, keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
 #[allow(clippy::too_many_arguments)]
 pub(in crate::python) fn floquet_branch_overlap<'py>(
     py: Python<'py>,
@@ -49,8 +49,13 @@ pub(in crate::python) fn floquet_branch_overlap<'py>(
     etemp: Option<f64>,
     solvent: Option<String>,
     solvent_params: Option<String>,
+    cpcmx: Option<String>,
+    cpcmx_mode: Option<String>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let (calc, left, scf) = molecular_setup(
+    let (calc, left, scf) = property_setup(
         &numbers,
         &previous_positions,
         charge,
@@ -65,6 +70,12 @@ pub(in crate::python) fn floquet_branch_overlap<'py>(
         Some(etemp.unwrap_or(0.)),
         solvent,
         solvent_params,
+        cpcmx,
+        cpcmx_mode,
+        Some("floquet_branch_overlap"),
+        keep_degenerate_state,
+        saddle_check.clone(),
+        descend_saddle,
     )?;
     let right =
         Molecule::with_charge_and_multiplicity(build_atoms(&numbers, &positions)?, charge, uhf + 1)

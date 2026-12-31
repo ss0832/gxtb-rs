@@ -339,6 +339,14 @@ pub fn feature_registry() -> &'static [FeatureSpec] {
             ase_name: Some("get_roks"),
             status: WIRED,
         },
+        // The Born–von Kármán torus of a k mesh, with stress and Hessian.
+        FeatureSpec {
+            id: "periodic-roks",
+            rust_entry: "integrals::periodic_roks",
+            python_name: Some("roks"),
+            ase_name: Some("get_roks"),
+            status: WIRED,
+        },
         FeatureSpec {
             id: "gks",
             rust_entry: "spin::generalized_ks::molecular_gks",
@@ -379,6 +387,13 @@ pub fn feature_registry() -> &'static [FeatureSpec] {
         FeatureSpec {
             id: "periodic-gks",
             rust_entry: "spin::generalized_ks::periodic_gks",
+            python_name: Some("gks"),
+            ase_name: Some("get_gks"),
+            status: WIRED,
+        },
+        FeatureSpec {
+            id: "gks-stress",
+            rust_entry: "spin::generalized_ks::periodic_gks_with_stress",
             python_name: Some("gks"),
             ase_name: Some("get_gks"),
             status: WIRED,
@@ -488,6 +503,14 @@ pub fn feature_registry() -> &'static [FeatureSpec] {
             rust_entry: "response::dynamic_polarizability::dynamic_polarizability",
             python_name: Some("dynamic_polarizability"),
             ase_name: Some("get_dynamic_polarizability"),
+            status: WIRED,
+        },
+        FeatureSpec {
+            // The same response at every frequency from one Krylov space.
+            id: "lanczos-spectrum",
+            rust_entry: "response::lanczos_spectrum::lanczos_spectrum",
+            python_name: Some("lanczos_spectrum"),
+            ase_name: Some("get_lanczos_spectrum"),
             status: WIRED,
         },
         // ---- design §9 spin response ------------------------------------------
@@ -695,8 +718,8 @@ pub fn feature_registry() -> &'static [FeatureSpec] {
         FeatureSpec {
             // NMR shielding tensors (design §8.3 (NMR integral families)): the non-stationary
             // 2n+1 on the field response U^B with PSO / pair-midpoint DSO / the
-            // GIAO cross term. Molecular orbital shielding with either a
-            // restricted or a collinear unrestricted reference.
+            // GIAO cross term, with a restricted or a collinear unrestricted
+            // reference. A bulk insulator gives the nuclei of one primitive cell.
             id: "nmr-shielding",
             rust_entry: "magnetic::nmr_shieldings",
             python_name: Some("nmr_shieldings"),
@@ -707,8 +730,9 @@ pub fn feature_registry() -> &'static [FeatureSpec] {
             // Wavefunction stability analysis (design §17 STAB): the lowest
             // electronic-Hessian eigenvalues per channel with verdicts, plus
             // the opt-in follow-into-the-basin mechanism (`follow_unstable` /
-            // `--stab-follow`; report-only by default). Molecular and
-            // Γ-point cells; UHF via the unrestricted channel.
+            // `--stab-follow`; report-only by default) and the spinor SCF
+            // of an external instability (`follow_external` /
+            // `--stab-follow-external`). Molecular and Γ-point cells.
             id: "stability",
             rust_entry: "response::stability::stabilize",
             python_name: Some("stability"),
@@ -803,7 +827,7 @@ pub fn feature_registry() -> &'static [FeatureSpec] {
         },
         FeatureSpec {
             id: "commensurate-magnetic-gamma-scf",
-            rust_entry: "magnetic::commensurate::periodic_magnetic_gamma_scf",
+            rust_entry: "magnetic::commensurate::periodic_magnetic_scf",
             python_name: Some("periodic_magnetic_gamma_scf"),
             ase_name: Some("get_periodic_magnetic_gamma_scf"),
             status: WIRED,
@@ -970,6 +994,13 @@ pub fn feature_registry() -> &'static [FeatureSpec] {
             rust_entry: "magnetic::magnetizability",
             python_name: Some("magnetizability"),
             ase_name: Some("get_magnetizability"),
+            status: WIRED,
+        },
+        FeatureSpec {
+            id: "magnetizability-gradient",
+            rust_entry: "magnetic::magnetizability_geometry_gradient",
+            python_name: Some("magnetizability_gradient"),
+            ase_name: Some("get_magnetizability_gradient"),
             status: WIRED,
         },
         FeatureSpec {
@@ -1245,6 +1276,24 @@ pub fn feature_registry() -> &'static [FeatureSpec] {
             ase_name: Some("get_hessian"),
             status: WIRED,
         },
+        // Forces, stress and relaxation of a cell on the NN-xTB energy:
+        // `--nn`, also with `--stress` / `--opt` / `--cell-opt`,
+        // `gxtb_rs.periodic_calculate(nn_model=)`, ASE energy/forces/stress.
+        FeatureSpec {
+            id: "nn-periodic",
+            rust_entry: "nn::consistent_periodic_calculate",
+            python_name: Some("periodic_calculate"),
+            ase_name: Some("optimize_periodic"),
+            status: WIRED,
+        },
+        // IR and Raman spectra on the NN-xTB energy.
+        FeatureSpec {
+            id: "nn-spectra",
+            rust_entry: "nn::consistent_vibrational_analysis",
+            python_name: Some("vibrational_spectra"),
+            ase_name: Some("get_vibrational_spectra"),
+            status: WIRED,
+        },
         // Forced UHF on a multiplicity-1 closed shell (broken-symmetry
         // M_s = 0). Registered: it was reachable from the CLI
         // (`--unrestricted`) and from `gxtb_rs.calculate(unrestricted=True)`
@@ -1397,6 +1446,13 @@ pub fn feature_registry() -> &'static [FeatureSpec] {
             // the phonon band path's ε∞ is still an INPUT (`--nac-epsilon` /
             // `get_phonon_band(epsilon=…)`) and does NOT consume this tensor.
             ase_name: Some("dielectric_tensor"),
+            status: WIRED,
+        },
+        FeatureSpec {
+            id: "quantum-metric",
+            rust_entry: "dfpt::quantum_metric::quantum_metric_report",
+            python_name: Some("quantum_metric"),
+            ase_name: Some("get_quantum_metric"),
             status: WIRED,
         },
         FeatureSpec {
@@ -1609,6 +1665,13 @@ pub fn feature_registry() -> &'static [FeatureSpec] {
             status: WIRED,
         },
         FeatureSpec {
+            id: "mixed-derivatives",
+            rust_entry: "response::slot_spec::mixed_derivatives",
+            python_name: Some("analytic_mixed_derivatives"),
+            ase_name: Some("get_analytic_mixed_derivatives"),
+            status: WIRED,
+        },
+        FeatureSpec {
             // Closed AND open shell: the open-shell frozen-kernel engine branch (per-spin legs on the
             // coupled UCPHF) is selected inside the library from the converged
             // reference, so the surfaces need no second name for it — `uhf=`
@@ -1772,6 +1835,13 @@ pub fn feature_registry() -> &'static [FeatureSpec] {
             status: WIRED,
         },
         FeatureSpec {
+            id: "ionic-two-component-excitations",
+            rust_entry: "virtual_orbitals::ionic_two_component_excitations",
+            python_name: Some("ionic_two_component_excitations"),
+            ase_name: Some("get_ionic_two_component_excitations"),
+            status: WIRED,
+        },
+        FeatureSpec {
             id: "ionic-mcd-curie",
             rust_entry: "magnetic::faraday_curie_with_options",
             python_name: Some("ionic_mcd_curie"),
@@ -1823,7 +1893,8 @@ pub fn feature_registry() -> &'static [FeatureSpec] {
         FeatureSpec {
             // EXAFS chi(k) and its R-space transform. The Debye-Waller
             // factor comes from this crate's OWN vibrations, which is the
-            // part a standalone EXAFS code cannot do.
+            // part a standalone EXAFS code cannot do: the molecular Hessian,
+            // or a crystal's phonons on a q grid.
             id: "exafs",
             rust_entry: "xafs::exafs_spectrum",
             python_name: Some("exafs"),
@@ -1907,7 +1978,7 @@ mod tests {
 
     /// `src/python.rs` as TEXT. Compiled in unconditionally so the gate runs
     /// on a default (no `python` feature) `cargo test` too — the wiring must
-    /// not silently rot in builds that do not compile the extension.
+    /// not silently go out of date in builds that do not compile the extension.
     const PYTHON_SOURCE: &str = include_str!("python.rs");
     /// The ASE calculator as TEXT (it is Python, so the Rust build never sees
     /// it otherwise).
@@ -2270,7 +2341,7 @@ mod tests {
                 panic!(
                     "gxtb_rs.pyi declares `def {name}(` TWICE (first {previous:?}); \
                      a type checker resolves the LAST one, so the earlier entry \
-                     is a silent lie about the surface"
+                     misstates the surface"
                 );
             }
             cursor = after;
@@ -2444,6 +2515,7 @@ mod tests {
         let _ = crate::output::orbitals::orbital_report_for_run;
         let _ = crate::output::orbitals::write_orbital_report_json;
         let _ = crate::dfpt::report::dielectric_tensor_report;
+        let _ = crate::dfpt::quantum_metric::quantum_metric_report;
         let _ = crate::dfpt::report::periodic_beta_report;
         let _ = crate::dfpt::field_raman::periodic_raman_report;
         let _ = crate::dfpt::report::dielectric_at_q_report;
@@ -2465,6 +2537,8 @@ mod tests {
         };
         let _ = crate::nn::consistent_calculate;
         let _ = crate::nn::consistent_analytic_hessian;
+        let _ = crate::nn::consistent_periodic_calculate;
+        let _ = crate::nn::consistent_vibrational_analysis;
         let _ = crate::features::feature_registry;
         let _ = crate::cli::run_cli;
         let _ = crate::response::raman::analytic_raman_tensor;
@@ -2509,6 +2583,7 @@ mod tests {
         // Wired (the three surface-wiring tracks of this delivery).
         let _ = crate::elastic::piezo::piezoelectric_tensor;
         let _ = crate::magnetic::magnetizability;
+        let _ = crate::magnetic::magnetizability_geometry_gradient;
         let _ = crate::magnetic::hypermagnetizability;
         let _ = crate::magnetic::cotton_mouton_hypermagnetizability;
         let _ = crate::magnetic::faraday_terms;
@@ -2521,12 +2596,14 @@ mod tests {
         let _ = crate::magnetic::nmr_shieldings;
         let _ = crate::magnetic::periodic::converse_nmr_shieldings_with_options;
         let _ = crate::response::dynamic_polarizability::dynamic_polarizability;
+        let _ = crate::response::lanczos_spectrum::lanczos_spectrum;
         // Wired (periodic DC, the DC stress, and the three
         // molecular ANALYTIC response tensors).
         let _ = crate::dc::periodic_dc_report;
         let _ = crate::dc::dc_stress_report;
         let _ = crate::response::hyper_raman::hyper_raman_report;
         let _ = crate::response::quartic_force::analytic_quartic_force_constants_report;
+        let _ = crate::response::slot_spec::mixed_derivatives;
         let _ = crate::response::cubic_force::analytic_cubic_force_constants_report;
         let _ = crate::response::cubic_force::analytic_cubic_force_constants_along;
         let _ = crate::response::cubic_force::analytic_cubic_force_constants_block;
@@ -2554,6 +2631,7 @@ mod tests {
         let _ = crate::virtual_orbitals::extended::extended_excited_gradient;
         let _ = crate::virtual_orbitals::extended::extended_excited_hessian;
         let _ = crate::virtual_orbitals::ionic_spin_orbit_excitations;
+        let _ = crate::virtual_orbitals::ionic_two_component_excitations;
         let _ = crate::magnetic::faraday_curie_with_options;
         let _ = crate::magnetic::molecular_faraday_curie;
         let _ = crate::virtual_orbitals::ionic_parent_excitations;
@@ -2567,7 +2645,7 @@ mod tests {
         // Registered NotWired (design §9.3 (the commensurate lab-frame spin spiral) and §8.6 §8.6 step 1).
         let _ = crate::spin::noncollinear::lab_frame_spiral_energy;
         let _ = crate::magnetic::synthetic_tb::orbital_magnetization_tb;
-        let _ = crate::magnetic::commensurate::periodic_magnetic_gamma_scf;
+        let _ = crate::magnetic::commensurate::periodic_magnetic_scf;
         let _ = crate::magnetic::periodic::projected_direct_nmr_shieldings;
         type FixedCellObjective = fn(&crate::Molecule) -> crate::Result<(f64, Vec<[f64; 3]>)>;
         type VariableCellObjective =
@@ -2587,6 +2665,8 @@ mod tests {
         let _ = crate::solvation::SolvationRequest::from_solvent_name as AlpbConstructor;
         let _ = crate::spin::generalized_ks::molecular_gks_with_soc;
         let _ = crate::spin::generalized_ks::periodic_gks;
+        let _ = crate::spin::generalized_ks::periodic_gks_with_stress;
+        let _ = crate::integrals::periodic_roks;
         let _ = crate::spin::generalized_ks::periodic_gks_orbital_magnetization;
         // Two rows name a FIELD rather than a function, so there is no path to
         // take. A never-called closure that touches the field still forces the
@@ -2802,6 +2882,8 @@ mod tests {
         let missing: Vec<&str> = registered
             .iter()
             .map(String::as_str)
+            // A name with an underscore is a hook of the module, not an export.
+            .filter(|name| !name.starts_with('_'))
             .filter(|name| !PYI_SOURCE.contains(&format!("def {name}(")))
             .collect();
         assert!(

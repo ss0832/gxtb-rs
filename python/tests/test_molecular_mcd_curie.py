@@ -9,6 +9,7 @@ from typing import TypedDict
 
 import numpy as np
 import pytest
+from _ase_native import in_atomic_units
 from gxtb_rs import gxtb_native
 from gxtb_rs import gxtb_rs as raw
 
@@ -69,6 +70,7 @@ def test_molecular_curie_native_ase_and_cli_match_pyo3(tmp_path):
     native = gxtb_native.molecular_mcd_curie(NUMBERS, GEOMETRY, params=PARAMS, **MODEL)
     atoms = ase.Atoms(numbers=NUMBERS, positions=GEOMETRY * Bohr)
     wrapped = GxTB(uhf=1, params=PARAMS).get_molecular_mcd_curie(atoms, **MODEL)
+    wrapped = in_atomic_units(wrapped, raw_result)
     expected = _spectral_rows(raw_result)
     assert native == raw_result
     np.testing.assert_allclose(

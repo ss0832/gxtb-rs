@@ -419,18 +419,180 @@ pub fn partition(molecule: &Molecule, options: &PartitionOptions) -> Result<Part
     Ok(partition)
 }
 
-/// `erf` by Abramowitz–Stegun 7.1.26 (|error| < 1.5e-7), which is plenty for a
-/// partition weight and avoids pulling in a dependency for one call.
+/// The error function. The Abramowitz–Stegun 7.1.26 rational fit used before
+/// v0.6.0 (|error| < 1.5e-7) is replaced by the crate's full-precision `erf`:
+/// the exact DC gradient differentiates the weight in closed form
+/// (`2/√π e^{−x²}`), which is the derivative of the true function and not of
+/// a fit, so the energy has to use the true function too.
 fn erf(x: f64) -> f64 {
-    let sign = if x < 0.0 { -1.0 } else { 1.0 };
-    let x = x.abs();
-    let t = 1.0 / (1.0 + 0.327_591_1 * x);
-    let y = 1.0
-        - (((((1.061_405_429 * t - 1.453_152_027) * t) + 1.421_413_741) * t - 0.284_496_736) * t
-            + 0.254_829_592)
-            * t
-            * (-x * x).exp();
-    sign * y
+    crate::formula::special::erf(x)
+}
+
+/// The derivative of one subsystem weight `w^α_A`: a sparse Cartesian
+/// gradient over the atoms it depends on, and its affine-strain derivative
+/// `∂w/∂ε_ab` (the same `x → (1+ε)x` convention as the stress).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct WeightGradient {
+    /// `(atom, ∂w/∂R_atom)`.
+    pub(crate) atoms: Vec<(usize, [f64; 3])>,
+    /// `∂w/∂ε_ab`.
+    pub(crate) strain: [[f64; 3]; 3],
+}
+
+impl WeightGradient {
+    fn add_distance(&mut self, molecule: &Molecule, a: usize, c: usize, coefficient: f64) {
+        if a == c || coefficient == 0.0 {
+            return;
+        }
+        let pa = molecule.atoms()[a].position;
+        let pc = molecule.atoms()[c].position;
+        let raw = [pa[0] - pc[0], pa[1] - pc[1], pa[2] - pc[2]];
+        let v = match molecule.cell() {
+            Some(cell) => cell.minimum_image_displacement(raw),
+            None => raw,
+        };
+        let d = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+        if d == 0.0 {
+            return;
+        }
+        let unit = [v[0] / d, v[1] / d, v[2] / d];
+        self.atoms.push((a, std::array::from_fn(|k| coefficient * unit[k])));
+        self.atoms.push((c, std::array::from_fn(|k| -coefficient * unit[k])));
+        for x in 0..3 {
+            for y in 0..3 {
+                self.strain[x][y] += coefficient * v[x] * v[y] / d;
+            }
+        }
+    }
+
+    fn add_scaled(&mut self, other: &WeightGradient, scale: f64) {
+        for &(atom, g) in &other.atoms {
+            self.atoms.push((atom, std::array::from_fn(|k| scale * g[k])));
+        }
+        for x in 0..3 {
+            for y in 0..3 {
+                self.strain[x][y] += scale * other.strain[x][y];
+            }
+        }
+    }
+}
+
+/// `∂w^α_A` for every subsystem `α` and member `A` of a SMOOTH partition, in
+/// the order of `subsystem.atoms`. Hard partitions return all zeros (their
+/// weights are locally constant). The subsystem membership and the argmin
+/// central atoms are held at the reference geometry: the weight is smooth
+/// wherever they do not switch, which is where a derivative exists at all.
+pub(crate) fn weight_gradients(
+    molecule: &Molecule,
+    options: &PartitionOptions,
+    partition: &Partition,
+) -> Vec<Vec<WeightGradient>> {
+    let subsystems = &partition.subsystems;
+    let empty = || {
+        subsystems
+            .iter()
+            .map(|s| vec![WeightGradient::default(); s.atoms.len()])
+            .collect::<Vec<_>>()
+    };
+    if matches!(options.kind, PartitionKind::Hard) {
+        return empty();
+    }
+    // nearest central atom of a subsystem: (distance, atom)
+    let nearest = |subsystem: &Subsystem, atom: usize| -> (f64, usize) {
+        subsystem
+            .central
+            .iter()
+            .map(|&c| (distance(molecule, atom, c), c))
+            .fold((f64::INFINITY, usize::MAX), |a, b| if b.0 < a.0 { b } else { a })
+    };
+    // raw r^α_A and its gradient
+    let raw: Vec<Vec<(f64, WeightGradient)>> = subsystems
+        .iter()
+        .enumerate()
+        .map(|(index, subsystem)| {
+            subsystem
+                .atoms
+                .iter()
+                .map(|&atom| {
+                    let (own, own_atom) = nearest(subsystem, atom);
+                    let (best_other, other_atom) = subsystems
+                        .iter()
+                        .enumerate()
+                        .filter(|(j, _)| *j != index)
+                        .map(|(_, other)| nearest(other, atom))
+                        .fold((f64::INFINITY, usize::MAX), |a, b| if b.0 < a.0 { b } else { a });
+                    let mut gradient = WeightGradient::default();
+                    if !best_other.is_finite() {
+                        return (1.0, gradient);
+                    }
+                    let denominator = own + best_other;
+                    if denominator <= 0.0 {
+                        return (1.0, gradient);
+                    }
+                    let mu = (own - best_other) / denominator;
+                    let dmu_down = 2.0 * best_other / (denominator * denominator);
+                    let dmu_db = -2.0 * own / (denominator * denominator);
+                    let (value, dr_down, dr_db) = match options.kind {
+                        PartitionKind::Becke { stiffness } => {
+                            let mut v = mu;
+                            let mut dv = 1.0;
+                            for _ in 0..stiffness.max(1) {
+                                dv *= 1.5 - 1.5 * v * v;
+                                v = 1.5 * v - 0.5 * v * v * v;
+                            }
+                            (0.5 * (1.0 - v), -0.5 * dv * dmu_down, -0.5 * dv * dmu_db)
+                        }
+                        PartitionKind::Erf { sigma } => {
+                            let width = sigma / denominator;
+                            if width <= 1.0e-12 {
+                                let w = (sigma / denominator).max(1.0e-12);
+                                (0.5 * (1.0 - erf(mu / w)), 0.0, 0.0)
+                            } else {
+                                // mu / width = (own − best_other) / sigma.
+                                let arg = (own - best_other) / sigma;
+                                let slope = -(-arg * arg).exp()
+                                    / (crate::formula::special::SQRT_PI * sigma);
+                                (0.5 * (1.0 - erf(mu / width)), slope, -slope)
+                            }
+                        }
+                        PartitionKind::Hard => unreachable!(),
+                    };
+                    gradient.add_distance(molecule, atom, own_atom, dr_down);
+                    gradient.add_distance(molecule, atom, other_atom, dr_db);
+                    (value, gradient)
+                })
+                .collect()
+        })
+        .collect();
+    let natoms = molecule.len();
+    let mut totals = vec![0.0f64; natoms];
+    let mut total_gradients = vec![WeightGradient::default(); natoms];
+    for (subsystem, row) in subsystems.iter().zip(raw.iter()) {
+        for (index, &atom) in subsystem.atoms.iter().enumerate() {
+            totals[atom] += row[index].0;
+            total_gradients[atom].add_scaled(&row[index].1, 1.0);
+        }
+    }
+    subsystems
+        .iter()
+        .zip(raw.iter())
+        .map(|(subsystem, row)| {
+            subsystem
+                .atoms
+                .iter()
+                .enumerate()
+                .map(|(index, &atom)| {
+                    let mut g = WeightGradient::default();
+                    let total = totals[atom];
+                    if total > 0.0 {
+                        g.add_scaled(&row[index].1, 1.0 / total);
+                        g.add_scaled(&total_gradients[atom], -row[index].0 / (total * total));
+                    }
+                    g
+                })
+                .collect()
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -644,5 +806,61 @@ pub fn parse_partition_kind(spec: &str) -> Result<PartitionKind> {
             "unknown smoothing kind '{other}'; expected 'becke' or 'erf' (--dc-smooth on the \n\
              CLI, smooth= on the Python/ASE surfaces)"
         ))),
+    }
+}
+
+#[cfg(test)]
+mod weight_gradient_tests {
+    use super::*;
+    use crate::molecule::Atom;
+
+    #[test]
+    fn smooth_weight_gradients_match_finite_differences() {
+        let mut atoms = Vec::new();
+        // Irregular spacing: an evenly spaced chain puts each oxygen at EXACTLY
+        // the same distance from its two neighbours' oxygens, a tie in the
+        // nearest-central argmin where the weight has a kink.
+        for index in 0..4 {
+            let x = index as f64 * 5.2 + 0.37 * (index * index) as f64;
+            atoms.push(Atom { atomic_number: 8, position: [x, 0.05 * index as f64, -0.143225] });
+            atoms.push(Atom { atomic_number: 1, position: [x + 0.1, 1.489554, 1.136548] });
+            atoms.push(Atom { atomic_number: 1, position: [x, -1.489554, 1.036548] });
+        }
+        let molecule = Molecule::new(atoms, 0).unwrap();
+        let options = PartitionOptions {
+            central_radius: 2.0 * ANGSTROM_TO_BOHR,
+            buffer_radius: 6.0 * ANGSTROM_TO_BOHR,
+            kind: PartitionKind::Erf { sigma: 8.0 },
+        };
+        let base = partition(&molecule, &options).unwrap();
+        let grads = weight_gradients(&molecule, &options, &base);
+        let h = 1e-5;
+        let mut worst = 0.0f64;
+        for coordinate in 0..3 * molecule.len() {
+            let shift = |s: f64| {
+                let mut a = molecule.atoms().to_vec();
+                a[coordinate / 3].position[coordinate % 3] += s;
+                partition(&Molecule::new(a, 0).unwrap(), &options).unwrap()
+            };
+            let (p, m) = (shift(h), shift(-h));
+            for (sub, subsystem) in base.subsystems.iter().enumerate() {
+                assert_eq!(p.subsystems[sub].atoms, subsystem.atoms);
+                for k in 0..subsystem.atoms.len() {
+                    let fd = (p.subsystems[sub].weights[k] - m.subsystems[sub].weights[k]) / (2.0 * h);
+                    let analytic: f64 = grads[sub][k]
+                        .atoms
+                        .iter()
+                        .filter(|(atom, _)| *atom == coordinate / 3)
+                        .map(|(_, g)| g[coordinate % 3])
+                        .sum();
+                    if (fd - analytic).abs() > 1e-7 {
+                        eprintln!("subsystem {sub} member {k} (atom {}) coordinate {coordinate}: fd {fd:.10e} analytic {analytic:.10e}", subsystem.atoms[k]);
+                    }
+                    worst = worst.max((fd - analytic).abs());
+                }
+            }
+        }
+        eprintln!("worst weight-gradient error {worst:.3e}");
+        assert!(worst < 1e-7);
     }
 }

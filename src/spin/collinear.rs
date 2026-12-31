@@ -43,7 +43,7 @@
 //! # The two refusals
 //!
 //! * a PERIODIC state — [`local_spin_susceptibility`] needs a PER-SPIN band
-//!   stack and the k-point SCF of this crate is closed-shell only, so the
+//!   response, which is not built on the unrestricted k-point SCF, so the
 //!   refusal names periodic open-shell response rather than routing a periodic density through the
 //!   molecular UCPHF (the mistake `hessian::analytic_hessian_report` already
 //!   guards against);
@@ -365,9 +365,8 @@ fn missing(what: &str) -> GxtbError {
 /// The two refusals design §9.1 fixes, in one place so no entry point can skip
 /// one of them.
 ///
-/// * a PERIODIC cell — the per-spin Bloch/k stack does not exist (the k-point
-///   SCF is closed-shell only, `integrals::cycle_build`), so there is no
-///   periodic per-spin propagator to solve on. Routing a periodic density
+/// * a PERIODIC cell — this response is not built on the per-spin Bloch
+///   states of the unrestricted k-point SCF. Routing a periodic density
 ///   through the molecular UCPHF is exactly the mistake
 ///   `hessian::analytic_hessian_report` already guards against;
 /// * `kT > 0` — a fractional filling makes the response an OCCUPATION
@@ -376,9 +375,9 @@ fn refuse_unsupported_reference(generated: &GeneratedScfState) -> Result<()> {
     if generated.scc_potential.molecule.cell().is_some() {
         return Err(GxtbError::NotImplemented {
             feature: "the collinear spin response of a PERIODIC state. The deliverable needs a \
-                      PER-SPIN band stack, and the k-point SCF of this crate is closed-shell \
-                      only, so no periodic per-spin propagator exists to solve on; the response \
-                      would have to route a periodic density through the MOLECULAR UCPHF, which \
+                      response on the PER-SPIN bands of the unrestricted k-point SCF, which is \
+                      not built; it \
+                      would otherwise have to route a periodic density through the MOLECULAR UCPHF, which \
                       is the silently-wrong answer this refusal exists to prevent"
                 .to_string(),
             stage: "periodic open-shell response (design §0.3 open-shell policy; design §15 'periodic open-shell DFPT')"

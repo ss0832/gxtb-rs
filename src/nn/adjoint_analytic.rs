@@ -623,6 +623,7 @@ pub fn energy_gradient_hybrid(
         fraction,
         analytic,
         None,
+        &|_| true,
     )
 }
 
@@ -641,6 +642,30 @@ pub fn energy_gradient_hybrid_from_state(
     shifts: &NnParameterShifts,
     fraction: f64,
 ) -> Result<NnParameterShifts> {
+    energy_gradient_hybrid_of_classes(
+        calculator,
+        molecule,
+        base_options,
+        state,
+        shifts,
+        fraction,
+        &|_| true,
+    )
+}
+
+/// [`energy_gradient_hybrid_from_state`] for a caller that will contract the
+/// slopes with a chain that is zero for some classes: a class for which
+/// `wanted` is `false` may be left at zero. The columns this module derives
+/// from the converged state are filled whatever `wanted` says.
+pub(crate) fn energy_gradient_hybrid_of_classes(
+    calculator: &GxtbCalculator,
+    molecule: &Molecule,
+    base_options: &GeneratedScfOptions,
+    state: &GeneratedScfState,
+    shifts: &NnParameterShifts,
+    fraction: f64,
+    wanted: &dyn Fn(&str) -> bool,
+) -> Result<NnParameterShifts> {
     let analytic = analytic_energy_gradient_from_state(calculator, molecule, state, shifts)?;
     finish_hybrid(
         calculator,
@@ -650,6 +675,7 @@ pub fn energy_gradient_hybrid_from_state(
         fraction,
         analytic,
         Some(state),
+        wanted,
     )
 }
 
@@ -672,13 +698,9 @@ pub fn energy_gradient_hybrid_from_state(
 /// probes per slot, which is the whole of the measured `1 + 14·nat` SCF cost
 /// of an `--nn` single point.
 ///
-/// # Why the cell still differences them
-///
-/// `adjoint_jet` refuses a periodic cell BY NAME (its `Direction::Param` seed
-/// has no periodic descriptor legs), while this module's own eleven do support
-/// one. Under a cell the four therefore stay on the difference, which is the
-/// honest fallback rather than a silent zero, and the periodic jet adjoint is
-/// design §11 (periodic NN-xTB)'s remaining work.
+/// A cell takes the same route: the Route-A seed walks the image sums of the
+/// descriptors with the shifted radii and electronegativities.
+#[allow(clippy::too_many_arguments)]
 fn finish_hybrid(
     calculator: &GxtbCalculator,
     molecule: &Molecule,
@@ -687,51 +709,42 @@ fn finish_hybrid(
     fraction: f64,
     analytic: NnParameterShifts,
     state: Option<&GeneratedScfState>,
+    wanted: &dyn Fn(&str) -> bool,
 ) -> Result<NnParameterShifts> {
-    // Mirrors `adjoint_jet`'s own refusal condition rather than matching its
-    // error text: under a cell the jet columns do not exist, so they stay on
-    // the difference.
-    let jet = if molecule.cell().is_some() {
-        None
-    } else {
-        // The jet route REQUIRES the options to carry the same shift table as
-        // the state, because its frozen functional reads the shifted
-        // parameter view through them — `base_options` here is the unshifted
-        // base, the caller having installed the shifts into its own clone
-        // before converging. Handing it `base_options` is refused by name,
-        // which is how this precondition was found rather than assumed.
-        let mut jet_options = base_options.clone();
-        jet_options.nn_shifts = Some(Arc::new(shifts.clone()));
-        Some(match state {
-            // The converged state the caller already holds: the jet columns
-            // then cost NO additional SCF solve at all.
-            Some(state) => super::adjoint_jet::jet_energy_gradient_from_state(
-                calculator,
-                molecule,
-                &jet_options,
-                state,
-                shifts,
-            )?,
-            // No state in hand: `jet_energy_gradient` converges one itself —
-            // still ONE solve against the `14·nat` it replaces.
-            None => {
-                super::adjoint_jet::jet_energy_gradient(calculator, molecule, &jet_options, shifts)?
-            }
-        })
+    // The jet route REQUIRES the options to carry the same shift table as the
+    // state, because its frozen functional reads the shifted parameter view
+    // through them.
+    let mut jet_options = base_options.clone();
+    jet_options.nn_shifts = Some(Arc::new(shifts.held_fixed()));
+    let jet = match state {
+        // The converged state the caller already holds: the jet columns then
+        // cost NO additional SCF solve at all.
+        Some(state) => super::adjoint_jet::jet_energy_gradient_of_classes(
+            calculator,
+            molecule,
+            &jet_options,
+            state,
+            shifts,
+            wanted,
+        )?,
+        // No state in hand: `jet_energy_gradient` converges one itself —
+        // still ONE solve against the `14·nat` it replaces.
+        None => {
+            super::adjoint_jet::jet_energy_gradient(calculator, molecule, &jet_options, shifts)?
+        }
     };
     let remaining: Vec<&'static str> = super::registry::implemented_classes()
         .map(|entry| entry.id)
         .filter(|id| !ANALYTIC_CLASSES.contains(id))
-        .filter(|id| jet.is_none() || !super::adjoint_jet::JET_ADJOINT_CLASSES.contains(id))
+        .filter(|id| !super::adjoint_jet::JET_ADJOINT_CLASSES.contains(id))
+        .filter(|id| wanted(id))
         .collect();
     let mut gradient = super::adjoint::loss_gradient_with(shifts, fraction, &remaining, |probe| {
         super::adjoint::energy_at(calculator, molecule, base_options, probe)
     })?;
-    if let Some(jet) = jet {
-        for id in super::adjoint_jet::JET_ADJOINT_CLASSES {
-            if let Some(values) = jet.raw(id) {
-                gradient.set(id, values.to_vec())?;
-            }
+    for id in super::adjoint_jet::JET_ADJOINT_CLASSES {
+        if let Some(values) = jet.raw(id) {
+            gradient.set(id, values.to_vec())?;
         }
     }
     for id in ANALYTIC_CLASSES {

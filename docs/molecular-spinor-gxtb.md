@@ -35,9 +35,51 @@ curvatures only when their span agrees with the occupied–virtual projections
 of the global SU(2) spin generators. An unexplained degeneracy or a negative
 orbital curvature raises an error. The result includes the number of
 removed spin rotations, the smallest remaining orbital curvature, and
-the antisymmetry measured before Cartesian symmetrization. The orbital
-response uses a dense stability matrix. Iterated basis charges, CPCM/CPCM-X,
-and orbital magnetic fields are outside the domain.
+the antisymmetry measured before Cartesian symmetrization. A linear radical
+can also have zero curvatures from a spatial degeneracy, such as the π hole
+of OH. The Hessian continues when no perturbation couples to them. The
+orbital response uses a dense stability matrix. Iterated basis charges and
+orbital magnetic fields are outside the domain.
+
+## Convergence and stability
+
+The fixed-point iteration hands over to a second-order minimization near the
+solution. At zero temperature the step is a trust-region Newton step in the
+occupied–virtual rotations. At a finite temperature the unknown is one
+Hermitian matrix `η`, with the density change `δP = R∘η` given by the Fermi
+divided differences `R`. This form needs no division by a vanishing Fermi
+slope. The conjugate gradients use the metric of `R`, and an energy increase
+or a negative curvature shortens the step.
+
+A converged state can be a saddle point. With `follow_spinor_instabilities`
+(`--gks-follow-instabilities`, `follow_instabilities=True`) a Davidson
+iteration finds the lowest eigenvalue of the second variation. A value below
+`−10⁻⁴` starts a descent along its mode, at most six times. The report gives
+the lowest eigenvalue of the final state in Hartree at zero temperature and
+in units of the Fermi metric at a finite temperature, and the number of
+descents. The option is off by default because it can change the state that
+the initial texture selects. It finds the nearest lower state, and a stable
+local minimum above the global one stays where it is.
+
+Stretched triplet O₂ (4.2 bohr) moves from −150.04959778 to
+−150.16269391 Eh in one descent. A periodic OH chain with spin–orbit
+coupling at `kT = 0.02 Eh` on `[2, 1, 1]` converges in 42 cycles, where the
+earlier iteration took 314 to 416.
+
+## Fields, solvents and electric response
+
+A static electric field, ALPB and CPCM-X enter through the charge density.
+The `scf` and `electrostatic` modes of CPCM-X are variational, so the
+gradient and the Hessian include them. The `post-scf` mode adds its
+restoring energy at the converged density. Its gradient follows the relaxed
+charges, and its Hessian is refused because it needs the second-order charge
+response.
+
+A molecular reference reports its dipole moment. The Hessian solve carries
+the three field directions as further right-hand sides. It returns the static
+polarizability, the atomic polar tensors `dμ/dR` and the harmonic IR
+intensities of the same reference, also with spin–orbit coupling and at a
+finite temperature.
 
 ## Electronic temperature and spin–orbit coupling
 
@@ -83,6 +125,13 @@ magnetic periodic seed, the optional Pulay history extrapolates the full
 complex Fock using the unmixed fixed-point residual. A Bloch solve of the
 trial Fock preserves Hermiticity, translation and electron count throughout
 the extrapolation.
+
+The analytic stress `σ = (1/V) dA/dε` differentiates the energy at a fixed
+set of lattice images. The orbitals respond only through the metric term
+`−Tr(W S_ε)`. The dispersion energy ends at sharp radii, as in the reference
+program, so a strain that moves an image across a radius changes the energy
+by a small step. A finite difference over such a step differs from the
+analytic value by about `10⁻⁹` to `10⁻⁸ Eh/bohr³`.
 
 Energies and Cartesian derivatives are per primitive cell. The derivatives
 hold the lattice fixed and repeat each requested atomic displacement in
@@ -177,7 +226,8 @@ basis polynomial trace.
 
 - Rust exposes `spin::generalized_ks::molecular_gks` and
   `spin::generalized_ks::molecular_gks_hessian`, including `_with_soc`
-  variants. `periodic_gks` takes the primitive `Molecule` with a lattice,
+  variants. `MolecularGksHessian::electric` holds the electric response.
+  `periodic_gks_with_stress` adds the stress. `periodic_gks` takes the primitive `Molecule` with a lattice,
   an optional grid in `GeneratedScfOptions`, and `GksDerivativeOrder`.
   Call `result.spin_weights()` on the molecular reference or
   `result.supercell_spin_weights()` for the finite periodic system.
@@ -188,18 +238,24 @@ basis polynomial trace.
   `--etemp K` is in kelvin. `--gks-soc` takes an explicit SOC source via
   `--soc-zeta` or `--soc-model`. Periodic cells accept `--kpoints NX NY NZ`.
   Use `--pbc` to supply or confirm the periodic axes of the XYZ lattice.
+  `--gks-stress` adds the stress of a cell, `--gks-follow-instabilities` the
+  stability analysis, and `--gks --opt` optimizes a molecule on this surface.
   `--mixer` selects the collinear SCF mixer used to prepare the spinor seed.
 - Python `gxtb_native.gks(numbers, positions, order=2)` accepts positions
   in bohr. Orders 0, 1, and 2 return the total energy, gradient, and Hessian
   through that order. `spin_rotations` is a sequence of axis-angle rows.
   Pass `spin_weights=True` for the fraction and quality fields. Use `etemp`
   in kelvin and one of `soc_zeta` with `soc_provenance` or `soc_model`.
-  Periodic input uses `cell` in bohr, `pbc`, and `kpoints`.
+  Periodic input uses `cell` in bohr, `pbc`, and `kpoints`, and
+  `stress=True` adds the stress. `efield`, `solvent` and `cpcmx` select the
+  environment of a molecule, and `follow_instabilities=True` the stability
+  analysis.
 - ASE `GxTB().get_gks(atoms, order=2)` accepts positions through an ASE
-  `Atoms` object and returns the native report. Energy, gradient and
-  Cartesian Hessian are in Hartree, Hartree/bohr and Hartree/bohr². The same
-  `spin_weights=True` flag enables the spin analysis. Periodic axes and
-  the lattice come from `Atoms` and the k mesh from `GxTB(kpts=...)`.
+  `Atoms` object and returns the report in eV and angstrom, with the unit of
+  each converted field in `ase_units`. The same `spin_weights=True`,
+  `stress=True` and `follow_instabilities=True` flags apply. Periodic axes and
+  the lattice come from `Atoms`, the k mesh from `GxTB(kpts=...)`, and the
+  field and solvents from the calculator.
 
 ```python
 from ase import Atoms
@@ -239,8 +295,15 @@ H₃ starts from 120° site rotations. Its maximum local moment cross product
 is 0.724 e², it has three spin rotation zero modes, and its smallest physical
 orbital curvature is 0.0194 Eh. Both spin rotations and rigid spatial
 rotations are tested. The OH doublet is a control with a separate orbital
-degeneracy. Its Hessian request raises a diagnostic for the additional
-zero mode.
+degeneracy.
+
+`tests/gks_scope.rs` checks the stress, the electric response, the solvents,
+the convergence of difficult cases and the descent from an unstable state.
+The largest errors were `8 × 10⁻¹¹ e bohr` for the dipole moment,
+`4 × 10⁻⁹ bohr³` for the polarizability, `9 × 10⁻¹⁰ e` for the polar tensors
+and `2 × 10⁻¹¹ Eh/bohr` for the gradient with post-SCF CPCM-X. The Hessian with
+post-SCF CPCM-X equals the collinear one without spin–orbit coupling to
+`5 × 10⁻¹² Eh/bohr²` (`tests/cpcmx_post_references.rs`).
 
 The spin projection recovers the exact weights of a closed-shell singlet,
 a one-electron doublet, two orthogonal antiparallel spins (half singlet and

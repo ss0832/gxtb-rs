@@ -10,6 +10,7 @@ from typing import Any
 
 import numpy as np
 import pytest
+from _ase_native import in_atomic_units
 from ase import Atoms
 from gxtb_rs import gxtb_native
 from gxtb_rs.gxtb_ase import Bohr, GxTB
@@ -52,6 +53,7 @@ def test_complete_electric_tensors_used_by_the_floquet_comparison() -> None:
         ),
     ]:
         assert native["converged"] and ase["converged"]
+        ase = in_atomic_units(ase, native)
         expected = np.asarray(reference[key])
         order = expected.ndim - 1
         # The driven-density calculation extrapolates four finite amplitudes.

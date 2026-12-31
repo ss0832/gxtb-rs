@@ -1630,13 +1630,24 @@ pub(crate) fn frozen_density_hessian_with_shared(
                 density,
                 step,
             )?,
-            Some(_) => crate::response::strain_frozen::aes_cartesian_hessian_jet(
-                calculator,
+            Some(_) => match super::periodic::aes_second::aes_periodic_hessian(
+                parameters,
                 molecule,
                 scf_options,
+                &context,
                 density,
                 multipoles,
-            )?,
+                buffers,
+            )? {
+                Some(hessian) => hessian,
+                None => crate::response::strain_frozen::aes_cartesian_hessian_jet(
+                    calculator,
+                    molecule,
+                    scf_options,
+                    density,
+                    multipoles,
+                )?,
+            },
             None => match shared.and_then(|s| s.aes.as_ref()) {
                 Some(block) => block.clone(),
                 None => super::moment::aes_frozen_density_hessian_analytic(
@@ -2346,7 +2357,7 @@ impl D4SRevBundle {
                 // ★ The caller's molecular convention is an INFINITE pair
                 // cutoff (every pair is in range for a finite molecule), which
                 // cannot generate a lattice image set. The periodic energy path
-                // uses `D4_SCF_PAIR_CUTOFF` (60 bohr), so the Hessian must use
+                // uses `D4_SCF_PAIR_CUTOFF`, so the Hessian must use
                 // the same window or it would differentiate a different sum.
                 let periodic_cutoff = if pair_cutoff.is_finite() {
                     pair_cutoff
@@ -2421,7 +2432,7 @@ impl DispersionSecondDerivatives for D4SRevBundle {
         &self,
         molecule: &Molecule,
         parameter_store: &crate::parameters::ParameterStore,
-        step: f64,
+        _step: f64,
     ) -> Result<Matrix> {
         let frequencies = self
             .frequencies
@@ -2432,37 +2443,24 @@ impl DispersionSecondDerivatives for D4SRevBundle {
             .as_ref()
             .or(self.reference_tables.as_ref())
             .ok_or_else(|| GxtbError::MissingParameter("d4 reference tables".to_string()))?;
-        let model_options = self.model_update_options.clone().unwrap_or_default();
-        // the periodic Γ Hessian work: the image-summed triple walk, mirroring the production
-        // periodic ATM energy path (ordered (i,j,k) with 1/6, per-pair image
-        // neighbour lists, the same k==j/same-image skip and r_jk cutoff).
-        match molecule.cell() {
-            Some(cell) => {
-                let triple_cutoff = crate::diagnostics::parse_or(
-                    "DIAG_D4_TRIPLE_CUTOFF_PBC",
-                    crate::formula::D4_ATM_TRIPLE_CUTOFF,
-                );
-                super::frozen_d4atm_molecular::d4_atm_periodic_frozen_density_hessian(
-                    molecule,
-                    cell,
-                    parameter_store,
-                    frequencies,
-                    tables,
-                    self.parameters,
-                    triple_cutoff,
-                    step,
-                )
-            }
-            None => super::frozen_d4atm_molecular::d4_atm_molecular_frozen_density_hessian(
-                molecule,
-                parameter_store,
-                frequencies,
-                tables,
-                self.parameters,
-                &model_options,
-                step,
-            ),
-        }
+        // The cutoffs of the energy.
+        let cutoff = if molecule.cell().is_some() {
+            crate::diagnostics::parse_or(
+                "DIAG_D4_TRIPLE_CUTOFF_PBC",
+                crate::formula::D4_ATM_TRIPLE_CUTOFF,
+            )
+        } else {
+            let options = self.model_update_options.clone().unwrap_or_default();
+            options.triple_cutoff.min(options.pair_cutoff)
+        };
+        super::frozen_d4atm_molecular::d4_atm_frozen_hessian(
+            molecule,
+            parameter_store,
+            frequencies,
+            tables,
+            self.parameters,
+            cutoff,
+        )
     }
 }
 

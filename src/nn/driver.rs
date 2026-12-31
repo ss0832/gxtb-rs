@@ -47,30 +47,18 @@
 //! Ewald / softmin kernels of [`super::kernel_hubbard`] — for all eleven
 //! mechanism-A classes, so [`install_shifts`] accepts a cell.
 //!
-//! What remains refused, and where:
+//! [`consistent_calculate`] assembles the FORCE of that surface under a cell,
+//! as in a molecule: every slope comes from the converged state. The product
+//! is gated against a difference of the NN-consistent energy in
+//! `tests/nn_periodic_force.rs`. [`consistent_periodic_calculate`] adds the
+//! stress of the same surface at no further SCF. An open-shell cell takes both
+//! from [`super::following`].
 //!
-//!  * a **k-point stack** and an **open-shell periodic state**, refused by
-//!    name inside [`super::adjoint_analytic`] rather than by a blanket "no
-//!    cell" here: every leg contracts a REAL Γ density against a real-space
-//!    image sum;
-//!  * [`consistent_calculate`]'s **periodic force**, refused here: the two
-//!    factors of the chain rule are each gated under a cell, their PRODUCT is
-//!    not (see the refusal's own text).
+//! Second and higher derivatives are those of [`super::path`]: the analytic
+//! drivers of the crate, given shifts that follow the structure.
 //!
-//! **Wiring note.** `python/gxtb_rs/gxtb_ase.py` carries its OWN periodic
-//! `--nn` refusal string rather than routing through this driver, so the ASE
-//! surface stays molecular until design §11c updates it; the Rust library entry
-//! point is open now.
-//!
-//! # The Hessian, and the refused combinations
-//!
-//! * `--hessian` (analytic, MOLECULAR): the full `3N × 3N` Hessian of the
-//!   deployed energy, network chain included — [`super::hessian`]
-//!   (`consistent_analytic_hessian`). Refused under a cell.
-//! * `--dc`: the interaction between per-atom shifts and subsystem partitioning
-//!   is not validated.
-//! * `--anharm`: it needs the third and fourth nuclear derivatives of the
-//!   NN-xTB energy, which are not implemented (the second derivative is).
+//! `--dc` stays refused: the interaction between per-atom shifts and subsystem
+//! partitioning is not validated.
 
 use std::sync::Arc;
 
@@ -120,6 +108,35 @@ pub fn with_model(
     Ok((result, state, shifts))
 }
 
+/// The network's part of the gradient at a converged state: `(∂E/∂Δp)(dΔp/dR)`
+/// and, for a model with a density head, `∂E_den/∂R` at the converged
+/// populations, added to `correction`; `virial` takes the strain derivative of
+/// both.
+pub(crate) fn network_chain(
+    model: &NnModel,
+    molecule: &Molecule,
+    cache: &super::model::ForwardCache,
+    slopes: &NnParameterShifts,
+    shifts: &NnParameterShifts,
+    state: &GeneratedScfState,
+    correction: &mut [[f64; 3]],
+    virial: &mut [[f64; 3]; 3],
+) -> Result<()> {
+    let populations = match shifts.density() {
+        Some(functional) => Some((functional, super::train::atomic_populations(state)?)),
+        None => None,
+    };
+    let point = populations
+        .as_ref()
+        .map(|(functional, (charges, moments))| super::model::DensityPoint {
+            functional,
+            charges,
+            moments,
+            factors: None,
+        });
+    model.backward_geometry_at(molecule, cache, slopes, point, correction, virial)
+}
+
 /// The gradient CONSISTENT with the NN energy surface:
 /// `dE/dR = ∂E/∂R|_Δp + Σ_slots (∂E/∂Δp)·(dΔp/dR)`.
 ///
@@ -150,7 +167,8 @@ pub fn consistent_calculate(
     Arc<NnParameterShifts>,
     f64,
 )> {
-    consistent_calculate_routed(calculator, model, molecule, scf_options, true, None)
+    consistent_calculate_routed(calculator, model, molecule, scf_options, true, None, false)
+        .map(ConsistentPoint::into_parts)
 }
 
 /// One network forward pass WITH its reverse-pass cache, kept for
@@ -201,7 +219,16 @@ pub fn consistent_calculate_prepared(
 )> {
     let prepared =
         prepared.filter(|prepared| prepared.molecule == *molecule && prepared.model == *model);
-    consistent_calculate_routed(calculator, model, molecule, scf_options, true, prepared)
+    consistent_calculate_routed(
+        calculator,
+        model,
+        molecule,
+        scf_options,
+        true,
+        prepared,
+        false,
+    )
+    .map(ConsistentPoint::into_parts)
 }
 
 /// [`consistent_calculate`] on the MATERIALIZED state (every `3N` derivative
@@ -218,7 +245,8 @@ pub fn consistent_calculate_materialized(
     Arc<NnParameterShifts>,
     f64,
 )> {
-    consistent_calculate_routed(calculator, model, molecule, scf_options, false, None)
+    consistent_calculate_routed(calculator, model, molecule, scf_options, false, None, false)
+        .map(ConsistentPoint::into_parts)
 }
 
 /// Whether [`consistent_calculate`] takes the streamed route for this request:
@@ -239,53 +267,84 @@ fn streams_consistently(
         })
 }
 
-fn consistent_calculate_routed(
+/// A point on the NN-xTB energy surface.
+pub struct ConsistentPoint {
+    /// Energies and the consistent gradient.
+    pub result: CalculationResult,
+    /// The SCF state converged with the shifts installed.
+    pub state: GeneratedScfState,
+    /// The shifts predicted for the geometry.
+    pub shifts: Arc<NnParameterShifts>,
+    /// The largest gradient component the moving shifts contribute, Eh/bohr.
+    pub chain_max: f64,
+    /// `(1/V) ∂E/∂ε`, Eh/bohr³, when it was asked for.
+    pub stress: Option<[[f64; 3]; 3]>,
+}
+
+impl ConsistentPoint {
+    fn into_parts(
+        self,
+    ) -> (
+        CalculationResult,
+        GeneratedScfState,
+        Arc<NnParameterShifts>,
+        f64,
+    ) {
+        (self.result, self.state, self.shifts, self.chain_max)
+    }
+}
+
+/// Energy, gradient and stress of a cell on the NN surface from one
+/// calculation: [`consistent_calculate`] plus the analytic stress at fixed
+/// shifts and the shifts' own strain response, which the network's reverse
+/// sweep yields beside the position one.
+///
+/// # Errors
+/// As [`consistent_calculate`]; no cell; the standalone OFX exchange, whose
+/// stress is only differenced ([`consistent_periodic_stress`]).
+pub fn consistent_periodic_calculate(
+    calculator: &GxtbCalculator,
+    model: &NnModel,
+    molecule: &Molecule,
+    scf_options: GeneratedScfOptions,
+) -> Result<ConsistentPoint> {
+    if standalone_ofx(&scf_options) {
+        return Err(GxtbError::InvalidInput(
+            "the standalone OFX exchange has no analytic stress; take \
+             nn::consistent_periodic_stress"
+                .to_string(),
+        ));
+    }
+    consistent_calculate_routed(calculator, model, molecule, scf_options, true, None, true)
+}
+
+fn standalone_ofx(options: &GeneratedScfOptions) -> bool {
+    options.include_ofx && !(options.include_mfx && options.include_mfx_bocorr)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn consistent_calculate_routed(
     calculator: &GxtbCalculator,
     model: &NnModel,
     molecule: &Molecule,
     scf_options: GeneratedScfOptions,
     allow_streaming: bool,
     prepared: Option<PreparedForward>,
-) -> Result<(
-    CalculationResult,
-    GeneratedScfState,
-    Arc<NnParameterShifts>,
-    f64,
-)> {
+    stress: bool,
+) -> Result<ConsistentPoint> {
+    let mut scf_options = scf_options;
+    if molecule.cell().is_some() && molecule.spin_multiplicity() != 1 {
+        scf_options.kpoint_grid = None;
+        return super::following::open_shell_cell(
+            calculator, model, molecule, &scf_options, stress,
+        );
+    }
     if molecule.cell().is_some() {
-        // The FORCE path stays refused, and the reason has moved AGAIN — it is
-        // now the only factor left ungated.
-        //
-        // What IS available under a cell: `Δp` and the position VJP `dΔp/dR`
-        // (design §11 (periodic NN-xTB), gated by
-        // `tests/nn_periodic.rs::the_periodic_position_vjp_matches_an_arbitrated_central_difference`);
-        // `∂E/∂R|_Δp`, the ordinary periodic gradient with the shifts
-        // installed; and — since the periodic NN-xTB follow-up — the periodic
-        // `∂E/∂Δp` of `nn::adjoint_analytic`, gated per class against the
-        // re-converged periodic SCF in `tests/nn_periodic_adjoint.rs`.
-        //
-        // What is NOT gated is their PRODUCT: nothing yet compares the
-        // assembled periodic `dE/dR = ∂E/∂R|_Δp + Σ(∂E/∂Δp)(dΔp/dR)` against a
-        // difference of the NN-CONSISTENT periodic energy, and a chain rule
-        // whose two factors are each right can still be summed over the wrong
-        // atom index under a cell (the VJP's per-atom rows are primitive-cell
-        // rows; the gradient's are supercell rows) with every shape matching.
-        // A force that integrates nothing is exactly what this driver exists to
-        // prevent, so this is a statement about the input with a working
-        // alternative (fixed shifts through `install_shifts` / `with_model`,
-        // whose gradient is the ordinary periodic one) — design §15(h2).
-        return Err(GxtbError::InvalidInput(
-            "the NN-CONSISTENT periodic gradient is not gated yet. Under a cell the network's \
-             dΔp/dR is available and gated (design §11 (periodic NN-xTB)), and ∂E/∂Δp is now the PERIODIC \
-             adjoint of nn::adjoint_analytic (the periodic NN-xTB follow-up) — but their contraction \
-             dE/dR = ∂E/∂R|_Δp + Σ (∂E/∂Δp)(dΔp/dR) has no periodic cross gate against a \
-             difference of the NN-consistent energy, so a per-atom index mismatch between the \
-             primitive-cell VJP rows and the supercell gradient rows would pass every shape \
-             check. A periodic single point and a periodic FIXED-shift gradient both work \
-             (nn::install_shifts / nn::with_model); gating this product is the analytic force-loss adjoint periodic \
-             step"
-                .to_string(),
-        ));
+        scf_options.kpoint_grid = None;
+    } else if crate::solvation::cpcmx_post::requested(&scf_options) {
+        return post_scf_solvated_point(
+            calculator, model, molecule, &scf_options, allow_streaming, prepared,
+        );
     }
     let (shifts, cache) = match prepared {
         Some(prepared) => (prepared.shifts, prepared.cache),
@@ -294,10 +353,10 @@ fn consistent_calculate_routed(
             (Arc::new(shifts), cache)
         }
     };
-    let mut scf_options = scf_options;
     scf_options.include_derivative_buffers = true;
     let mut options = scf_options.clone();
     options.nn_shifts = Some(shifts.clone());
+    let stress_options = stress.then(|| options.clone());
     let (mut result, state, energy_slopes) =
         if allow_streaming && streams_consistently(calculator, molecule, &options) {
             let (result, state, _, captured) =
@@ -320,22 +379,51 @@ fn consistent_calculate_routed(
             (result, state, slopes)
         } else {
             let (result, state) = calculator.calculate_with_generated_state(molecule, options)?;
-            // All molecular parameter classes use analytic energy slopes from
-            // this converged state. The historical hybrid API name is
-            // retained; its analytic refusal set is empty for the supported
-            // classes.
-            let slopes = super::adjoint_analytic::energy_gradient_hybrid_from_state(
+            // Every class uses analytic energy slopes from this converged
+            // state. A class whose output does not depend on the geometry has
+            // a chain that is an exact zero and is not asked for.
+            let slopes = super::adjoint_analytic::energy_gradient_hybrid_of_classes(
                 calculator,
                 molecule,
                 &scf_options,
                 &state,
                 &shifts,
                 super::adjoint::DEFAULT_RAW_STEP,
+                &|id| !model.class_is_rigid(id),
             )?;
             (result, state, slopes)
         };
     let mut correction = vec![[0.0f64; 3]; molecule.len()];
-    model.backward_positions(molecule, &cache, &energy_slopes, &mut correction)?;
+    let mut virial = [[0.0; 3]; 3];
+    network_chain(
+        model,
+        molecule,
+        &cache,
+        &energy_slopes,
+        &shifts,
+        &state,
+        &mut correction,
+        &mut virial,
+    )?;
+    let stress = match stress_options {
+        None => None,
+        Some(options) => {
+            let cell = molecule.cell().ok_or_else(|| {
+                GxtbError::InvalidInput("a stress needs a periodic cell".to_string())
+            })?;
+            let mut stress = crate::calculator::periodic_analytic_stress_from_state(
+                calculator, molecule, &options, &state,
+            )?;
+            for a in 0..3 {
+                for b in 0..3 {
+                    // The outputs are rotation invariants, so their strain
+                    // derivative is symmetric up to round-off.
+                    stress[a][b] += 0.5 * (virial[a][b] + virial[b][a]) / cell.volume();
+                }
+            }
+            Some(stress)
+        }
+    };
 
     let mut largest = 0.0f64;
     for (target, step) in result.gradient.iter_mut().zip(correction.iter()) {
@@ -344,14 +432,202 @@ fn consistent_calculate_routed(
             largest = largest.max(step[axis].abs());
         }
     }
-    Ok((result, state, shifts, largest))
+    Ok(ConsistentPoint {
+        result,
+        state,
+        shifts,
+        chain_max: largest,
+        stress,
+    })
 }
 
-/// Atoms whose element the model was never trained on.
+/// [`consistent_calculate_routed`] with post-SCF CPCM-X.
 ///
-/// These fall back to baseline g-xTB. Reporting them matters: a run in which
-/// most of the molecule is outside the model's coverage is a run whose "NN-xTB"
-/// label is mostly untrue, and nothing in the energy would say so.
+/// The slopes of the energy along the shifts assume a stationary energy, and
+/// `E_c[P_c] + ΔG(q[P_c])` is not stationary in the density. The gradient of
+/// the restoring part, network chain included, is therefore the slope of the
+/// self-consistent model's gradient in the strength of `ΔG`
+/// ([`crate::solvation::restoring_strength`]). Energy and dipole moment come
+/// from the post-SCF model itself; the state is the conductor's.
+fn post_scf_solvated_point(
+    calculator: &GxtbCalculator,
+    model: &NnModel,
+    molecule: &Molecule,
+    options: &GeneratedScfOptions,
+    allow_streaming: bool,
+    prepared: Option<PreparedForward>,
+) -> Result<ConsistentPoint> {
+    use crate::solvation::restoring_strength;
+    let point = |options: GeneratedScfOptions, prepared| {
+        consistent_calculate_routed(
+            calculator, model, molecule, options, allow_streaming, prepared, false,
+        )
+    };
+    let mut total = point(restoring_strength::conductor(options), prepared)?;
+    let slope = restoring_strength::slope(options, |options| {
+        Ok(point(options.clone(), None)?.result.gradient.concat())
+    })?;
+    restoring_strength::add_to(total.result.gradient.iter_mut().flatten(), &slope.values);
+    let mut energy_options = crate::calculator::energy_only_options(options);
+    energy_options.nn_shifts = Some(total.shifts.clone());
+    let (fixed, _) = calculator.calculate_with_generated_state(molecule, energy_options)?;
+    total.result.energy = fixed.energy;
+    total.result.dipole = fixed.dipole;
+    crate::diagnostics::warning_sink::emit(&restoring_strength::note("NN-xTB gradient", &slope));
+    Ok(total)
+}
+
+/// The energy of a structure on the NN surface: the shifts are predicted for
+/// THIS geometry, then one energy-only SCF is converged with them.
+///
+/// # Errors
+/// Anything the network or the SCF returns, an unconverged SCF included.
+pub fn consistent_energy(
+    calculator: &GxtbCalculator,
+    model: &NnModel,
+    molecule: &Molecule,
+    scf_options: &GeneratedScfOptions,
+) -> Result<f64> {
+    let mut options = crate::calculator::energy_only_options(scf_options);
+    options.nn_shifts = Some(Arc::new(model.predict(molecule)?));
+    // The complete energy: the entropy of the occupations and the post-SCF
+    // free energy of a solvent are added after the SCF.
+    let (result, state) = calculator.calculate_with_generated_state(molecule, options)?;
+    crate::calculator::require_converged_probe(&state, "NN-xTB energy")?;
+    Ok(result.energy.total())
+}
+
+/// The stress `σ_αβ = (1/V) ∂E/∂ε_αβ` of a cell on the NN surface:
+/// [`consistent_periodic_calculate`]'s, or for the standalone OFX exchange the
+/// central difference of [`consistent_periodic_stress_numerical`] with
+/// `strain_step`.
+///
+/// # Errors
+/// As the route taken.
+pub fn consistent_periodic_stress(
+    calculator: &GxtbCalculator,
+    model: &NnModel,
+    molecule: &Molecule,
+    scf_options: &GeneratedScfOptions,
+    strain_step: f64,
+) -> Result<[[f64; 3]; 3]> {
+    if molecule.cell().is_none() || standalone_ofx(scf_options) {
+        return consistent_periodic_stress_numerical(
+            calculator,
+            model,
+            molecule,
+            scf_options,
+            strain_step,
+        );
+    }
+    let point = consistent_periodic_calculate(calculator, model, molecule, scf_options.clone())?;
+    point
+        .stress
+        .ok_or_else(|| GxtbError::InvalidInput("the NN-xTB point returned no stress".to_string()))
+}
+
+/// The stress as the central difference of [`consistent_energy`] over the six
+/// symmetric strains: twelve SCFs, the shifts predicted again at every
+/// strained cell.
+///
+/// # Errors
+/// No cell, a step that is not positive, or an unconverged probe.
+pub fn consistent_periodic_stress_numerical(
+    calculator: &GxtbCalculator,
+    model: &NnModel,
+    molecule: &Molecule,
+    scf_options: &GeneratedScfOptions,
+    strain_step: f64,
+) -> Result<[[f64; 3]; 3]> {
+    if molecule.cell().is_none() {
+        return Err(GxtbError::InvalidInput(
+            "the stress of the NN-xTB energy needs a periodic cell".to_string(),
+        ));
+    }
+    crate::calculator::stress_of_energy(molecule, strain_step, true, &|strained, label| {
+        consistent_energy(calculator, model, strained, scf_options)
+            .map_err(|error| crate::calculator::probe_error(error, label))
+    })
+}
+
+/// The ROKS energy and its gradient CONSISTENT with the NN surface, as
+/// [`consistent_calculate`] for the unrestricted one: the shifts of this
+/// geometry, `∂E/∂R|_Δp` at the ROKS densities, and `(∂E/∂Δp)(dΔp/dR)`. The
+/// ROKS energy is stationary in its orbitals (and occupations), so its slope
+/// along a parameter is the explicit one at the ROKS densities with the ROKS
+/// weighted density `W`, which the converged state carries. The last entry is
+/// the largest component of the chain term.
+///
+/// # Errors
+/// A cell; anything the ROKS gradient or the network returns.
+pub fn consistent_roks_calculate(
+    calculator: &GxtbCalculator,
+    model: &NnModel,
+    molecule: &Molecule,
+    scf_options: GeneratedScfOptions,
+    gradient_tolerance: f64,
+) -> Result<(
+    crate::integrals::RoksReference,
+    crate::integrals::RoksGradient,
+    Arc<NnParameterShifts>,
+    f64,
+)> {
+    if molecule.cell().is_some() {
+        return Err(GxtbError::InvalidInput(
+            "the NN-consistent ROKS gradient is molecular, like the unrestricted one".to_string(),
+        ));
+    }
+    let (shifts, cache) = model.forward(molecule, true)?;
+    let shifts = Arc::new(shifts);
+    let mut options = scf_options;
+    options.include_derivative_buffers = true;
+    options.nn_shifts = Some(shifts.clone());
+    let (generated, reference) = crate::integrals::restricted_open_shell_reference(
+        calculator,
+        molecule,
+        &options,
+        gradient_tolerance,
+        crate::integrals::RoksDriver::Both,
+    )?;
+    if !reference.converged {
+        return Err(GxtbError::InvalidInput(format!(
+            "NN-consistent ROKS gradient: the reference did not converge (max |g| {:.3e})",
+            reference.gradient_max
+        )));
+    }
+    let (mut gradient, state) =
+        crate::integrals::roks::roks_gradient_at_reference(calculator, &generated, &reference)?;
+    let slopes = super::adjoint_analytic::energy_gradient_hybrid_from_state(
+        calculator,
+        molecule,
+        &options,
+        &state,
+        &shifts,
+        super::adjoint::DEFAULT_RAW_STEP,
+    )?;
+    let mut correction = vec![[0.0; 3]; molecule.len()];
+    network_chain(
+        model,
+        molecule,
+        &cache,
+        &slopes,
+        &shifts,
+        &state,
+        &mut correction,
+        &mut [[0.0; 3]; 3],
+    )?;
+    let mut largest = 0.0_f64;
+    for (target, step) in gradient.gradient.iter_mut().zip(&correction) {
+        for axis in 0..3 {
+            target[axis] += step[axis];
+            largest = largest.max(step[axis].abs());
+        }
+    }
+    Ok((reference, gradient, shifts, largest))
+}
+
+/// Atoms whose element the model was never trained on. They keep the
+/// parameters of g-xTB. [`coverage_warning`] says so to the user.
 pub fn uncovered_atoms(model: &NnModel, molecule: &Molecule) -> Vec<usize> {
     (0..molecule.len())
         .filter(|&atom| {
@@ -360,6 +636,42 @@ pub fn uncovered_atoms(model: &NnModel, molecule: &Molecule) -> Vec<usize> {
                 .contains(&molecule.atoms()[atom].atomic_number)
         })
         .collect()
+}
+
+/// What a user has to know when `elements` (one atomic number per atom) holds
+/// elements the model was not trained on: which ones, and what becomes of them
+/// and of the atoms beside them. Nothing in the energy would say so.
+pub fn coverage_warning(model: &NnModel, elements: &[u8]) -> Option<String> {
+    let outside: Vec<u8> = elements
+        .iter()
+        .copied()
+        .filter(|element| !model.covered_elements.contains(element))
+        .collect();
+    if outside.is_empty() {
+        return None;
+    }
+    let mut kinds = outside.clone();
+    kinds.sort_unstable();
+    kinds.dedup();
+    let names: Vec<String> = kinds
+        .iter()
+        .map(|&z| {
+            crate::molecule::element_symbol(z).map_or_else(|| format!("Z={z}"), str::to_string)
+        })
+        .collect();
+    let rest = if outside.len() == elements.len() {
+        "the result is that of g-xTB without the model"
+    } else {
+        "the other atoms are corrected as if these were absent, which can be better or worse than \
+         no correction, so compare with g-xTB without the model"
+    };
+    Some(format!(
+        "{} of {} atoms are of elements this model was not trained on ({}): they keep the \
+         parameters of g-xTB, and {rest}",
+        outside.len(),
+        elements.len(),
+        names.join(", ")
+    ))
 }
 
 #[cfg(test)]
@@ -394,62 +706,6 @@ mod tests {
         let store =
             crate::parameters::ParameterStore::from_path("data/parameters").expect("parameters");
         GxtbCalculator::new(store)
-    }
-
-    /// Where the periodic line sits after the periodic NN-xTB follow-up: the ENERGY path
-    /// takes a cell, the CONSISTENT FORCE does not, and the force's refusal
-    /// names the one thing that is still ungated.
-    ///
-    /// Three claims, each a separate way the lift could have gone wrong:
-    ///
-    ///  * [`install_shifts`] ACCEPTS a cell and really installs the shifts —
-    ///    the periodic adjoint legs exist, so a blanket refusal here would
-    ///    now be withholding a working feature;
-    ///  * [`consistent_calculate`] still refuses, and its message names the
-    ///    UNGATED PRODUCT rather than the molecular `∂E/∂Δp` it used to name —
-    ///    a refusal whose stated reason has become false is worse than no
-    ///    refusal, because the next reader believes it;
-    ///  * `NnModel::predict` handles the same cell, which is what the message
-    ///    points a caller at.
-    #[test]
-    fn the_periodic_energy_path_is_open_and_the_consistent_force_is_not() {
-        let model = NnModel::new(Architecture::lite(), 1).expect("model");
-        let mut molecule = water();
-        molecule.set_cell(Some(
-            crate::periodic::Lattice::new([[20.0, 0.0, 0.0], [0.0, 20.0, 0.0], [0.0, 0.0, 20.0]])
-                .expect("cell"),
-        ));
-        let mut options = GeneratedScfOptions::default();
-        let installed = install_shifts(&model, &molecule, &mut options)
-            .expect("design §11 (periodic NN-xTB) follow-up: the periodic ENERGY path is open");
-        assert!(
-            options.nn_shifts.is_some(),
-            "install_shifts must leave the table on the options it was handed"
-        );
-        assert_eq!(installed.atom_count(), molecule.len());
-
-        // The periodic NN-xTB deliverable: the network itself handles the cell.
-        let shifts = model
-            .predict(&molecule)
-            .expect("design §11 (periodic NN-xTB): the network's graph is periodic");
-        assert!(
-            shifts.max_abs().is_finite(),
-            "the periodic prediction is not finite"
-        );
-
-        let calc = calculator();
-        let error = consistent_calculate(&calc, &model, &molecule, GeneratedScfOptions::default())
-            .expect_err("the consistent periodic force is not gated yet")
-            .to_string();
-        assert!(
-            error.contains("not gated") && error.contains("dΔp/dR"),
-            "the consistent-force refusal must name the UNGATED PRODUCT, not the molecular \
-             ∂E/∂Δp it used to name: {error}"
-        );
-        assert!(
-            !error.contains("MOLECULAR H0"),
-            "the old reason is false now that the periodic legs exist: {error}"
-        );
     }
 
     /// An untrained model leaves the energy EXACTLY unchanged.
@@ -610,6 +866,7 @@ mod tests {
                 readout_mode: crate::nn::model::ReadoutMode::FinalIndependent,
                 avg_neighbors: 4.0,
                 global_heads: true,
+                density_head: false,
             },
             5,
         )
@@ -795,7 +1052,55 @@ mod tests {
         }
     }
 
-    /// An open-shell system is where `spin_scale` must bite.
+    /// The ROKS gradient follows the shifts of the geometry: its chain term is
+    /// not negligible, and the sum is the difference of the shifted energy.
+    #[test]
+    fn the_roks_force_follows_the_network_shifts() {
+        let calc = calculator();
+        let at = |step: [f64; 2]| {
+            let atoms = [
+                (6, [0.0, 0.0, 0.0]),
+                (1, [0.0, 1.881 + step[0], 0.780]),
+                (1, [0.0945, -1.881, 0.780 + step[1]]),
+            ]
+            .map(|(atomic_number, position)| Atom {
+                atomic_number,
+                position,
+            });
+            Molecule::with_charge_and_multiplicity(atoms.to_vec(), 0, 3).expect("methylene")
+        };
+        let model = calibrated_lite(&at([0.0; 2]), &[1, 6], 0.3);
+        let mut options = GeneratedScfOptions::default();
+        options.scf.energy_tolerance = 1.0e-13;
+        options.scf.density_tolerance = 1.0e-11;
+        options.scf.residual_tolerance = 1.0e-10;
+        let run = |step: [f64; 2]| {
+            super::consistent_roks_calculate(&calc, &model, &at(step), options.clone(), 1.0e-10)
+                .expect("ROKS under the network")
+        };
+        let (_, gradient, _, largest) = run([0.0; 2]);
+        assert!(largest > 1.0e-7, "vacuous: chain term {largest:.3e}");
+        for (index, analytic) in [gradient.gradient[1][1], gradient.gradient[2][2]]
+            .into_iter()
+            .enumerate()
+        {
+            let difference = |h: f64| {
+                let mut step = [0.0; 2];
+                step[index] = h;
+                let plus = run(step).1.energy_total;
+                step[index] = -h;
+                (plus - run(step).1.energy_total) / (2.0 * h)
+            };
+            let numeric = (4.0 * difference(2.0e-3) - difference(4.0e-3)) / 3.0;
+            eprintln!(
+                "ROKS under the network: chain term {largest:.3e}, error {:.3e}",
+                (numeric - analytic).abs()
+            );
+            assert!((numeric - analytic).abs() < 3.0e-8);
+        }
+    }
+
+    /// An open-shell system is where `spin_scale` must matter.
     ///
     /// The closed-shell gate above proves it is inert there; this proves it is
     /// not inert everywhere, which is the other half of the claim.
@@ -840,5 +1145,24 @@ mod tests {
              reaching the spin coupling",
             (shifted - baseline).abs()
         );
+    }
+
+    /// The warning names the elements once each, counts atoms, and tells apart a
+    /// structure with trained atoms from one without.
+    #[test]
+    fn the_coverage_warning_names_what_is_outside_the_training() {
+        let mut model = NnModel::new(Architecture::lite(), 0).expect("model");
+        model.covered_elements = vec![1, 8, 17];
+        let warning = |elements: &[u8]| coverage_warning(&model, elements);
+        assert_eq!(warning(&[8, 1, 1]), None);
+        assert_eq!(warning(&[]), None);
+        let mixed = warning(&[22, 17, 17, 9, 17, 22]).expect("warning");
+        assert!(mixed.starts_with("3 of 6 atoms"), "{mixed}");
+        assert!(mixed.contains("(F, Ti)"), "{mixed}");
+        assert!(mixed.contains("as if these were absent"), "{mixed}");
+        let alone = warning(&[9, 9]).expect("warning");
+        assert!(alone.starts_with("2 of 2 atoms"), "{alone}");
+        assert!(alone.contains("g-xTB without the model"), "{alone}");
+        assert!(!alone.contains("other atoms"), "{alone}");
     }
 }

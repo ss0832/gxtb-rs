@@ -30,7 +30,34 @@ pub struct KPoint {
     pub weight: f64,
 }
 
-/// Fold a Γ-centered grid onto its TIME-REVERSAL irreducible set.
+/// The number of points `N₁·N₂·N₃` of a grid, or of cells of a supercell.
+///
+/// # Errors
+/// [`GxtbError::InvalidInput`] when the product leaves the range of `usize`.
+/// An unchecked product wraps in a release build, and the loops over the grid
+/// would then outgrow the storage reserved for it.
+pub(crate) fn grid_points(divisions: [usize; 3]) -> Result<usize> {
+    divisions
+        .into_iter()
+        .try_fold(1usize, |total, n| total.checked_mul(n))
+        .ok_or_else(|| {
+            GxtbError::InvalidInput(format!(
+                "a grid of {divisions:?} divisions has more points than can be counted"
+            ))
+        })
+}
+
+/// An empty vector with room for `count` items, or a refusal instead of an
+/// abort when the memory cannot be had.
+pub(crate) fn reserve_points<T>(count: usize) -> Result<Vec<T>> {
+    let mut storage = Vec::new();
+    storage.try_reserve_exact(count).map_err(|error| {
+        GxtbError::InvalidInput(format!("cannot allocate {count} grid entries: {error}"))
+    })?;
+    Ok(storage)
+}
+
+/// Fold a k grid onto its TIME-REVERSAL irreducible set.
 ///
 /// For a system with no magnetic field the Hamiltonian obeys `H(−k) = H(k)*`,
 /// so `ε_n(−k) = ε_n(k)` and `P(−k) = P(k)*`. The real-space density sum
@@ -44,23 +71,28 @@ pub struct KPoint {
 /// reduction: it silently misweights Γ (always present on a Γ-centered grid)
 /// and every zone-boundary point, giving a wrong density with no error.
 ///
-/// Returns the kept points in their original order, weights renormalized to 1.
+/// Works for both kinds of [`KGridKind`]. A Monkhorst–Pack grid with an even
+/// division has its points halfway between the multiples of `1/N`, so the
+/// lookup uses multiples of `1/(2N)`, which hold every point of either kind.
+///
+/// Returns the kept points in their original order. The total weight is that
+/// of the input.
 pub fn time_reversal_reduce(kpoints: &[KPoint], grid: [usize; 3]) -> Vec<KPoint> {
-    // Index the grid by its INTEGER fractional coordinates, so the `−k` lookup
-    // is exact rather than a float comparison with a tolerance.
+    // Index the grid by its INTEGER coordinates in units of `1/(2N)`, so the
+    // `−k` lookup is exact rather than a float comparison with a tolerance.
     let index_of = |k: &KPoint| -> [i64; 3] {
         let mut indices = [0i64; 3];
         for axis in 0..3 {
-            let divisions = grid[axis] as f64;
+            let divisions = 2.0 * grid[axis] as f64;
             let raw = (k.fractional[axis] * divisions).round() as i64;
-            indices[axis] = raw.rem_euclid(grid[axis] as i64);
+            indices[axis] = raw.rem_euclid(2 * grid[axis] as i64);
         }
         indices
     };
     let negate = |indices: [i64; 3]| -> [i64; 3] {
         let mut out = [0i64; 3];
         for axis in 0..3 {
-            out[axis] = (-indices[axis]).rem_euclid(grid[axis] as i64);
+            out[axis] = (-indices[axis]).rem_euclid(2 * grid[axis] as i64);
         }
         out
     };
@@ -119,10 +151,10 @@ pub fn kpoint_grid(lattice: &Lattice, grid: [usize; 3], kind: KGridKind) -> Resu
             )));
         }
     }
-    let total = grid[0] * grid[1] * grid[2];
+    let total = grid_points(grid)?;
     let weight = 1.0 / total as f64;
     let reciprocal = lattice.reciprocal();
-    let mut kpoints = Vec::with_capacity(total);
+    let mut kpoints = reserve_points(total)?;
     for n1 in 0..grid[0] {
         for n2 in 0..grid[1] {
             for n3 in 0..grid[2] {
@@ -243,6 +275,51 @@ mod time_reversal_tests {
         assert_eq!(reduced[0].fractional, [0.0, 0.0, 0.0]);
         assert!((reduced[0].weight - 1.0 / 3.0).abs() < 1.0e-15);
         assert!((reduced[1].weight - 2.0 / 3.0).abs() < 1.0e-15);
+    }
+
+    /// Every kept point of a Monkhorst–Pack grid carries the weight of itself
+    /// and of its exact negative. An even division places the points at half
+    /// multiples of `1/N`; rounding those to whole multiples paired
+    /// `(−3/8, −1/8)` with `(−3/8, +1/8)`, which is not its time reverse.
+    #[test]
+    fn monkhorst_pack_grids_pair_each_point_with_its_negative() {
+        for grid in [[2, 1, 1], [4, 1, 1], [4, 4, 1], [2, 2, 2], [4, 3, 2], [3, 3, 3]] {
+            let full = kpoint_grid(&cubic(8.0), grid, KGridKind::MonkhorstPack).expect("grid");
+            let reduced = time_reversal_reduce(&full, grid);
+            // `f(k) = cos(2πk·n) + i sin(2πk·n)`: time reversal conjugates it,
+            // so the reduced sum of the real part equals the full sum.
+            for n in [[1, 0, 0], [0, 1, 0], [1, 1, 0], [1, -1, 0], [2, 1, 1], [1, 2, -1]] {
+                let real = |points: &[KPoint]| -> f64 {
+                    points
+                        .iter()
+                        .map(|k| {
+                            let phase: f64 =
+                                (0..3).map(|axis| k.fractional[axis] * f64::from(n[axis])).sum();
+                            k.weight * (2.0 * std::f64::consts::PI * phase).cos()
+                        })
+                        .sum()
+                };
+                assert!(
+                    (real(&full) - real(&reduced)).abs() < 1.0e-14,
+                    "grid {grid:?}, n {n:?}: {} against {}",
+                    real(&full),
+                    real(&reduced)
+                );
+            }
+            let expected = (full.len() + full.iter().filter(|k| k.fractional == [0.0; 3]).count())
+                .div_ceil(2);
+            assert_eq!(reduced.len(), expected, "grid {grid:?}");
+        }
+    }
+
+    #[test]
+    fn a_grid_beyond_the_address_space_is_refused() {
+        // 2^22 · 2^21 · 2^21 = 2^64 wraps to zero, 2^21 · 2^21 · 2^21 does not wrap.
+        for grid in [[1 << 22, 1 << 21, 1 << 21], [1 << 21; 3], [usize::MAX, 1, 2]] {
+            for kind in [KGridKind::GammaCentered, KGridKind::MonkhorstPack] {
+                assert!(kpoint_grid(&cubic(8.0), grid, kind).is_err(), "{grid:?}");
+            }
+        }
     }
 
     /// Weight conservation is the invariant that must hold for EVERY grid, and

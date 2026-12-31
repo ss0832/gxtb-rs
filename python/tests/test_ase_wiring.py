@@ -11,7 +11,7 @@ The ASE surface has two halves and both are checked here:
 The methods are thin delegations, so the assertions that matter are (a) the
 ``Atoms`` → (numbers, positions in Bohr, cell in Bohr) conversion is right, (b)
 a periodic feature given a molecule (or a molecular feature given a cell) is
-REFUSED with a clear message rather than silently computing nonsense, and (c)
+REFUSED with a clear message rather than computing a wrong value without a message, and (c)
 the numbers match the native surface exactly — design §11c (the surface-parity gate) (c).
 """
 
@@ -780,7 +780,6 @@ def test_write_molden_refuses_a_cell(hydrogen_atoms, tmp_path):
 @pytest.mark.parametrize(
     ("method", "cause"),
     [
-        ("get_excitations", "molecular-only"),
         ("get_polarizability", "molecular-only"),
         ("get_vibrational_spectra", "molecular-only"),
         ("get_orbitals", "molecular-only"),

@@ -122,8 +122,8 @@ use super::shifts::NnParameterShifts;
 /// ∂γ/∂w = −N D⁻² ∂D/∂w = N e^{−ar} / (w² D²)
 /// ```
 ///
-/// The `r = 0` short circuit mirrors the value kernel's, which returns `0`
-/// there and therefore has a zero `w` derivative too.
+/// At `r = 0` the kernel is `α w` and this is `α`, the onsite weight the
+/// callers use for two shells of one atom.
 pub fn mfx_offsite_gamma_deriv_w(
     r: f64,
     w: f64,
@@ -133,7 +133,7 @@ pub fn mfx_offsite_gamma_deriv_w(
     k0: f64,
     k1: f64,
 ) -> f64 {
-    if r == 0.0 || w == 0.0 {
+    if w == 0.0 {
         return 0.0;
     }
     let a = k0 + k1 * r0;
@@ -156,7 +156,7 @@ pub fn mfx_offsite_gamma_deriv_w(
 /// `½√(U_b/U_a)` at `ξ = 1` (geometric) — the two special cases the value
 /// function short-circuits. Returns `0` on the non-positive inputs where the
 /// value function itself returns `NaN`, so a dead shell contributes nothing
-/// instead of poisoning the whole gradient.
+/// instead of entering the whole gradient.
 pub fn avg_mfx_hardness_deriv_first(u_a: f64, u_b: f64, xi: f64) -> f64 {
     if !u_a.is_finite() || !u_b.is_finite() || !xi.is_finite() || u_a <= 0.0 || u_b <= 0.0 {
         return 0.0;

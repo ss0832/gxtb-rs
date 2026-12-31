@@ -34,7 +34,7 @@
 //! It is EXACT on every `s`–`s` block and only there. The first-order defect
 //! is `(1/2c) R_μν × [⟨μ|r|ν⟩ − R_mid S_μν]`, and for two `s` Gaussians the
 //! bracket is `(P − R_mid) S` with `P` the Gaussian product centre, which
-//! lies ON the `R_μν` axis — so the cross product kills it identically.
+//! lies ON the `R_μν` axis — so the cross product removes it identically.
 //! (More sharply: `u · R = θ_μν` for EVERY point `R` on that axis, `u` being
 //! `(1/2c)(B × R_μν)`, so the choice of reference point on the axis is not an
 //! approximation at all.) What the evaluation drops is the part of
@@ -97,7 +97,7 @@
 //! | 1st/2nd/3rd/4th-order charge, `λ(q)`, D4, repulsion, solvation, external `E` | functions of the phased populations only | `P_eff` theorem |
 //! | AES atomic multipoles and their Fock | `Θ ∘ (moment blocks)` | `P_eff` theorem |
 //! | shell-potential channels (`vsh`, the OFX `λ` response) | `½(v_μ+v_ν) (Θ∘S)_μν` | `P_eff` theorem |
-//! | unified exchange (`S·P·S` chains) | every `S` slot phased, `ᵀ → †` | genuinely complex, [`super::scf_complex::complex_unified_exchange`] |
+//! | unified exchange (`S·P·S` chains) | every `S` slot phased, closed with `stage + stage†` | genuinely complex, [`super::scf_complex::complex_unified_exchange`] |
 //! | ACP projector | `Θ_{μP} Θ_{Pν}` (a THREE-centre phase) | genuinely complex, [`super::scf_complex::PhasedAcpProjectors`] |
 //! | `T^mag` | `Θ ∘ (t⁽¹⁾ + t⁽²⁾)` | this module |
 //!
@@ -155,9 +155,9 @@
 //! [`MagneticFieldScf`] (whose `breakdown.magnetic` IS the field's
 //! contribution, alongside `converged` / `residual` / `warnings`) out.
 //!
-//! PBC is REFUSED by name, not approximated: a uniform `B` breaks lattice
-//! translation (the magnetic translation group), so there is no Bloch
-//! Hamiltonian at all (design §8.4).
+//! A periodic cell is refused here: a uniform `B` of arbitrary strength breaks
+//! lattice translation (the magnetic translation group). A commensurate flux
+//! is served by `commensurate::periodic_magnetic_scf`.
 //!
 //! ## Conventions CHOSEN here (named, because a gate does not pin them)
 //!
@@ -226,8 +226,8 @@
 use crate::error::{GxtbError, Result};
 use crate::formula::diatomic::spherical_shell_size;
 use crate::integrals::{
-    AesMomentParity, GeneratedSccPotential, GeneratedSccVariables, GeneratedScfOptions,
-    GeneratedScfState, build_aes_atomic_multipoles_with_parity,
+    AesMomentBlockCache, AesMomentParity, GeneratedSccPotential, GeneratedSccVariables,
+    GeneratedScfOptions, GeneratedScfState, build_aes_atomic_multipoles_with_parity,
 };
 use crate::magnetic::full_phase::{FullOperatorBlocks, FullOperatorDefect};
 
@@ -331,7 +331,7 @@ pub struct MagneticFieldOptions {
     /// physical term with a separate declared convention (see
     /// [`spin_zeeman_operator`]), and switching it off is what makes its
     /// effect MEASURABLE rather than assumed. It is identically zero for a
-    /// restricted reference (`N_α = N_β`), so the flag only bites open-shell.
+    /// restricted reference (`N_α = N_β`), so the flag only matters open-shell.
     pub include_spin_zeeman: bool,
 }
 
@@ -1093,6 +1093,94 @@ pub struct MagneticGeometrySeeds {
     /// single [`Self::pair_local_fock`] describes the whole pair-local
     /// derivative.
     pub spin: Option<MagneticSpinSeeds>,
+    /// The second operator channel of [`LondonPhaseModel::FullOperator`],
+    /// `None` under the pair-midpoint phase.
+    pub full_operator: Option<MagneticOperatorSeeds>,
+}
+
+/// The seeds that only the operator-valued London phase has.
+///
+/// Its pair-local energy depends on BOTH effective densities,
+/// `E = ⟨P_eff, Re W⟩ + ⟨P_eff′, Im W⟩ + …`, so there is a second real-slot
+/// Fock `F^I = ∂E/∂P_eff′` next to [`MagneticGeometrySeeds::pair_local_fock`],
+/// and with `∂P_eff′/∂θ = −P_eff` the pair-local phase adjoint is
+/// `F^R ∘ P_eff′ − F^I ∘ P_eff`. The operator factors `W` themselves move with
+/// the nuclei. Their energy adjoint is the shell-potential map
+/// [`Self::shell_map`] applied to the effective densities, the multipole
+/// potentials, and the exchange and ACP adjoints of the common seeds.
+#[derive(Clone, Debug)]
+pub struct MagneticOperatorSeeds {
+    /// `F^I = ∂E/∂P_eff′`, real antisymmetric, of the shared pair-local part.
+    pub imaginary_fock: Matrix,
+    /// `∂E/∂P_eff′^σ` for the two spin channels of an open-shell evaluation.
+    pub spin_imaginary_focks: Option<[Matrix; 2]>,
+    /// The operator factors `W` of this evaluation.
+    pub blocks: FullOperatorBlocks,
+    /// `C_μν`, with `C ∘ W^S` the shared shell-potential Fock.
+    pub(crate) shell_map: Matrix,
+    /// The α and β spin-polarization counterparts of [`Self::shell_map`].
+    pub(crate) spin_shell_maps: Option<[Matrix; 2]>,
+    /// Atomic multipole potentials acting on the AES moment factors.
+    pub(crate) aes_potentials: Vec<crate::formula::AesAtomicMultipolePotential>,
+    /// Shell magnetization from both operator channels.
+    pub(crate) shell_magnetization: Option<Vec<f64>>,
+}
+
+/// Add `−½(v_μ + v_ν)`, the coefficient of the metric in a shell-potential
+/// Fock.
+fn add_shell_map(map: &mut Matrix, ao_shell: &[usize], shell: &[f64]) -> Result<()> {
+    let n = map.nrows();
+    let ones = Matrix::from_vec(n, n, vec![1.0; n * n])?;
+    crate::scf::add_shell_potential_to_ao(map, &ones, ao_shell, shell)
+}
+
+/// `∂E_x/∂λ` with the onsite `RI` channel folded onto its diagonal.
+fn folded_lambda_adjoint(
+    inputs: &crate::magnetic::scf_complex::ExchangeInputs,
+    exchange: &crate::magnetic::scf_complex::ComplexExchange,
+) -> Matrix {
+    let mut out = exchange.lambda_adjoint.clone();
+    for (shell, &lang) in inputs.shell_angular.iter().enumerate() {
+        out[(shell, shell)] += exchange.ri_adjoint[shell] / (2.0 * (2.0 * lang + 1.0));
+    }
+    out
+}
+
+/// The charge stage read as a linear map on the operator factors: the shell
+/// potentials as a Hadamard coefficient of the metric, and the multipole
+/// potentials.
+fn charge_stage_maps(
+    potential: &mut GeneratedSccPotential,
+    variables: &GeneratedSccVariables,
+) -> Result<(Matrix, Vec<crate::formula::AesAtomicMultipolePotential>)> {
+    let n = potential.overlap.nrows();
+    let ones = Matrix::from_vec(n, n, vec![1.0; n * n])?;
+    let stage = potential.charge_stage(variables, false)?;
+    let mut map = Matrix::zeros(n, n);
+    let mut multipoles = Vec::new();
+    for operation in stage.ops {
+        match operation {
+            crate::integrals::ChargeFockOp::ShellPopulationPotential { potential: shell } => {
+                crate::scf::add_shell_population_potential_to_ao(
+                    &mut map, &ones, &potential.ao_shell, &shell,
+                )?;
+            }
+            crate::integrals::ChargeFockOp::AesMultipoleFock { potential: aes, .. } => {
+                multipoles.push(aes);
+            }
+            crate::integrals::ChargeFockOp::DumpOnly { .. } => {}
+        }
+    }
+    if potential.use_population_sign_for_charge_potential_ao_mapping {
+        crate::scf::add_shell_population_potential_to_ao(
+            &mut map, &ones, &potential.ao_shell, &stage.shell_potential,
+        )?;
+    } else {
+        crate::scf::add_shell_potential_to_ao(
+            &mut map, &ones, &potential.ao_shell, &stage.shell_potential,
+        )?;
+    }
+    Ok((map, multipoles))
 }
 
 /// The COLLINEAR OPEN-SHELL half of [`MagneticGeometrySeeds`].
@@ -1395,6 +1483,7 @@ impl MagneticFock<'_> {
                 acp_energy,
                 energy: total_energy,
                 spin: None,
+                full_operator: None,
             });
         }
         Ok((total_energy, total))
@@ -1515,9 +1604,16 @@ impl MagneticFock<'_> {
         let effective_imaginary = self.phase.effective_imaginary_density(density);
         let imaginary_channel = self.pair_local_imaginary.as_mut()
             .expect("the full-operator route carries an imaginary-channel clone");
-        let (mut energy, mut fock, variables) = Self::full_operator_charge_stage(
-            &mut self.pair_local, imaginary_channel, &self.phase, &effective, &effective_imaginary,
+        let (mut energy, mut slots, variables) = Self::full_operator_charge_stage(
+            &mut self.pair_local, imaginary_channel, &effective, &effective_imaginary,
         )?;
+        let mut fock = self.phase.apply_pair(&slots[0], &slots[1]);
+        let mut maps = if self.collect_geometry {
+            Some(charge_stage_maps(&mut self.pair_local, &variables)?)
+        } else {
+            None
+        };
+        let mut exchange_seeds = None;
 
         // (2) ACP — the three-centre phase times the operator factor `W^V`.
         let acp_energy = match &self.acp {
@@ -1534,7 +1630,12 @@ impl MagneticFock<'_> {
         // (3) The unified exchange, with `S(B) = Θ ∘ W^S` in every slot.
         let exchange_energy = match exchange_inputs(self.full, &variables.shell_charges) {
             Some(inputs) => {
-                let exchange = complex_unified_exchange(
+                let evaluate = if self.collect_geometry {
+                    crate::magnetic::scf_complex::complex_unified_exchange_with_geometry_adjoints
+                } else {
+                    complex_unified_exchange
+                };
+                let exchange = evaluate(
                     density,
                     &self.metric,
                     &inputs.kernel.g_shell,
@@ -1566,6 +1667,21 @@ impl MagneticFock<'_> {
                     &vsh,
                 )?;
                 fock.add_assign(&self.phase.apply_pair(&vsh_re, &vsh_im))?;
+                if let (Some((map, _)), Some(geometry)) =
+                    (maps.as_mut(), exchange.geometry.as_ref())
+                {
+                    slots[0].add_assign(&vsh_re)?;
+                    slots[1].add_assign(&vsh_im)?;
+                    add_shell_map(map, &self.full.ao_shell, &vsh)?;
+                    exchange_seeds = Some(MagneticExchangeSeeds {
+                        overlap: geometry.overlap.clone(),
+                        gamma: geometry.gamma.clone(),
+                        bocorr: geometry.bocorr.clone(),
+                        lambda_total: folded_lambda_adjoint(&inputs, &exchange),
+                        shell_response: vsh,
+                        energy: exchange.energy,
+                    });
+                }
                 exchange.energy
             }
             None => 0.0,
@@ -1595,6 +1711,33 @@ impl MagneticFock<'_> {
             exchange: exchange_energy,
             tmag: tmag_energy,
         });
+        if let Some((shell_map, aes_potentials)) = maps {
+            let [mut real, mut imaginary_fock] = slots;
+            real.add_assign(&h_core.re)?;
+            imaginary_fock.add_assign(&h_core.im)?;
+            self.geometry = Some(MagneticGeometrySeeds {
+                pair_local_fock: real,
+                effective_density: effective,
+                effective_imaginary_density: effective_imaginary,
+                phase: self.phase.clone(),
+                variables: variables.clone(),
+                exchange: exchange_seeds,
+                tmag: self.tmag_blocks.clone(),
+                acp: self.acp.clone(),
+                acp_energy,
+                energy: total_energy,
+                spin: None,
+                full_operator: Some(MagneticOperatorSeeds {
+                    imaginary_fock,
+                    spin_imaginary_focks: None,
+                    blocks: self.full_operator.clone().expect("full-operator route"),
+                    shell_map,
+                    spin_shell_maps: None,
+                    aes_potentials,
+                    shell_magnetization: None,
+                }),
+            });
+        }
         self.last_variables = Some(variables);
         Ok((total_energy, total))
     }
@@ -1602,16 +1745,15 @@ impl MagneticFock<'_> {
     fn full_operator_charge_stage(
         real: &mut GeneratedSccPotential,
         imaginary: &mut GeneratedSccPotential,
-        phase: &LondonPhase,
         effective: &Matrix,
         effective_imaginary: &Matrix,
-    ) -> Result<(f64, ComplexMatrix, GeneratedSccVariables)> {
+    ) -> Result<(f64, [Matrix; 2], GeneratedSccVariables)> {
         let variables = Self::assemble_full_operator_variables(real, imaginary, effective, effective_imaginary)?;
         let real = real.nonlinear_energy_and_fock_inner_with_variables(effective, &variables, false)?;
         let imaginary = imaginary.nonlinear_energy_and_fock_with_aes_parity(
             effective_imaginary, &variables, false, AesMomentParity::Antisymmetric,
         )?;
-        Ok((real.energy, phase.apply_pair(&real.fock, &imaginary.fock), variables))
+        Ok((real.energy, [real.fock, imaginary.fock], variables))
     }
 
     /// The CHARGE-STAGE per-term energies at a converged density, under
@@ -1873,11 +2015,20 @@ impl ComplexUnrestrictedFockBuilder for MagneticUnrestrictedFock<'_> {
         //     It is the FIRST family whose real-slot potential differs between
         //     the channels, so it is where the two channel slots part company.
         let mut channel_slots: Option<(Matrix, Matrix)> = None;
-        let (spin_energy, magnetization) = match self
-            .pair_local
-            .spin_energy_and_fock(&effective_alpha, &effective_beta)?
-        {
-            Some((spin_energy, spin_alpha, spin_beta, magnetization)) => {
+        let magnetization = if self.pair_local.reads_magnetization() {
+            self.pair_local
+                .shell_magnetization(&effective_alpha, &effective_beta)?
+        } else {
+            Vec::new()
+        };
+        let spin_terms = if magnetization.is_empty() {
+            None
+        } else {
+            self.pair_local
+                .spin_terms(&variables.shell_charges, &magnetization)?
+        };
+        let spin_energy = match spin_terms {
+            Some((spin_energy, spin_alpha, spin_beta)) => {
                 energy += spin_energy;
                 alpha_fock.add_assign(&self.phase.apply(&spin_alpha))?;
                 beta_fock.add_assign(&self.phase.apply(&spin_beta))?;
@@ -1888,9 +2039,9 @@ impl ComplexUnrestrictedFockBuilder for MagneticUnrestrictedFock<'_> {
                     beta_slot.add_assign(&spin_beta)?;
                     channel_slots = Some((alpha_slot, beta_slot));
                 }
-                (spin_energy, magnetization)
+                spin_energy
             }
-            None => (0.0, Vec::new()),
+            None => 0.0,
         };
         if let (Some(slot), None) = (shared_slot.as_ref(), channel_slots.as_ref()) {
             channel_slots = Some((slot.clone(), slot.clone()));
@@ -1978,6 +2129,7 @@ impl ComplexUnrestrictedFockBuilder for MagneticUnrestrictedFock<'_> {
                     alpha_exchange_energy: channel_exchange.0,
                     beta_exchange_energy: channel_exchange.1,
                 }),
+                full_operator: None,
             });
         }
         Ok((total_energy, alpha_total, beta_total))
@@ -2019,17 +2171,19 @@ pub(super) fn magnetic_gamma_cycle(
     state: &GeneratedScfState,
     metric: ComplexMatrix,
     core: ComplexMatrix,
+    aes: Option<[AesMomentBlockCache; 2]>,
 ) -> Result<impl ComplexFockBuilder + '_> {
-    magnetic_gamma_fock(state, metric, core)
+    magnetic_gamma_fock(state, metric, core, aes)
 }
 
 pub(super) fn magnetic_gamma_unrestricted_cycle(
     state: &GeneratedScfState,
     metric: ComplexMatrix,
     core: ComplexMatrix,
+    aes: Option<[AesMomentBlockCache; 2]>,
 ) -> Result<impl ComplexUnrestrictedFockBuilder + '_> {
     Ok(unrestricted_fock_from_base(
-        magnetic_gamma_fock(state, metric, core)?,
+        magnetic_gamma_fock(state, metric, core, aes)?,
         None,
         None,
     ))
@@ -2039,6 +2193,7 @@ fn magnetic_gamma_fock(
     state: &GeneratedScfState,
     metric: ComplexMatrix,
     core: ComplexMatrix,
+    aes: Option<[AesMomentBlockCache; 2]>,
 ) -> Result<MagneticFock<'_>> {
     let potential = &state.scc_potential;
     let phase = LondonPhase::new(potential, [0.0; 3], LondonPhaseModel::FullOperator)?;
@@ -2046,6 +2201,11 @@ fn magnetic_gamma_fock(
     let mut imaginary = pair_local.clone();
     pair_local.overlap = metric.re.clone();
     imaginary.overlap = metric.im.clone();
+    // The atomic multipoles use the same magnetic translations as the metric.
+    if let Some([real, imag]) = aes {
+        pair_local.aes_moment_block_cache = Some(real);
+        imaginary.aes_moment_block_cache = Some(imag);
+    }
     let n = metric.nrows();
     Ok(MagneticFock {
         pair_local,
@@ -2055,6 +2215,7 @@ fn magnetic_gamma_fock(
         full_operator: Some(FullOperatorBlocks {
             overlap: metric.clone(),
             h_core: core,
+            scaled_delta: ComplexMatrix::zeros(n, n),
             acp_rows: None,
             aes: None,
             defect: FullOperatorDefect::default(),
@@ -2289,10 +2450,6 @@ pub fn magnetic_energy_and_fock(
 /// # Errors
 ///
 /// - [`GxtbError::NotImplemented`] the periodic magnetism stages for a periodic cell;
-/// - [`GxtbError::NotImplemented`] (the imaginary response) for
-///   [`LondonPhaseModel::FullOperator`], whose pair-local families are entered
-///   TWICE (`P_eff` against `Re W`, `P_eff′` against `Im W`) so that the single
-///   real-slot Fock this type carries does not describe them;
 /// - [`GxtbError::InvalidInput`] for an OPEN-SHELL reference — a ROUTING
 ///   statement, not a deferral (design §15(h2)): the alternative route
 ///   [`magnetic_unrestricted_geometry_seeds`] actually works, and it is the
@@ -2320,30 +2477,13 @@ pub fn magnetic_geometry_seeds(
                 .to_string(),
         ));
     }
-    if config.phase_model == LondonPhaseModel::FullOperator {
-        return Err(GxtbError::NotImplemented {
-            feature: "the GEOMETRY GRADIENT under the FULL operator-valued London phase: that \
-                      model replaces the P_eff theorem by a TWO-contraction identity, so a \
-                      pair-local family's derivative is no longer described by one real-slot \
-                      Fock F_pl = dE/dP_eff — it needs the second adjoint dE/dP_eff' against the \
-                      imaginary operator factor Im W, and the geometry derivative of W itself \
-                      (the London moments differentiated with respect to the nuclear centres AND \
-                      the pair midpoint the phase refers to). The PAIR-MIDPOINT (Peierls) \
-                      evaluation of the finite-B gradient is implemented"
-                .to_string(),
-            stage:
-                "the imaginary response and magnetizability (design §8.2, the finite-B response)"
-                    .to_string(),
-        });
-    }
     let mut builder = build_magnetic_fock(state, options, field, config)?;
     builder.collect_geometry = true;
     builder.energy_and_fock(density)?;
     builder.geometry.take().ok_or_else(|| {
         GxtbError::InvalidInput(
-            "the finite-B Hamiltonian evaluation did not record its geometry seeds; this is \
-                 the pair-midpoint route with collect_geometry set, so reaching here means the \
-                 builder took the full-operator branch after the refusal above"
+            "the finite-B Hamiltonian evaluation did not record its geometry seeds; \
+             collect_geometry was set, so reaching here means the recording block was skipped"
                 .to_string(),
         )
     })
@@ -2372,8 +2512,7 @@ pub fn magnetic_geometry_seeds(
 ///
 /// # Errors
 ///
-/// - [`GxtbError::NotImplemented`] the periodic magnetism stages for a periodic cell;
-/// - [`GxtbError::NotImplemented`] for operator-valued London geometry adjoints.
+/// [`GxtbError::NotImplemented`] the periodic magnetism stages for a periodic cell.
 pub fn magnetic_unrestricted_geometry_seeds(
     state: &GeneratedScfState,
     options: &GeneratedScfOptions,
@@ -2383,12 +2522,6 @@ pub fn magnetic_unrestricted_geometry_seeds(
     beta_density: &ComplexMatrix,
 ) -> Result<MagneticGeometrySeeds> {
     refuse_periodic(state)?;
-    if config.phase_model == LondonPhaseModel::FullOperator {
-        return Err(GxtbError::NotImplemented {
-            feature: "the geometry gradient of the full-operator London UHF state needs both moment-channel geometry adjoints".into(),
-            stage: "the finite-field molecular geometry response".into(),
-        });
-    }
     let mut builder = build_magnetic_unrestricted_fock(state, options, field, config)?;
     builder.collect_geometry = true;
     builder.energy_and_focks(alpha_density, beta_density)?;
@@ -2401,35 +2534,19 @@ pub fn magnetic_unrestricted_geometry_seeds(
     })
 }
 
-/// A uniform `B` under PBC is REFUSED BY NAME (design §8.4, §8.8).
-///
-/// The obstruction is real but it is not absolute: it holds for a GENERAL
-/// field. The magnetic translations commute with each other exactly when the
-/// flux per cell is a rational multiple of the flux quantum, and then a
-/// magnetic supercell of `q` cells carries an ordinary Bloch problem (the design notes
-/// §8.8, the commensurate-flux magnetic supercell). The refusal names that route rather than
-/// implying that finite `B` under PBC is impossible.
+/// A field of arbitrary strength has no Bloch Hamiltonian on a primitive cell:
+/// the magnetic translations commute only for a rational flux per cell. The
+/// periodic entry points take the flux instead of the field.
 fn refuse_periodic(state: &GeneratedScfState) -> Result<()> {
     if state.scc_potential.molecule.cell().is_some() {
-        return Err(GxtbError::NotImplemented {
-            feature: "a static uniform magnetic field under periodic boundary conditions at an \
-                      ARBITRARY field: a uniform B breaks lattice translation (the symmetry is \
-                      the magnetic translation group, whose elements do not commute at a \
-                      general flux), so there is no London/Peierls-phased Bloch Hamiltonian on \
-                      the primitive cell and no finite-B k-SCF to converge (design §8.4). Two \
-                      routes exist and neither is this entry point: (a) the covariant \
-                      derivative r -> i d/dk, i.e. the orbital magnetization and GZ-X for chi, \
-                      which is the LINEAR-response answer; (b) at a COMMENSURATE flux, \
-                      flux/cell = (p/q) * flux quantum, the magnetic translation group becomes \
-                      abelian and a magnetic supercell of q cells restores an ordinary Bloch \
-                      problem -- the Hofstadter spectrum, the TKNN Chern numbers and the \
-                      quantized Hall conductance (design §8.8 (the commensurate-flux magnetic supercell)), which is not \
-                      built yet"
-                .to_string(),
-            stage: "PBC orbital magnetization and the periodic susceptibility (design §8.4 PBC orbital magnetization, §8.6 GZ-X chi); the finite-field \
-                    route is the commensurate-flux magnetic supercell (design §8.8 commensurate flux)"
-                .to_string(),
-        });
+        return Err(GxtbError::InvalidInput(
+            "a static uniform magnetic field of arbitrary strength breaks the translations of a \
+             cell (the magnetic translation group). Use a commensurate flux \
+             (magnetic::commensurate::periodic_magnetic_scf, response kind \
+             \"magnetic-gamma-scf\") for the self-consistent state, or the magnetizability, the \
+             hypermagnetizability, the NMR shielding and the MCD of the crystal for its response"
+                .into(),
+        ));
     }
     Ok(())
 }
@@ -2444,8 +2561,8 @@ fn refuse_periodic(state: &GeneratedScfState) -> Result<()> {
 ///
 /// # Errors
 ///
-/// - [`GxtbError::NotImplemented`] the periodic magnetism stages for a periodic cell (a uniform `B`
-///   has no Bloch Hamiltonian — refused by name, never approximated);
+/// - [`GxtbError::InvalidInput`] for a periodic cell (a uniform `B` of
+///   arbitrary strength has no Bloch Hamiltonian);
 /// - [`GxtbError::NotImplemented`] (molecular GIAO conventions) for
 ///   [`LondonPhaseModel::FullOperator`];
 /// - [`GxtbError::InvalidInput`] for a non-finite field or a state whose
@@ -3312,7 +3429,7 @@ mod tests {
     /// one-centre diagonal block the pair midpoint IS the atom centre, so
     /// this is exactly the one-centre integral the design notes asks about, and every
     /// OTHER magnetic block in the crate vanishes on it identically
-    /// (`R_μν = 0` kills `S^(B)`, `S^(BB)` and the `(R_μν×r)⊗(R_μν×r)`
+    /// (`R_μν = 0` removes `S^(B)`, `S^(BB)` and the `(R_μν×r)⊗(R_μν×r)`
     /// diamagnetic moment, and `⟨s|L|s⟩ = 0`). A missing or mis-normalized
     /// `T^mag` therefore gives 0 here, not a small error.
     ///
@@ -3619,16 +3736,13 @@ mod tests {
             &MagneticFieldOptions::default(),
         )
         .unwrap_err();
-        let GxtbError::NotImplemented { stage, feature } = &error else {
-            panic!("expected a typed deferral, got {error:?}");
+        let GxtbError::InvalidInput(message) = &error else {
+            panic!("expected InvalidInput, got {error:?}");
         };
         assert!(
-            stage.starts_with("PBC orbital magnetization and the periodic susceptibility "),
-            "unexpected stage {stage:?}"
-        );
-        assert!(
-            feature.contains("magnetic translation group"),
-            "the refusal must name WHY: {feature}"
+            message.contains("magnetic translation group")
+                && message.contains("periodic_magnetic_scf"),
+            "{message}"
         );
     }
 
@@ -3793,7 +3907,7 @@ mod tests {
     /// `∂E_x/∂γ`, `∂E_x/∂κ` — reduce to production's at `B = 0`, BITWISE.
     ///
     /// This is the gate on the backward sweep the finite-`B` geometry gradient
-    /// is built from. The `ᵀ → †` transliteration is not checked by the SCF
+    /// is built from. The chain rule with `ᵀ → †` is not checked by the SCF
     /// (which never reads these three), so without this test a transposed
     /// factor or a dropped `k1` back-substitution would surface only as an FD
     /// mismatch several layers up.
@@ -3947,7 +4061,7 @@ mod tests {
 
     /// The `FullOperator` fixture: the two families the model REFUSES (the H0
     /// anisotropy and the AES multipoles, see [`super::super::full_phase`]) are
-    /// turned off explicitly, rather than the model pretending to cover them.
+    /// turned off explicitly, rather than the model appearing to cover them.
     /// Everything else — `H0` through `S̃`, the metric, the charge stage, the
     /// unified exchange and the ACP projector — carries the full operator
     /// phase.
@@ -4555,14 +4669,10 @@ mod tests {
         let error = calculator()
             .generate_scf_state(&molecule, options)
             .unwrap_err();
-        let GxtbError::NotImplemented { stage, feature } = &error else {
-            panic!("expected the typed deferral to reach the caller, got {error:?}");
+        let GxtbError::InvalidInput(message) = &error else {
+            panic!("expected the refusal to reach the caller, got {error:?}");
         };
-        assert!(
-            stage.starts_with("PBC orbital magnetization and the periodic susceptibility "),
-            "unexpected stage {stage:?}"
-        );
-        assert!(feature.contains("magnetic translation group"));
+        assert!(message.contains("magnetic translation group"));
     }
 
     // ---------------------------------------------------------------------

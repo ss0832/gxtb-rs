@@ -649,7 +649,7 @@ pub fn equation_of_state(
             &format!("equation-of-state energy at scale {scale:.8}"),
         )?;
         volumes.push(scaled.cell().expect("just set").volume());
-        energies.push(point.energy.total());
+        energies.push(point.energy.free_energy());
         log.say(format!(
             "  scale {scale:.4}  V = {:12.4} bohr^3  E = {:.9} Eh",
             volumes[volumes.len() - 1],

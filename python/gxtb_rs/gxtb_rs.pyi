@@ -50,6 +50,8 @@ class ResponseDiagnosticResult(_DiagnosticTag, total=False):
     flux_numerator: int
     flux_denominator: int
     plane: list[int]
+    lattice_transform: list[list[int]]
+    momentum_mesh: list[int]
     magnetic_replication: list[int]
     primitive_plane_area_bohr2: float
     magnetic_field_atomic_units: list[float]
@@ -68,6 +70,7 @@ class ResponseDiagnosticResult(_DiagnosticTag, total=False):
     zero_field_metric_difference: float
     zero_field_core_difference_hartree: float
     acp_included: bool
+    multipoles_included: bool
     zero_field_acp_projector_difference: float
     warnings: list[str]
     sigma_ppm: list[list[list[float]]]
@@ -104,6 +107,7 @@ class ResponseDiagnosticResult(_DiagnosticTag, total=False):
     chemical_potential_margin_hartree: float
     k_points: int
 
+def simd_instruction_set() -> str: ...
 def response_diagnostic(request: str) -> ResponseDiagnosticResult: ...
 
 class _MagneticGammaOptional(TypedDict, total=False):
@@ -119,6 +123,8 @@ class MagneticGammaScfResult(_MagneticGammaOptional):
     flux_numerator: int
     flux_denominator: int
     plane: list[int]
+    lattice_transform: list[list[int]]
+    momentum_mesh: list[int]
     magnetic_replication: list[int]
     primitive_plane_area_bohr2: float
     magnetic_field_atomic_units: list[float]
@@ -136,17 +142,20 @@ class MagneticGammaScfResult(_MagneticGammaOptional):
     zero_field_metric_difference: float
     zero_field_core_difference_hartree: float
     acp_included: bool
+    multipoles_included: bool
     warnings: list[str]
 
 def periodic_magnetic_gamma_scf(
     numbers: npt.NDArray[np.int64],
     positions: npt.NDArray[np.float64],
     cell: npt.NDArray[np.float64],
-    flux_numerator: int,
+    flux_numerator: int | Sequence[int],
     flux_denominator: int,
     plane: Sequence[int],
     *,
+    mesh: Sequence[int] = ...,
     include_acp: bool = ...,
+    include_multipoles: bool = ...,
     charge: int = ...,
     uhf: int = ...,
     params: str | None = ...,
@@ -252,7 +261,7 @@ _Vector = npt.NDArray[np.float64]
 #
 # THE DRIFT GATE IS THE POINT. These key lists are a parallel copy of the
 # `set_item("...")` literals in `src/python.rs`, which is exactly the shape of
-# thing that rots. `python/tests/test_result_stubs.py` parses those literals
+# thing that goes out of date. `python/tests/test_result_stubs.py` parses those literals
 # back out of the Rust source, resolves each `def`'s return annotation to the
 # class below, and FAILS if a key was renamed, added or dropped on one side
 # only. Two mechanical facts it has to know about, both asserted there rather
@@ -315,10 +324,12 @@ class PeriodicCalculateResult(TypedDict, total=False):
     energy_per_cell: Any
     free_energy_per_cell: Any
     cells: Any
+    nn_force_correction_max: float | None
     gradient: Any
     stress: Any
     charges: _Vector
     pbc: Any
+    vacuum_potential_step: float | None
     cell: _Positions
     energy_breakdown: Any
 
@@ -380,7 +391,9 @@ class VibrationalSpectraResult(TypedDict, total=False):
     warnings: list[str]
 
 class ExcitationsResult(TypedDict, total=False):
-    # Set only on some branch/route: excited_gradient, excited_hessian
+    # Set only on some branch/route: excited_gradient, excited_hessian,
+    # and with diffuse=True: added_fraction, added_functions, dropped_functions,
+    # parent_shells, added_shells, shift_derivatives
     energies: _Vector
     energies_ev: _Vector
     oscillator_strengths: _Vector
@@ -390,18 +403,29 @@ class ExcitationsResult(TypedDict, total=False):
     method: Any
     spin: Any
     unrestricted: Any
+    time_odd_exchange: bool
     n_occupied: Any
     n_virtual: Any
     n_occupied_beta: Any
     n_virtual_beta: Any
     excited_gradient: Any
     excited_hessian: Any
+    added_fraction: _Vector
+    added_functions: int
+    dropped_functions: int
+    parent_shells: list[tuple[int, int]]
+    added_shells: list[tuple[int, int]]
+    shift_derivatives: dict[str, _Positions]
     converged: bool | None
     max_residual: float | None
     warnings: list[str]
 
 class RoksResult(TypedDict, total=False):
-    # Set only on some branch/route: hessian (None unless hessian=True)
+    # Set only on some branch/route: hessian (None unless hessian=True),
+    # dipole (molecules), frequencies_cm (hessian=True), ir_intensities,
+    # polarizability and apt (hessian=True, molecules), stress, kpoint_grid,
+    # bvk_replicas, translation_residual and energy_normalization (cells),
+    # nn_gradient_correction_max (nn_model=)
     energy: float
     energy_electronic: float
     uhf_energy_electronic: float
@@ -413,6 +437,21 @@ class RoksResult(TypedDict, total=False):
     gradient_max: float
     multiplier_asymmetry: float
     hessian: Any
+    uhf_converged: bool
+    entropy_term: float
+    max_residual: float | None
+    warnings: list[str]
+    dipole: _Vector
+    frequencies_cm: _Vector
+    ir_intensities: _Vector
+    polarizability: _Positions
+    apt: _Positions
+    stress: _Positions
+    kpoint_grid: list[int]
+    bvk_replicas: int
+    translation_residual: float
+    energy_normalization: str
+    nn_gradient_correction_max: float
 
 class GksSpinWeight(TypedDict):
     two_s: int
@@ -460,6 +499,7 @@ class GksResult(TypedDict, total=False):
     gradient_units: str
     hessian: _Positions
     hessian_units: str
+    hessian_provenance: str
     hessian_asymmetry: float
     spin_rotation_nullity: int | None
     smallest_orbital_curvature: float | None
@@ -477,6 +517,15 @@ class GksResult(TypedDict, total=False):
     band_energies: list[list[float]]
     band_occupations: list[list[float]]
     spin_projection_scope: str
+    stress: _Positions
+    stress_units: str
+    dipole: _Vector
+    frequencies_cm: _Vector
+    ir_intensities: _Vector
+    polarizability: _Positions
+    apt: _Positions
+    lowest_curvature: float
+    instabilities_followed: int
 
 class GksOrbitalMagnetization(TypedDict):
     magnetization: list[float]
@@ -530,6 +579,7 @@ class TdEcdResult(TypedDict, total=False):
     method: Literal["tda", "rpa"]
     spin: Literal["singlet", "triplet"]
     unrestricted: bool
+    time_odd_exchange: bool
     excitation_space_dim: int
     manifold_complete: bool
     sum_rotatory_length: float
@@ -540,11 +590,14 @@ class TdEcdResult(TypedDict, total=False):
     max_residual: float | None
 
 class PolarizabilityResult(TypedDict, total=False):
+    # Set only on some branch/route: added_functions, dropped_functions
     tensor: _Positions
     isotropic: Any
     converged: bool | None
     max_residual: float | None
     warnings: list[str]
+    added_functions: int
+    dropped_functions: int
 
 class FeatureRow(TypedDict, total=False):
     # Set only on some branch/route: status, reason
@@ -565,6 +618,7 @@ class HyperpolarizabilityResult(TypedDict, total=False):
     # overall_comparisons (a finite-frequency process).
     tensor: Any
     process: str
+    time_odd_exchange: bool
     label: str
     input_frequencies: list[float]
     omega_sigma: float
@@ -620,6 +674,7 @@ class SecondHyperpolarizabilityResult(TypedDict, total=False):
     damping: float
     tensor: Any
     process: str
+    time_odd_exchange: bool
     label: str
     input_frequencies: list[float]
     omega_sigma: float
@@ -1767,6 +1822,7 @@ class StabilityResult(TypedDict, total=False):
     stabilized: bool
     channels: Any
     descents: Any
+    generalized: Any
     converged: bool | None
     max_residual: float | None
     warnings: list[str]
@@ -1782,6 +1838,19 @@ class MagnetizabilityResult(TypedDict, total=False):
     model: str
     exchange_antisym: str
     reference: str
+    converged: bool | None
+    max_residual: float | None
+    warnings: list[str]
+
+class MagnetizabilityGradientResult(TypedDict, total=False):
+    derivative: Any
+    isotropic: Any
+    translation_residual: float
+    stationarity_residual: float
+    solve_count: int
+    model: str
+    reference: str
+    route: str
     converged: bool | None
     max_residual: float | None
     warnings: list[str]
@@ -1819,6 +1888,7 @@ class BandsResult(TypedDict, total=False):
     scf_band_energies: Any
     band_path: Any
     dos: Any
+    beta: dict[str, Any] | None
     messages: list[str]
     warnings: list[str]
 
@@ -1839,6 +1909,7 @@ class DosResult(TypedDict, total=False):
     scf_band_energies: Any
     band_path: Any
     dos: Any
+    beta: dict[str, Any] | None
     messages: list[str]
     warnings: list[str]
 
@@ -1971,6 +2042,7 @@ class NmrShieldingsResult(TypedDict, total=False):
 
 class DynamicPolarizabilityEntry(TypedDict, total=False):
     omega: Any
+    time_odd_exchange: bool
     tensor: _Positions
     tensor_imaginary: _Positions
     damping: float
@@ -2096,6 +2168,11 @@ def floquet_scc(
     scf_energy_tol: float | None = ..., scf_density_tol: float | None = ..., scf_residual_tol: float | None = ...,
     mixer: str | None = ..., etemp: float | None = ..., solvent: str | None = ...,
     solvent_params: str | None = ...,
+    cpcmx: str | None = ...,
+    cpcmx_mode: str | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> FloquetScc: ...
 
 class FloquetBranchOverlap(TypedDict):
@@ -2118,6 +2195,11 @@ def floquet_branch_overlap(
     scf_energy_tol: float | None = ..., scf_density_tol: float | None = ...,
     scf_residual_tol: float | None = ..., mixer: str | None = ...,
     etemp: float | None = ..., solvent: str | None = ..., solvent_params: str | None = ...,
+    cpcmx: str | None = ...,
+    cpcmx_mode: str | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> FloquetBranchOverlap: ...
 
 class FloquetSurfaceDirection(TypedDict):
@@ -2136,6 +2218,11 @@ def floquet_surface_direction(
     params: str | None = ..., scf_max_cycles: int | None = ..., scf_energy_tol: float | None = ...,
     scf_density_tol: float | None = ..., scf_residual_tol: float | None = ..., mixer: str | None = ...,
     etemp: float | None = ..., solvent: str | None = ..., solvent_params: str | None = ...,
+    cpcmx: str | None = ...,
+    cpcmx_mode: str | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> FloquetSurfaceDirection: ...
 
 class FloquetGeometry(TypedDict):
@@ -2162,6 +2249,11 @@ def floquet_geometry(
     scf_energy_tol: float | None = ..., scf_density_tol: float | None = ..., scf_residual_tol: float | None = ...,
     mixer: str | None = ..., etemp: float | None = ..., solvent: str | None = ...,
     solvent_params: str | None = ...,
+    cpcmx: str | None = ...,
+    cpcmx_mode: str | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> FloquetGeometry: ...
 
 class FloquetDynamics(TypedDict):
@@ -2189,11 +2281,19 @@ def floquet_dynamics(
     scf_density_tol: float | None = ..., scf_residual_tol: float | None = ...,
     mixer: str | None = ..., etemp: float | None = ..., solvent: str | None = ...,
     solvent_params: str | None = ...,
+    cpcmx: str | None = ...,
+    cpcmx_mode: str | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> FloquetDynamics: ...
 
-class FloquetSpectrum(TypedDict):
+class FloquetSpectrum(TypedDict, total=False):
     max_residual: float
     model: str
+    spin: Literal["restricted", "unrestricted"]
+    alpha: dict[str, Any] | None
+    beta: dict[str, Any] | None
     quasienergies: list[float]
     quasienergy_shifts: list[float]
     all_quasienergies: list[float]
@@ -2222,6 +2322,11 @@ def floquet_multitone(
     scf_energy_tol: float | None = ..., scf_density_tol: float | None = ..., scf_residual_tol: float | None = ...,
     mixer: str | None = ..., etemp: float | None = ..., solvent: str | None = ...,
     solvent_params: str | None = ...,
+    cpcmx: str | None = ...,
+    cpcmx_mode: str | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> FloquetSpectrum: ...
 
 def floquet_spectrum(
@@ -2233,6 +2338,11 @@ def floquet_spectrum(
     scf_density_tol: float | None = ..., scf_residual_tol: float | None = ...,
     mixer: str | None = ..., etemp: float | None = ..., solvent: str | None = ...,
     solvent_params: str | None = ...,
+    cpcmx: str | None = ...,
+    cpcmx_mode: str | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> FloquetSpectrum: ...
 
 class NexafsLine(TypedDict):
@@ -2260,6 +2370,43 @@ class NexafsResult(TypedDict, total=False):
     scc_cycles: int
     converged: bool
     max_residual: float
+    warnings: list[str]
+
+class LanczosSpectrumResult(TypedDict):
+    omegas: _Vector
+    width: float
+    tensor: Any
+    tensor_imaginary: Any
+    cross_section: _Vector
+    residuals: _Vector
+    poles: _Vector
+    weights: Sequence[Sequence[float]]
+    static_polarizability: Any
+    oscillator_strength_sum: Any
+    vectors: int
+    dimension: int
+    converged: bool
+    max_residual: float
+    warnings: list[str]
+
+class QuantumMetricResult(TypedDict):
+    metric: Any
+    covariant: Any
+    spread: Any
+    conductivity_moment: Any
+    k_points: Sequence[Sequence[float]]
+    k_metric: Any
+    k_curvature: Sequence[Sequence[float]]
+    k_gap: _Vector
+    omegas: _Vector
+    width: float
+    conductivity: Any
+    electrons: float
+    volume: float
+    direct_gap: float
+    operator_hermiticity: float
+    replication: Sequence[int]
+    messages: list[str]
     warnings: list[str]
 
 class HessianSolveStatus(TypedDict):
@@ -2376,6 +2523,17 @@ class AnalyticQuarticForceConstantsResult(TypedDict, total=False):
     converged: bool | None
     max_residual: float | None
 
+class AnalyticMixedDerivativesResult(TypedDict, total=False):
+    tuples: Any
+    values: _Vector
+    leg_solves: Any
+    pair_solves: Any
+    provenance: str
+    messages: list[str]
+    warnings: list[str]
+    converged: bool | None
+    max_residual: float | None
+
 class AnalyticCubicForceConstantsResult(TypedDict, total=False):
     cartesian: Any
     max_abs: Any
@@ -2442,6 +2600,9 @@ def calculate(
     cpcmx_mode: str | None = ...,
     nn_model: str | None = ...,
     stabilize: bool = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> CalculateResult: ...
 def periodic_calculate(
     numbers: _Numbers,
@@ -2461,6 +2622,7 @@ def periodic_calculate(
     mixer: str | None = ...,
     etemp: float | None = ...,
     pbc: Sequence[bool] | None = ...,
+    nn_model: str | None = ...,
 ) -> PeriodicCalculateResult: ...
 def optimize_periodic(
     numbers: _Numbers,
@@ -2484,6 +2646,7 @@ def optimize_periodic(
     etemp: float | None = ...,
     pbc: Sequence[bool] | None = ...,
     kpoints: Sequence[int] | None = ...,
+    nn_model: str | None = ...,
 ) -> OptimizePeriodicResult: ...
 def hessian(
     numbers: _Numbers,
@@ -2507,6 +2670,9 @@ def hessian(
     nn_model: str | None = ...,
     cell: _Positions | None = ...,
     pbc: Sequence[bool] | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> _Positions: ...
 def frequencies(
     numbers: _Numbers,
@@ -2530,6 +2696,10 @@ def frequencies(
     cell: _Positions | None = ...,
     pbc: Sequence[bool] | None = ...,
     masses: Sequence[float] | None = ...,
+    nn_model: str | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> _Positions: ...
 def hessian_report(
     numbers: _Numbers,
@@ -2559,6 +2729,9 @@ def hessian_report(
     nn_model: str | None = ...,
     cell: _Positions | None = ...,
     pbc: Sequence[bool] | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> HessianReport: ...
 def frequencies_report(
     numbers: _Numbers,
@@ -2588,6 +2761,10 @@ def frequencies_report(
     cell: _Positions | None = ...,
     pbc: Sequence[bool] | None = ...,
     masses: Sequence[float] | None = ...,
+    nn_model: str | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> FrequenciesReport: ...
 def excitations(
     numbers: _Numbers,
@@ -2611,6 +2788,17 @@ def excitations(
     etemp: float | None = ...,
     solvent: str | None = ...,
     solvent_params: str | None = ...,
+    kpoints: Sequence[int] | None = ...,
+    cpcmx: str | None = ...,
+    cpcmx_mode: str | None = ...,
+    nn_model: str | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
+    time_odd_exchange: bool = ...,
+    diffuse: bool = ...,
+    memory_limit_mib: int | None = ...,
+    excitation_shifts: dict[str, Sequence[float]] | None = ...,
 ) -> ExcitationsResult: ...
 def roks(
     numbers: _Numbers,
@@ -2628,6 +2816,19 @@ def roks(
     solvent: str | None = ...,
     solvent_params: str | None = ...,
     hessian: bool = ...,
+    *,
+    stress: bool = ...,
+    cell: _Positions | None = ...,
+    pbc: Sequence[bool] | None = ...,
+    kpoints: Sequence[int] | None = ...,
+    efield: Sequence[float] | None = ...,
+    cpcmx: str | None = ...,
+    cpcmx_mode: str | None = ...,
+    nn_model: str | None = ...,
+    masses: Sequence[float] | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> RoksResult: ...
 def mrsf(
     numbers: _Numbers,
@@ -2641,6 +2842,22 @@ def mrsf(
     gradient_state: str | None = ...,
     tolerance: float | None = ...,
     hessian_state: str | None = ...,
+    *,
+    cell: _Positions | None = ...,
+    pbc: Sequence[bool] | None = ...,
+    efield: Sequence[float] | None = ...,
+    scf_max_cycles: int | None = ...,
+    scf_energy_tol: float | None = ...,
+    scf_density_tol: float | None = ...,
+    scf_residual_tol: float | None = ...,
+    mixer: str | None = ...,
+    solvent: str | None = ...,
+    solvent_params: str | None = ...,
+    cpcmx: str | None = ...,
+    cpcmx_mode: str | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> MrsfResult: ...
 class CdSpectrum(TypedDict):
     grid: npt.NDArray[np.float64]
@@ -2717,6 +2934,11 @@ def vcd(
     scf_density_tol: Optional[float] = None, scf_residual_tol: Optional[float] = None,
     mixer: Optional[str] = None, etemp: Optional[float] = None,
     solvent: Optional[str] = None, solvent_params: Optional[str] = None,
+    cpcmx: str | None = ...,
+    cpcmx_mode: str | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> VcdResult: ...
 
 def td_ecd(
@@ -2739,6 +2961,13 @@ def td_ecd(
     etemp: float | None = ...,
     solvent: str | None = ...,
     solvent_params: str | None = ...,
+    cpcmx: str | None = ...,
+    cpcmx_mode: str | None = ...,
+    nn_model: str | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
+    time_odd_exchange: bool = ...,
 ) -> TdEcdResult: ...
 def polarizability(
     numbers: _Numbers,
@@ -2764,6 +2993,13 @@ def polarizability(
     magnetic_field: Sequence[float] | None = ...,
     cpcmx: str | None = ...,
     cpcmx_mode: str | None = ...,
+    *,
+    diffuse: bool = ...,
+    memory_limit_mib: int | None = ...,
+    nn_model: str | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> PolarizabilityResult: ...
 def vibrational_spectra(
     numbers: _Numbers,
@@ -2787,12 +3023,20 @@ def vibrational_spectra(
     solvent_params: str | None = ...,
     masses: Sequence[float] | None = ...,
     *,
+    nn_model: str | None = ...,
     response_max_iterations: int | None = ...,
     response_tolerance: float | None = ...,
     response_accept_residual: float | None = ...,
     response_divergence_factor: float | None = ...,
     response_min_denominator: float | None = ...,
     response_preconditioner_floor: float | None = ...,
+    cpcmx: str | None = ...,
+    cpcmx_mode: str | None = ...,
+    diffuse: bool = ...,
+    memory_limit_mib: int | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> VibrationalSpectraResult: ...
 def cli_main(args: list[str]) -> int: ...
 
@@ -2837,6 +3081,10 @@ def hyperpolarizability(
     solvent_params: str | None = ...,
     cpcmx: str | None = ...,
     cpcmx_mode: str | None = ...,
+    time_odd_exchange: bool = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> HyperpolarizabilityResult: ...
 def second_hyperpolarizability(
     numbers: _Numbers,
@@ -2859,6 +3107,10 @@ def second_hyperpolarizability(
     nn_model: str | None = ...,
     cpcmx: str | None = ...,
     cpcmx_mode: str | None = ...,
+    time_odd_exchange: bool = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> SecondHyperpolarizabilityResult: ...
 def anharmonic(
     numbers: _Numbers,
@@ -2882,6 +3134,10 @@ def anharmonic(
     solvent_params: str | None = ...,
     cpcmx: str | None = ...,
     cpcmx_mode: str | None = ...,
+    nn_model: str | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> AnharmonicResult: ...
 def elastic_constants(
     numbers: _Numbers,
@@ -2906,6 +3162,7 @@ def elastic_constants(
     response_divergence_factor: float | None = ...,
     response_min_denominator: float | None = ...,
     response_preconditioner_floor: float | None = ...,
+    nn_model: str | None = ...,
 ) -> ElasticConstantsResult: ...
 def third_order_elastic_constants(
     numbers: _Numbers,
@@ -2923,6 +3180,7 @@ def third_order_elastic_constants(
     mixer: str | None = ...,
     etemp: float | None = ...,
     kpoints: Sequence[int] | None = ...,
+    nn_model: str | None = ...,
 ) -> ThirdOrderElasticResult: ...
 def fourth_order_elastic_constants(
     numbers: _Numbers,
@@ -2940,6 +3198,7 @@ def fourth_order_elastic_constants(
     mixer: str | None = ...,
     etemp: float | None = ...,
     kpoints: Sequence[int] | None = ...,
+    nn_model: str | None = ...,
 ) -> FourthOrderElasticResult: ...
 def phonons(
     numbers: _Numbers,
@@ -2955,6 +3214,7 @@ def phonons(
     scf_residual_tol: float | None = ...,
     mixer: str | None = ...,
     etemp: float | None = ...,
+    nn_model: str | None = ...,
 ) -> PhononsResult: ...
 def phonon_band(
     numbers: _Numbers,
@@ -2974,6 +3234,7 @@ def phonon_band(
     scf_residual_tol: float | None = ...,
     mixer: str | None = ...,
     etemp: float | None = ...,
+    nn_model: str | None = ...,
 ) -> PhononBandResult: ...
 def born_charges(
     numbers: _Numbers,
@@ -2996,7 +3257,51 @@ def born_charges(
     response_divergence_factor: float | None = ...,
     response_min_denominator: float | None = ...,
     response_preconditioner_floor: float | None = ...,
+    nn_model: str | None = ...,
 ) -> BornChargesResult: ...
+def lanczos_spectrum(
+    numbers: _Numbers,
+    positions: _Positions,
+    omegas: Sequence[float],
+    width: float = ...,
+    vectors: int = ...,
+    tolerance: float = ...,
+    time_odd_exchange: bool = ...,
+    charge: int = ...,
+    uhf: int = ...,
+    params: str | None = ...,
+    efield: Sequence[float] | None = ...,
+    scf_max_cycles: int | None = ...,
+    scf_energy_tol: float | None = ...,
+    scf_density_tol: float | None = ...,
+    scf_residual_tol: float | None = ...,
+    mixer: str | None = ...,
+    etemp: float | None = ...,
+    solvent: str | None = ...,
+    solvent_params: str | None = ...,
+    nn_model: str | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
+) -> LanczosSpectrumResult: ...
+def quantum_metric(
+    numbers: _Numbers,
+    positions: _Positions,
+    cell: _Positions,
+    replication: Sequence[int],
+    omegas: Sequence[float] = ...,
+    width: float = ...,
+    charge: int = ...,
+    uhf: int = ...,
+    params: str | None = ...,
+    scf_max_cycles: int | None = ...,
+    scf_energy_tol: float | None = ...,
+    scf_density_tol: float | None = ...,
+    scf_residual_tol: float | None = ...,
+    mixer: str | None = ...,
+    etemp: float | None = ...,
+    nn_model: str | None = ...,
+) -> QuantumMetricResult: ...
 def dielectric_tensor(
     numbers: _Numbers,
     positions: _Positions,
@@ -3017,6 +3322,7 @@ def dielectric_tensor(
     response_divergence_factor: float | None = ...,
     response_min_denominator: float | None = ...,
     response_preconditioner_floor: float | None = ...,
+    nn_model: str | None = ...,
 ) -> DielectricTensorResult: ...
 def dielectric_at_q(
     numbers: _Numbers,
@@ -3039,6 +3345,7 @@ def dielectric_at_q(
     response_divergence_factor: float | None = ...,
     response_min_denominator: float | None = ...,
     response_preconditioner_floor: float | None = ...,
+    nn_model: str | None = ...,
 ) -> DielectricAtQResult: ...
 def periodic_hyperpolarizability(
     numbers: _Numbers,
@@ -3060,6 +3367,7 @@ def periodic_hyperpolarizability(
     response_divergence_factor: float | None = ...,
     response_min_denominator: float | None = ...,
     response_preconditioner_floor: float | None = ...,
+    nn_model: str | None = ...,
 ) -> PeriodicHyperpolarizabilityResult: ...
 def periodic_raman(
     numbers: _Numbers,
@@ -3097,6 +3405,7 @@ def berry_polarization(
     scf_residual_tol: float | None = ...,
     mixer: str | None = ...,
     etemp: float | None = ...,
+    nn_model: str | None = ...,
 ) -> BerryPolarizationResult: ...
 def quantum_hall(
     numbers: _Numbers,
@@ -3215,6 +3524,7 @@ def cubic_force_constants(
     scf_residual_tol: float | None = ...,
     mixer: str | None = ...,
     etemp: float | None = ...,
+    nn_model: str | None = ...,
 ) -> CubicForceConstantsResult: ...
 def cubic_force_constants_along(
     numbers: _Numbers,
@@ -3232,6 +3542,7 @@ def cubic_force_constants_along(
     scf_residual_tol: float | None = ...,
     mixer: str | None = ...,
     etemp: float | None = ...,
+    nn_model: str | None = ...,
 ) -> CubicForceConstantsAlongResult: ...
 def quartic_force_constants_along(
     numbers: _Numbers,
@@ -3249,6 +3560,7 @@ def quartic_force_constants_along(
     scf_residual_tol: float | None = ...,
     mixer: str | None = ...,
     etemp: float | None = ...,
+    nn_model: str | None = ...,
 ) -> QuarticForceConstantsAlongResult: ...
 def magnetic_field(
     numbers: _Numbers,
@@ -3267,6 +3579,9 @@ def magnetic_field(
     scf_residual_tol: float | None = ...,
     mixer: str | None = ...,
     etemp: float | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> MagneticFieldResult: ...
 def magnetic_field_gradient(
     numbers: _Numbers,
@@ -3284,6 +3599,9 @@ def magnetic_field_gradient(
     scf_residual_tol: float | None = ...,
     mixer: str | None = ...,
     etemp: float | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> MagneticFieldGradientResult: ...
 def conceptual_dft(
     numbers: _Numbers,
@@ -3302,6 +3620,11 @@ def conceptual_dft(
     etemp: float | None = ...,
     solvent: str | None = ...,
     solvent_params: str | None = ...,
+    cpcmx: str | None = ...,
+    cpcmx_mode: str | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> ConceptualDftResult:
     """Conceptual descriptors for the selected route.
 
@@ -3325,6 +3648,11 @@ def spin_conceptual_dft(
     etemp: float | None = ...,
     solvent: str | None = ...,
     solvent_params: str | None = ...,
+    cpcmx: str | None = ...,
+    cpcmx_mode: str | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> SpinConceptualDftResult:
     """Spin-resolved descriptors; frozen degenerate frontiers use block ensembles."""
     ...
@@ -3343,6 +3671,7 @@ def gruneisen(
     scf_residual_tol: float | None = ...,
     mixer: str | None = ...,
     etemp: float | None = ...,
+    nn_model: str | None = ...,
 ) -> GruneisenResult: ...
 def phonon_thermodynamics(
     numbers: _Numbers,
@@ -3363,6 +3692,7 @@ def phonon_thermodynamics(
     scf_residual_tol: float | None = ...,
     mixer: str | None = ...,
     etemp: float | None = ...,
+    nn_model: str | None = ...,
 ) -> PhononThermodynamicsResult: ...
 def elastic_moduli(
     numbers: _Numbers,
@@ -3387,6 +3717,7 @@ def elastic_moduli(
     response_divergence_factor: float | None = ...,
     response_min_denominator: float | None = ...,
     response_preconditioner_floor: float | None = ...,
+    nn_model: str | None = ...,
 ) -> ElasticModuliResult: ...
 def crystal_ir(
     numbers: _Numbers,
@@ -3408,6 +3739,7 @@ def crystal_ir(
     scf_residual_tol: float | None = ...,
     mixer: str | None = ...,
     etemp: float | None = ...,
+    nn_model: str | None = ...,
 ) -> CrystalIrResult: ...
 def electron_phonon(
     numbers: _Numbers,
@@ -3449,6 +3781,7 @@ def electrostriction(
     scf_residual_tol: float | None = ...,
     mixer: str | None = ...,
     etemp: float | None = ...,
+    nn_model: str | None = ...,
 ) -> ElectrostrictionResult: ...
 def piezo_higher(
     numbers: _Numbers,
@@ -3471,6 +3804,7 @@ def piezo_higher(
     scf_residual_tol: float | None = ...,
     mixer: str | None = ...,
     etemp: float | None = ...,
+    nn_model: str | None = ...,
 ) -> PiezoHigherResult: ...
 def quasi_harmonic(
     numbers: _Numbers,
@@ -3489,6 +3823,7 @@ def quasi_harmonic(
     scf_residual_tol: float | None = ...,
     mixer: str | None = ...,
     etemp: float | None = ...,
+    nn_model: str | None = ...,
 ) -> QuasiHarmonicResult: ...
 def christoffel_velocities(
     numbers: _Numbers,
@@ -3516,6 +3851,7 @@ def christoffel_velocities(
     response_divergence_factor: float | None = ...,
     response_min_denominator: float | None = ...,
     response_preconditioner_floor: float | None = ...,
+    nn_model: str | None = ...,
 ) -> ChristoffelResult: ...
 def equation_of_state(
     numbers: _Numbers,
@@ -3532,6 +3868,7 @@ def equation_of_state(
     mixer: str | None = ...,
     etemp: float | None = ...,
     kpoints: Sequence[int] | None = ...,
+    nn_model: str | None = ...,
 ) -> EquationOfStateResult: ...
 def quartic_force_constants(
     numbers: _Numbers,
@@ -3551,6 +3888,7 @@ def quartic_force_constants(
     scf_residual_tol: float | None = ...,
     mixer: str | None = ...,
     etemp: float | None = ...,
+    nn_model: str | None = ...,
 ) -> QuarticForceConstantsResult: ...
 def static_dielectric(
     numbers: _Numbers,
@@ -3568,6 +3906,7 @@ def static_dielectric(
     scf_residual_tol: float | None = ...,
     mixer: str | None = ...,
     etemp: float | None = ...,
+    nn_model: str | None = ...,
 ) -> StaticDielectricResult: ...
 def electronic_structure(
     numbers: _Numbers,
@@ -3584,6 +3923,12 @@ def electronic_structure(
     etemp: float | None = ...,
     solvent: str | None = ...,
     solvent_params: str | None = ...,
+    cpcmx: str | None = ...,
+    cpcmx_mode: str | None = ...,
+    nn_model: str | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> ElectronicStructureResult: ...
 def molecular_multipole(
     numbers: _Numbers,
@@ -3603,6 +3948,12 @@ def molecular_multipole(
     etemp: float | None = ...,
     solvent: str | None = ...,
     solvent_params: str | None = ...,
+    cpcmx: str | None = ...,
+    cpcmx_mode: str | None = ...,
+    nn_model: str | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> MolecularMultipoleResult: ...
 def multipole_gradient(
     numbers: _Numbers,
@@ -3619,6 +3970,9 @@ def multipole_gradient(
     scf_residual_tol: float | None = ...,
     mixer: str | None = ...,
     etemp: float | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> MultipoleGradientResult: ...
 def orbital_energy_gradients(
     numbers: _Numbers,
@@ -3638,6 +3992,9 @@ def orbital_energy_gradients(
     response_divergence_factor: float | None = ...,
     response_min_denominator: float | None = ...,
     response_preconditioner_floor: float | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> OrbitalEnergyGradientsResult: ...
 def frontier_gap_gradient(
     numbers: _Numbers,
@@ -3651,6 +4008,9 @@ def frontier_gap_gradient(
     scf_residual_tol: float | None = ...,
     mixer: str | None = ...,
     etemp: float | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> FrontierGapGradientResult: ...
 def hyperfine(
     numbers: _Numbers,
@@ -3667,6 +4027,12 @@ def hyperfine(
     etemp: float | None = ...,
     solvent: str | None = ...,
     solvent_params: str | None = ...,
+    cpcmx: str | None = ...,
+    cpcmx_mode: str | None = ...,
+    nn_model: str | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> HyperfineResult: ...
 def magnetizability(
     numbers: _Numbers,
@@ -3684,7 +4050,39 @@ def magnetizability(
     solvent: str | None = ...,
     solvent_params: str | None = ...,
     efield: Sequence[float] | None = ...,
+    cell: _Positions | None = ...,
+    kpoints: Sequence[int] | None = ...,
+    cpcmx: str | None = ...,
+    cpcmx_mode: str | None = ...,
+    nn_model: str | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> MagnetizabilityResult: ...
+def magnetizability_gradient(
+    numbers: _Numbers,
+    positions: _Positions,
+    charge: int = ...,
+    uhf: int = ...,
+    params: str | None = ...,
+    tmag: bool = ...,
+    scf_max_cycles: int | None = ...,
+    scf_energy_tol: float | None = ...,
+    scf_density_tol: float | None = ...,
+    scf_residual_tol: float | None = ...,
+    mixer: str | None = ...,
+    etemp: float | None = ...,
+    solvent: str | None = ...,
+    solvent_params: str | None = ...,
+    efield: Sequence[float] | None = ...,
+    cell: _Positions | None = ...,
+    kpoints: Sequence[int] | None = ...,
+    cpcmx: str | None = ...,
+    cpcmx_mode: str | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
+) -> MagnetizabilityGradientResult: ...
 def hypermagnetizability(
     numbers: _Numbers,
     positions: _Positions,
@@ -3700,6 +4098,14 @@ def hypermagnetizability(
     etemp: float | None = ...,
     solvent: str | None = ...,
     solvent_params: str | None = ...,
+    cell: _Positions | None = ...,
+    kpoints: Sequence[int] | None = ...,
+    cpcmx: str | None = ...,
+    cpcmx_mode: str | None = ...,
+    nn_model: str | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> HypermagnetizabilityResult: ...
 
 def cotton_mouton(
@@ -3716,6 +4122,21 @@ def cotton_mouton(
     response_divergence_factor: float | None = ...,
     response_min_denominator: float | None = ...,
     response_preconditioner_floor: float | None = ...,
+    efield: Sequence[float] | None = ...,
+    scf_max_cycles: int | None = ...,
+    scf_energy_tol: float | None = ...,
+    scf_density_tol: float | None = ...,
+    scf_residual_tol: float | None = ...,
+    mixer: str | None = ...,
+    etemp: float | None = ...,
+    solvent: str | None = ...,
+    solvent_params: str | None = ...,
+    cpcmx: str | None = ...,
+    cpcmx_mode: str | None = ...,
+    nn_model: str | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> CottonMoutonResult: ...
 class McdBand(TypedDict):
     omega: float
@@ -3749,6 +4170,14 @@ def mcd(
     tolerance: float = ...,
     efield: Sequence[float] | None = ...,
     unrestricted: bool = ...,
+    cell: _Positions | None = ...,
+    kpoints: Sequence[int] | None = ...,
+    cpcmx: str | None = ...,
+    cpcmx_mode: str | None = ...,
+    nn_model: str | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> McdSpectrumResult: ...
 
 class MolecularCurieBand(TypedDict):
@@ -3803,6 +4232,11 @@ def molecular_mcd_curie(
     etemp: float | None = ...,
     solvent: str | None = ...,
     solvent_params: str | None = ...,
+    cpcmx: str | None = ...,
+    cpcmx_mode: str | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> MolecularCurieResult: ...
 
 class GiaoEcdLine(TypedDict):
@@ -3813,6 +4247,7 @@ class GiaoEcdLine(TypedDict):
     magnetic_vertex: list[float]
     rotatory_length_giao: float
     rotatory_length_giao_cgs: float
+    rotatory_derivative: float
 
 class GiaoEcdSpectrum(TypedDict):
     reference: str
@@ -3843,6 +4278,14 @@ def td_ecd_giao(
     efield: Sequence[float] | None = ...,
     unrestricted: bool = ...,
     phase_model: Literal["pair-midpoint", "full-operator"] = ...,
+    cell: _Positions | None = ...,
+    kpoints: Sequence[int] | None = ...,
+    cpcmx: str | None = ...,
+    cpcmx_mode: str | None = ...,
+    nn_model: str | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> GiaoEcdSpectrum: ...
 def g_tensor(
     numbers: _Numbers,
@@ -3862,6 +4305,11 @@ def g_tensor(
     etemp: float | None = ...,
     solvent: str | None = ...,
     solvent_params: str | None = ...,
+    cpcmx: str | None = ...,
+    cpcmx_mode: str | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> GTensorResult: ...
 def magnetoelectric(
     numbers: _Numbers,
@@ -3881,6 +4329,12 @@ def magnetoelectric(
     etemp: float | None = ...,
     solvent: str | None = ...,
     solvent_params: str | None = ...,
+    cpcmx: str | None = ...,
+    cpcmx_mode: str | None = ...,
+    nn_model: str | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> MagnetoelectricResult: ...
 def optical_activity(
     numbers: _Numbers,
@@ -3899,6 +4353,12 @@ def optical_activity(
     etemp: float | None = ...,
     solvent: str | None = ...,
     solvent_params: str | None = ...,
+    cpcmx: str | None = ...,
+    cpcmx_mode: str | None = ...,
+    nn_model: str | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> list[OpticalActivityResult]: ...
 def roa(
     numbers: _Numbers,
@@ -3917,6 +4377,11 @@ def roa(
     etemp: float | None = ...,
     solvent: str | None = ...,
     solvent_params: str | None = ...,
+    cpcmx: str | None = ...,
+    cpcmx_mode: str | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> RoaResult: ...
 def magneto_optical(
     numbers: _Numbers,
@@ -3937,6 +4402,11 @@ def magneto_optical(
     etemp: float | None = ...,
     solvent: str | None = ...,
     solvent_params: str | None = ...,
+    cpcmx: str | None = ...,
+    cpcmx_mode: str | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> list[MagnetoOpticalResult]: ...
 def spinor_dynamic_polarizability(
     numbers: _Numbers,
@@ -3960,6 +4430,11 @@ def spinor_dynamic_polarizability(
     spinor_scf_max_cycles: int | None = ...,
     response_max_iterations: int | None = ...,
     response_tolerance: float | None = ...,
+    cpcmx: str | None = ...,
+    cpcmx_mode: str | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> list[SpinorPolarizabilityResult]: ...
 
 class BrokenSymmetryDeterminant(TypedDict, total=False):
@@ -4004,6 +4479,11 @@ def broken_symmetry_exchange(
     etemp: float | None = ...,
     solvent: str | None = ...,
     solvent_params: str | None = ...,
+    cpcmx: str | None = ...,
+    cpcmx_mode: str | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> BrokenSymmetryExchangeResult: ...
 def spin_orbit(
     numbers: _Numbers,
@@ -4023,6 +4503,11 @@ def spin_orbit(
     etemp: float | None = ...,
     solvent: str | None = ...,
     solvent_params: str | None = ...,
+    cpcmx: str | None = ...,
+    cpcmx_mode: str | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> SpinOrbitResult: ...
 def spin_spiral(
     numbers: _Numbers,
@@ -4081,6 +4566,11 @@ def magnetic_anisotropy(
     etemp: float | None = ...,
     solvent: str | None = ...,
     solvent_params: str | None = ...,
+    cpcmx: str | None = ...,
+    cpcmx_mode: str | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> MagneticAnisotropyResult: ...
 def magnon(
     numbers: _Numbers,
@@ -4100,6 +4590,11 @@ def magnon(
     zeeman_gap: float = ...,
     polish_max_cycles: int | None = ...,
     response_max_iterations: int | None = ...,
+    cpcmx: str | None = ...,
+    cpcmx_mode: str | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> MagnonResult: ...
 def stability(
     numbers: _Numbers,
@@ -4122,6 +4617,13 @@ def stability(
     step_angle: float | None = ...,
     tolerance: float | None = ...,
     kpoints: Sequence[int] | None = ...,
+    follow_external: bool = ...,
+    cpcmx: str | None = ...,
+    cpcmx_mode: str | None = ...,
+    nn_model: str | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> StabilityResult: ...
 def bands(
     numbers: _Numbers,
@@ -4175,6 +4677,11 @@ def write_molden(
     etemp: float | None = ...,
     solvent: str | None = ...,
     solvent_params: str | None = ...,
+    cpcmx: str | None = ...,
+    cpcmx_mode: str | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> str: ...
 def response_derivatives(
     numbers: _Numbers,
@@ -4193,6 +4700,11 @@ def response_derivatives(
     etemp: float | None = ...,
     solvent: str | None = ...,
     solvent_params: str | None = ...,
+    cpcmx: str | None = ...,
+    cpcmx_mode: str | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> ResponseDerivativesResult: ...
 def divide_conquer(
     numbers: _Numbers,
@@ -4213,6 +4725,11 @@ def divide_conquer(
     etemp: float | None = ...,
     solvent: str | None = ...,
     solvent_params: str | None = ...,
+    cpcmx: str | None = ...,
+    cpcmx_mode: str | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> DivideConquerResult: ...
 def piezoelectric_tensor(
     numbers: _Numbers,
@@ -4232,6 +4749,7 @@ def piezoelectric_tensor(
     scf_residual_tol: float | None = ...,
     mixer: str | None = ...,
     etemp: float | None = ...,
+    nn_model: str | None = ...,
 ) -> PiezoelectricTensorResult: ...
 def spin_susceptibility(
     numbers: _Numbers,
@@ -4254,6 +4772,12 @@ def spin_susceptibility(
     response_divergence_factor: float | None = ...,
     response_min_denominator: float | None = ...,
     response_preconditioner_floor: float | None = ...,
+    cpcmx: str | None = ...,
+    cpcmx_mode: str | None = ...,
+    nn_model: str | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> SpinSusceptibilityResult: ...
 def pauli_susceptibility(
     numbers: _Numbers,
@@ -4276,6 +4800,12 @@ def pauli_susceptibility(
     response_divergence_factor: float | None = ...,
     response_min_denominator: float | None = ...,
     response_preconditioner_floor: float | None = ...,
+    cpcmx: str | None = ...,
+    cpcmx_mode: str | None = ...,
+    nn_model: str | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> PauliSusceptibilityResult: ...
 def fermi_contact_couplings(
     numbers: _Numbers,
@@ -4298,6 +4828,12 @@ def fermi_contact_couplings(
     response_divergence_factor: float | None = ...,
     response_min_denominator: float | None = ...,
     response_preconditioner_floor: float | None = ...,
+    cpcmx: str | None = ...,
+    cpcmx_mode: str | None = ...,
+    nn_model: str | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> FermiContactCouplingsResult: ...
 def spin_spin_couplings(
     numbers: _Numbers,
@@ -4320,6 +4856,12 @@ def spin_spin_couplings(
     response_divergence_factor: float | None = ...,
     response_min_denominator: float | None = ...,
     response_preconditioner_floor: float | None = ...,
+    cpcmx: str | None = ...,
+    cpcmx_mode: str | None = ...,
+    nn_model: str | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> SpinSpinCouplingsResult: ...
 def nmr_shieldings(
     numbers: _Numbers,
@@ -4342,6 +4884,14 @@ def nmr_shieldings(
     response_divergence_factor: float | None = ...,
     response_min_denominator: float | None = ...,
     response_preconditioner_floor: float | None = ...,
+    cell: _Positions | None = ...,
+    kpoints: Sequence[int] | None = ...,
+    cpcmx: str | None = ...,
+    cpcmx_mode: str | None = ...,
+    nn_model: str | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> NmrShieldingsResult: ...
 def dynamic_polarizability(
     numbers: _Numbers,
@@ -4369,6 +4919,11 @@ def dynamic_polarizability(
     damping: float | None = ...,
     cpcmx: str | None = ...,
     cpcmx_mode: str | None = ...,
+    time_odd_exchange: bool = ...,
+    nn_model: str | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> list[DynamicPolarizabilityEntry]: ...
 def save_orbitals(
     numbers: _Numbers,
@@ -4386,6 +4941,12 @@ def save_orbitals(
     etemp: float | None = ...,
     solvent: str | None = ...,
     solvent_params: str | None = ...,
+    cpcmx: str | None = ...,
+    cpcmx_mode: str | None = ...,
+    nn_model: str | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> str: ...
 
 # surface wiring: periodic DC at Gamma, the DC stress, and the three
@@ -4454,6 +5015,10 @@ def hyper_raman(
     scf_residual_tol: float | None = ...,
     mixer: str | None = ...,
     etemp: float | None = ...,
+    nn_model: str | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> HyperRamanResult: ...
 def analytic_quartic_force_constants(
     numbers: _Numbers,
@@ -4480,7 +5045,37 @@ def analytic_quartic_force_constants(
     solvent_params: str | None = ...,
     cpcmx: str | None = ...,
     cpcmx_mode: str | None = ...,
+    nn_model: str | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> AnalyticQuarticForceConstantsResult: ...
+def analytic_mixed_derivatives(
+    numbers: _Numbers,
+    positions: _Positions,
+    tuples: str,
+    cell: _Positions | None = ...,
+    patterns: Sequence[Sequence[Sequence[float]]] | None = ...,
+    charge: int = ...,
+    uhf: int = ...,
+    params: str | None = ...,
+    response_max_iterations: int | None = ...,
+    response_tolerance: float | None = ...,
+    response_accept_residual: float | None = ...,
+    response_divergence_factor: float | None = ...,
+    response_min_denominator: float | None = ...,
+    response_preconditioner_floor: float | None = ...,
+    allow_unconverged: bool = ...,
+    scf_max_cycles: int | None = ...,
+    scf_energy_tol: float | None = ...,
+    scf_density_tol: float | None = ...,
+    scf_residual_tol: float | None = ...,
+    mixer: str | None = ...,
+    etemp: float | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
+) -> AnalyticMixedDerivativesResult: ...
 def analytic_cubic_force_constants(
     numbers: _Numbers,
     positions: _Positions,
@@ -4505,6 +5100,10 @@ def analytic_cubic_force_constants(
     solvent_params: str | None = ...,
     cpcmx: str | None = ...,
     cpcmx_mode: str | None = ...,
+    nn_model: str | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> AnalyticCubicForceConstantsResult: ...
 def analytic_quartic_force_constants_tensor(
     numbers: _Numbers,
@@ -4530,6 +5129,10 @@ def analytic_quartic_force_constants_tensor(
     solvent_params: str | None = ...,
     cpcmx: str | None = ...,
     cpcmx_mode: str | None = ...,
+    nn_model: str | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> AnalyticQuarticTensorResult: ...
 def analytic_cubic_force_constants_along(
     numbers: _Numbers,
@@ -4557,6 +5160,10 @@ def analytic_cubic_force_constants_along(
     solvent_params: str | None = ...,
     cpcmx: str | None = ...,
     cpcmx_mode: str | None = ...,
+    nn_model: str | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> AnalyticCubicForceConstantsAlongResult: ...
 def anharmonic_intensities(
     numbers: _Numbers,
@@ -4585,6 +5192,10 @@ def anharmonic_intensities(
     cpcmx: str | None = ...,
     cpcmx_mode: str | None = ...,
     efield: Sequence[float] | None = ...,
+    nn_model: str | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> AnharmonicIntensitiesResult: ...
 def optimize_excited_state(
     numbers: _Numbers,
@@ -4611,6 +5222,13 @@ def optimize_excited_state(
     solvent: str | None = ...,
     solvent_params: str | None = ...,
     efield: Sequence[float] | None = ...,
+    cell: _Positions | None = ...,
+    kpoints: Sequence[int] | None = ...,
+    cpcmx: str | None = ...,
+    cpcmx_mode: str | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> ExcitedOptimizationResult: ...
 def hall_conductivity(
     numbers: _Numbers,
@@ -4665,6 +5283,11 @@ def vibronic_absorption(
     etemp: float | None = ...,
     solvent: str | None = ...,
     solvent_params: str | None = ...,
+    cpcmx: str | None = ...,
+    cpcmx_mode: str | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> VibronicAbsorptionResult: ...
 def franck_condon(
     numbers: _Numbers,
@@ -4698,6 +5321,11 @@ def franck_condon(
     ground_response_min_denominator: float | None = ...,
     ground_response_preconditioner_floor: float | None = ...,
     efield: Sequence[float] | None = ...,
+    cpcmx: str | None = ...,
+    cpcmx_mode: str | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> FranckCondonResult: ...
 class IonicVirtualShell(TypedDict):
     angular_momentum: int
@@ -4735,10 +5363,13 @@ class IonicVirtualResult(TypedDict):
 def ionic_virtual_orbitals(
     numbers: _Numbers, positions: _Positions, *, charge: int = ..., uhf: int = ...,
     shells: int = ..., largest_exponent: float = ..., ratio: float = ..., max_l: int = ...,
-    ion_multiplicity: int | None = ..., metric_cutoff: float = ..., params: str | None = ...,
+    ion_multiplicity: int | None = ..., metric_cutoff: float = ..., memory_limit_mib: int | None = ..., params: str | None = ...,
     scf_max_cycles: int | None = ..., scf_energy_tol: float | None = ...,
     scf_density_tol: float | None = ..., scf_residual_tol: float | None = ...,
     mixer: str | None = ..., etemp: float | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> IonicVirtualResult: ...
 
 class IonicParentExcitations(TypedDict):
@@ -4756,10 +5387,13 @@ class IonicParentExcitations(TypedDict):
 def ionic_parent_excitations(
     numbers: _Numbers, positions: _Positions, *, n_states: int = ..., charge: int = ..., uhf: int = ...,
     shells: int = ..., largest_exponent: float = ..., ratio: float = ..., max_l: int = ...,
-    ion_multiplicity: int | None = ..., metric_cutoff: float = ..., params: str | None = ...,
+    ion_multiplicity: int | None = ..., metric_cutoff: float = ..., memory_limit_mib: int | None = ..., params: str | None = ...,
     scf_max_cycles: int | None = ..., scf_energy_tol: float | None = ...,
     scf_density_tol: float | None = ..., scf_residual_tol: float | None = ...,
     mixer: str | None = ..., etemp: float | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> IonicParentExcitations: ...
 
 class IonicAttachmentExcitations(TypedDict):
@@ -4776,10 +5410,13 @@ class IonicAttachmentExcitations(TypedDict):
 def ionic_attachment_excitations(
     numbers: _Numbers, positions: _Positions, *, n_states: int = ..., charge: int = ..., uhf: int = ...,
     shells: int = ..., largest_exponent: float = ..., ratio: float = ..., max_l: int = ...,
-    ion_multiplicity: int | None = ..., metric_cutoff: float = ..., params: str | None = ...,
+    ion_multiplicity: int | None = ..., metric_cutoff: float = ..., memory_limit_mib: int | None = ..., params: str | None = ...,
     scf_max_cycles: int | None = ..., scf_energy_tol: float | None = ...,
     scf_density_tol: float | None = ..., scf_residual_tol: float | None = ...,
     mixer: str | None = ..., etemp: float | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> IonicAttachmentExcitations: ...
 
 ExtendedStateCharacter = TypedDict(
@@ -4805,6 +5442,8 @@ class IonicEnergyGradient(TypedDict):
     attachment_gradient_eh_per_bohr: _Vector
     final_gradient_eh_per_bohr: _Vector
     excitation_gradient_eh_per_bohr: _Vector
+    discarded_metric_directions: int
+    metric_cutoff_margin: float
     provenance: str
     converged: bool
     max_residual: float
@@ -4815,11 +5454,14 @@ def ionic_energy_gradient(
     parent_orthogonal: bool = ..., coordinates: Sequence[int] | None = ...,
     charge: int = ..., uhf: int = ..., shells: int = ..., largest_exponent: float = ...,
     ratio: float = ..., max_l: int = ..., ion_multiplicity: int | None = ...,
-    metric_cutoff: float = ..., params: str | None = ...,
+    metric_cutoff: float = ..., memory_limit_mib: int | None = ..., params: str | None = ...,
     scf_max_cycles: int | None = ..., scf_energy_tol: float | None = ...,
     scf_density_tol: float | None = ..., scf_residual_tol: float | None = ...,
     mixer: str | None = ..., etemp: float | None = ...,
     response_max_iterations: int | None = ..., response_tolerance: float | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> IonicEnergyGradient: ...
 
 class IonicEnergyHessian(TypedDict):
@@ -4846,11 +5488,14 @@ def ionic_energy_hessian(
     parent_orthogonal: bool = ..., coordinates: Sequence[int] | None = ...,
     charge: int = ..., uhf: int = ..., shells: int = ..., largest_exponent: float = ...,
     ratio: float = ..., max_l: int = ..., ion_multiplicity: int | None = ...,
-    metric_cutoff: float = ..., params: str | None = ...,
+    metric_cutoff: float = ..., memory_limit_mib: int | None = ..., params: str | None = ...,
     scf_max_cycles: int | None = ..., scf_energy_tol: float | None = ...,
     scf_density_tol: float | None = ..., scf_residual_tol: float | None = ...,
     mixer: str | None = ..., etemp: float | None = ...,
     response_max_iterations: int | None = ..., response_tolerance: float | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> IonicEnergyHessian: ...
 
 class ExtendedExcitations(TypedDict):
@@ -4900,10 +5545,13 @@ def extended_energy_gradient(
     numbers: _Numbers, positions: _Positions, *, root: int | None = ...,
     method: str = ..., coordinates: Sequence[int] | None = ...,
     charge: int = ..., uhf: int = ..., shells: int = ..., largest_exponent: float = ...,
-    ratio: float = ..., max_l: int = ..., metric_cutoff: float = ..., params: str | None = ...,
+    ratio: float = ..., max_l: int = ..., metric_cutoff: float = ..., memory_limit_mib: int | None = ..., params: str | None = ...,
     scf_max_cycles: int | None = ..., scf_energy_tol: float | None = ...,
     scf_density_tol: float | None = ..., scf_residual_tol: float | None = ...,
     mixer: str | None = ..., etemp: float | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> ExtendedEnergyGradient: ...
 
 class ExtendedEnergyHessian(TypedDict):
@@ -4932,21 +5580,27 @@ def extended_energy_hessian(
     numbers: _Numbers, positions: _Positions, *, root: int | None = ...,
     method: str = ..., coordinates: Sequence[int] | None = ...,
     charge: int = ..., uhf: int = ..., shells: int = ..., largest_exponent: float = ...,
-    ratio: float = ..., max_l: int = ..., metric_cutoff: float = ..., params: str | None = ...,
+    ratio: float = ..., max_l: int = ..., metric_cutoff: float = ..., memory_limit_mib: int | None = ..., params: str | None = ...,
     scf_max_cycles: int | None = ..., scf_energy_tol: float | None = ...,
     scf_density_tol: float | None = ..., scf_residual_tol: float | None = ...,
     mixer: str | None = ..., etemp: float | None = ...,
     response_max_iterations: int | None = ..., response_tolerance: float | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> ExtendedEnergyHessian: ...
 
 def extended_excitations(
     numbers: _Numbers, positions: _Positions, *, n_states: int = ..., method: str = ...,
     charge: int = ..., uhf: int = ..., shells: int = ..., largest_exponent: float = ...,
-    ratio: float = ..., max_l: int = ..., metric_cutoff: float = ..., params: str | None = ...,
+    ratio: float = ..., max_l: int = ..., metric_cutoff: float = ..., memory_limit_mib: int | None = ..., params: str | None = ...,
     scf_max_cycles: int | None = ..., scf_energy_tol: float | None = ...,
     scf_density_tol: float | None = ..., scf_residual_tol: float | None = ...,
     mixer: str | None = ..., etemp: float | None = ...,
     frequencies_hartree: Sequence[float] | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> ExtendedExcitations: ...
 
 class IonicSpinOrbitLine(TypedDict):
@@ -4970,11 +5624,51 @@ class IonicSpinOrbitExcitations(TypedDict):
 def ionic_spin_orbit_excitations(
     numbers: _Numbers, positions: _Positions, *, n_multiplets: int = ...,
     charge: int = ..., uhf: int = ..., shells: int = ..., largest_exponent: float = ...,
-    ratio: float = ..., max_l: int = ..., metric_cutoff: float = ..., params: str | None = ...,
+    ratio: float = ..., max_l: int = ..., metric_cutoff: float = ..., memory_limit_mib: int | None = ..., params: str | None = ...,
     scf_max_cycles: int | None = ..., scf_energy_tol: float | None = ...,
     scf_density_tol: float | None = ..., scf_residual_tol: float | None = ...,
     mixer: str | None = ..., etemp: float | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> IonicSpinOrbitExcitations: ...
+
+class IonicTwoComponentLevel(TypedDict):
+    energy_hartree: float
+    degeneracy: int
+    dominant_scalar_root: int
+    dominant_scalar_weight: float
+
+class IonicTwoComponentLine(TypedDict):
+    final_level: int
+    excitation_energy_hartree: float
+    oscillator_strength: float
+    line_strength_e2_bohr2: list[list[float]]
+
+class IonicTwoComponentExcitations(TypedDict):
+    ionization_hartree: float
+    scalar_orbital_energies_hartree: list[float]
+    levels: list[IonicTwoComponentLevel]
+    lines: list[IonicTwoComponentLine]
+    spin_orbit_atoms: list[int]
+    max_level_spread_hartree: float
+    max_eigen_residual_hartree: float
+    discarded_metric_directions: int
+    converged: bool
+    max_residual: float
+    warnings: list[str]
+
+def ionic_two_component_excitations(
+    numbers: _Numbers, positions: _Positions, *, n_levels: int = ...,
+    charge: int = ..., uhf: int = ..., shells: int = ..., largest_exponent: float = ...,
+    ratio: float = ..., max_l: int = ..., metric_cutoff: float = ..., memory_limit_mib: int | None = ..., params: str | None = ...,
+    scf_max_cycles: int | None = ..., scf_energy_tol: float | None = ...,
+    scf_density_tol: float | None = ..., scf_residual_tol: float | None = ...,
+    mixer: str | None = ..., etemp: float | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
+) -> IonicTwoComponentExcitations: ...
 
 class IonicMcdCurieLine(TypedDict):
     omega: float
@@ -5000,9 +5694,12 @@ def ionic_mcd_curie(
     numbers: _Numbers, positions: _Positions, *, n_multiplets: int = ...,
     temperature_kelvin: float = ..., charge: int = ..., uhf: int = ..., shells: int = ...,
     largest_exponent: float = ..., ratio: float = ..., max_l: int = ...,
-    metric_cutoff: float = ..., params: str | None = ..., scf_max_cycles: int | None = ...,
+    metric_cutoff: float = ..., memory_limit_mib: int | None = ..., params: str | None = ..., scf_max_cycles: int | None = ...,
     scf_energy_tol: float | None = ..., scf_density_tol: float | None = ...,
     scf_residual_tol: float | None = ..., mixer: str | None = ..., etemp: float | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> IonicMcdCurieSpectrum: ...
 
 def nexafs(
@@ -5027,6 +5724,11 @@ def nexafs(
     etemp: float | None = ...,
     solvent: str | None = ...,
     solvent_params: str | None = ...,
+    cpcmx: str | None = ...,
+    cpcmx_mode: str | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> NexafsResult: ...
 def exafs(
     numbers: _Numbers,
@@ -5066,6 +5768,12 @@ def exafs(
     response_divergence_factor: float | None = ...,
     response_min_denominator: float | None = ...,
     response_preconditioner_floor: float | None = ...,
+    qgrid: Sequence[int] | None = ...,
+    cpcmx: str | None = ...,
+    cpcmx_mode: str | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> ExafsResult: ...
 def xanes() -> None: ...
 def analytic_quartic_force_constants_block(
@@ -5092,6 +5800,10 @@ def analytic_quartic_force_constants_block(
     solvent_params: str | None = ...,
     cpcmx: str | None = ...,
     cpcmx_mode: str | None = ...,
+    nn_model: str | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> AnalyticQuarticForceConstantsResult: ...
 def analytic_cubic_force_constants_block(
     numbers: _Numbers,
@@ -5118,6 +5830,10 @@ def analytic_cubic_force_constants_block(
     solvent_params: str | None = ...,
     cpcmx: str | None = ...,
     cpcmx_mode: str | None = ...,
+    nn_model: str | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> AnalyticCubicForceConstantsAlongResult: ...
 
 # Internal profiling hooks: (label, calls, inclusive seconds) per profiled scope;
@@ -5150,6 +5866,14 @@ def gks(
     etemp: float | None = ...,
     solvent: str | None = ...,
     solvent_params: str | None = ...,
+    stress: bool = ...,
+    follow_instabilities: bool = ...,
+    cpcmx: str | None = ...,
+    cpcmx_mode: str | None = ...,
+    masses: Sequence[float] | None = ...,
+    keep_degenerate_state: bool = ...,
+    saddle_check: str | None = None,
+    descend_saddle: bool = False,
 ) -> GksResult: ...
 
 def gks_orbital_magnetization(

@@ -330,7 +330,7 @@ pub fn orbital_energy_gradients_with_config(
     scf_options: &GeneratedScfOptions,
     solver_config: &ResponseSolverConfig,
 ) -> Result<OrbitalEnergyGradients> {
-    let mut options = scf_options.clone();
+    let mut options = crate::nn::path::fitted(scf_options, molecule)?;
     options.include_derivative_buffers = true;
     let mut generated = calculator.generate_scf_state(molecule, options.clone())?;
     refuse_unsupported(&generated)?;

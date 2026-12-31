@@ -181,13 +181,19 @@ pub(crate) fn vcd_from_hessian_report(
     let coordinates: Vec<_> = (0..ndof).collect();
     let solved_before = cache.solved();
     let reused_before = cache.reused();
-    let apt = {
+    let mut apt = {
         let responses =
             cache.get_or_solve(calculator, molecule, &local, &mut generated, &coordinates)?;
         crate::response::apt::analytic_apt_from_state_and_responses(
             calculator, molecule, &local, &generated, &responses,
         )?
     };
+    // The cached nuclear responses belong to the conductor density. The
+    // Hessian holds the post-SCF free energy, so the dipole derivative does too.
+    let post_scf = crate::solvation::cpcmx_post::requested(&local);
+    if post_scf {
+        apt = crate::response::apt::analytic_apt(calculator, molecule, scf_options)?;
+    }
     let masses: Vec<f64> = molecule
         .atoms()
         .iter()
@@ -379,6 +385,11 @@ pub(crate) fn vcd_from_hessian_report(
     }
     let harmonic = harmonic_modes(&hessian.cartesian, molecule, RigidBodyTreatment::Project)?;
     warnings.extend(harmonic.warnings.iter().cloned());
+    if post_scf {
+        warnings.push(crate::solvation::restoring_strength::conductor_note(
+            "the axial tensor of the VCD (a wave-function overlap, no energy derivative)",
+        ));
+    }
     warnings.push("MODEL [vcd] analytic harmonic, valence-only orbital common-origin response; production Mulliken/AES APT; no GIAO, spin-Zeeman or relativistic spin contribution. Absolute VCD strengths are experimental; length-gauge strengths depend on origin in a finite basis. Harmonic fundamentals assume a stationary geometry.".into());
     let mut modes = Vec::with_capacity(ndof);
     for k in 0..ndof {

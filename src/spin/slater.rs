@@ -106,7 +106,7 @@ const AUFBAU: [(usize, usize); 19] = [
 /// The Madelung order WITHOUT the d/f-block anomalies — Cr is `3d⁴4s²` here
 /// and not `3d⁵4s¹`. That is part of the provenance, not an oversight: the
 /// anomalies are a table of exceptions, and reciting one would be the same
-/// fabrication this module exists to avoid.
+/// invented value this module exists to avoid.
 fn aufbau_configuration(z: usize) -> Vec<((usize, usize), usize)> {
     let mut remaining = z;
     let mut out = Vec::new();
@@ -240,7 +240,7 @@ pub fn period(z: usize) -> Result<usize> {
             return Err(GxtbError::NotImplemented {
                 feature: format!(
                     "the period of element Z = {other}. The periodic table this module knows \
-                     ends at Z = 118, and guessing beyond it would put a fabricated principal \
+                     ends at Z = 118, and guessing beyond it would put a made-up principal \
                      quantum number into every zeta derived from it"
                 ),
                 stage: "the angular spin-orbit operator (design section 9.3: the radial half of spin-orbit coupling)"

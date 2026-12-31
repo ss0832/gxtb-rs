@@ -6,7 +6,7 @@
 //! Furche and Ahlrichs, <https://doi.org/10.1063/1.1508368>.
 
 use super::{
-    ExtendedTdOptions,
+    ExtendedTdOptions, Storage,
     functional::{Functional, selection},
     gaussians, invalid,
     nuclear::{NuclearReference, join_columns, prepare},
@@ -497,7 +497,7 @@ pub fn extended_excited_hessian(
     let coords = validated_coordinates(molecule, coordinates)?;
     let ground_hessian =
         extended_ground_hessian(calculator, molecule, scf, options, Some(&coords), solver)?;
-    let mut reference = prepare(calculator, molecule, scf, options, true)?;
+    let mut reference = prepare(calculator, molecule, scf, options, Storage::Hessian)?;
     let channels = if reference.model.restricted {
         &reference.counts[..1]
     } else {

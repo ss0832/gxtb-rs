@@ -24,6 +24,13 @@ pub use parent::{
     ionic_parent_excitations,
 };
 pub use spin_orbit::{SpinOrbitExcitations, SpinOrbitLine, ionic_spin_orbit_excitations};
+pub mod two_component;
+#[cfg(test)]
+mod two_component_tests;
+pub use two_component::{
+    TwoComponentExcitations, TwoComponentLevel, TwoComponentLine,
+    ionic_two_component_excitations,
+};
 #[cfg(test)]
 mod tests;
 use crate::formula::coulomb::{CoulombShell, coulomb_basis_from_potential};
@@ -67,11 +74,18 @@ pub(crate) fn guide_active_orbitals(
     let end = first.checked_add(count).ok_or_else(|| {
         GxtbError::InvalidInput("invalid guide MO window".into())
     })?;
-    if end > state.ao_count || state.ao_count > 64 || count == 0 {
+    if end > state.ao_count || count == 0 {
         return Err(GxtbError::InvalidInput(
-            "guide CI needs a nonempty orbital window in a basis of at most 64 AOs".into(),
+            "guide CI needs a nonempty orbital window inside the parent basis".into(),
         ));
     }
+    // The projection expands the packed AO integrals to a square matrix.
+    let packed = gaussians::packed_bytes(state.ao_count);
+    crate::memory::admit(
+        &format!("the guide CI integrals over {} AOs", state.ao_count),
+        packed.and_then(|n| n.checked_mul(3)),
+        None,
+    )?;
     let shells = coulomb_basis_from_potential(&state.scc_potential)?;
     let integrals = gaussians::Integrals::build(&state.scc_potential.molecule, &shells, true)?;
     let orbitals = generalized_symmetric_eigen(&state.scf.fock, &integrals.overlap)?;
@@ -103,6 +117,9 @@ pub struct IonicVirtualOptions {
     pub ion_multiplicity: Option<u8>,
     /// Relative threshold on the projected overlap eigenvalues.
     pub metric_cutoff: f64,
+    /// Largest memory in bytes for the dense arrays. Defaults to the memory
+    /// that the operating system reports as available.
+    pub memory_limit_bytes: Option<u64>,
 }
 
 impl Default for IonicVirtualOptions {
@@ -114,8 +131,18 @@ impl Default for IonicVirtualOptions {
             max_l: 1,
             ion_multiplicity: None,
             metric_cutoff: 1e-9,
+            memory_limit_bytes: None,
         }
     }
+}
+
+/// Integral caches of the direct Fock build: one map per worker over the
+/// orbital pairs that one AO row touches, at 40 bytes per entry.
+fn direct_fock_bytes(n: usize) -> Option<u64> {
+    (n as u64)
+        .checked_pow(3)?
+        .checked_mul(40)?
+        .checked_mul(rayon::current_num_threads() as u64)
 }
 
 #[derive(Clone, Debug)]
@@ -323,6 +350,7 @@ fn augment(
     original: usize,
     molecule: &Molecule,
     opt: &IonicVirtualOptions,
+    required: impl Fn(usize) -> Option<u64>,
 ) -> Result<()> {
     if opt.max_l > 2
         || !(opt.ratio.is_finite()
@@ -342,12 +370,13 @@ fn augment(
         .shells
         .checked_mul(per_layer)
         .and_then(|n| n.checked_mul(molecule.len()))
-        .and_then(|n| n.checked_add(original));
-    if total.is_none_or(|n| n > 256) {
-        return Err(invalid(
-            "the dense reference solver supports up to 256 augmented AOs",
-        ));
-    }
+        .and_then(|n| n.checked_add(original))
+        .ok_or_else(|| invalid("the number of augmented AOs exceeds the integer range"))?;
+    crate::memory::admit(
+        &format!("a calculation with {total} augmented AOs"),
+        required(total),
+        opt.memory_limit_bytes,
+    )?;
     let mut offset = original;
     for atom in molecule.atoms() {
         let mut exponent = opt.largest_exponent;
@@ -551,7 +580,7 @@ fn calculate_attachment(
     }
     let core_shells_end = basis.len();
     let reference_size = original + frozen_count;
-    augment(&mut basis, reference_size, &ion, options)?;
+    augment(&mut basis, reference_size, &ion, options, direct_fock_bytes)?;
     let integrals = gaussians::Integrals::build(&ion, &basis, n > 1)?;
     let s = &integrals.overlap;
     let mut s0 = Matrix::zeros(original, original);

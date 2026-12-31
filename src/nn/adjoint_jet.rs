@@ -75,8 +75,7 @@ pub const JET_ADJOINT_CLASSES: &[&str] = &[
 /// at zero (the mechanism-A route, `nn::adjoint_analytic`, fills those).
 ///
 /// # Errors
-/// A state converged with a different (or no) shift table; a periodic cell
-/// (the periodic Jet seed); whatever the frozen functional refuses (open shell,
+/// A state converged with a different (or no) shift table; whatever the frozen functional refuses (open shell,
 /// solvation, an external field, non-unified exchange).
 pub fn jet_energy_gradient(
     calculator: &GxtbCalculator,
@@ -98,6 +97,19 @@ pub fn jet_energy_gradient_from_state(
     options: &GeneratedScfOptions,
     state: &GeneratedScfState,
     shifts: &NnParameterShifts,
+) -> Result<NnParameterShifts> {
+    jet_energy_gradient_of_classes(calculator, molecule, options, state, shifts, &|_| true)
+}
+
+/// [`jet_energy_gradient_from_state`] for the classes `wanted` names; the
+/// others stay zero.
+pub(crate) fn jet_energy_gradient_of_classes(
+    calculator: &GxtbCalculator,
+    molecule: &Molecule,
+    options: &GeneratedScfOptions,
+    state: &GeneratedScfState,
+    shifts: &NnParameterShifts,
+    wanted: &dyn Fn(&str) -> bool,
 ) -> Result<NnParameterShifts> {
     match state.electronic_state.nn_shifts.as_deref() {
         Some(installed) if installed == shifts => {}
@@ -127,26 +139,10 @@ pub fn jet_energy_gradient_from_state(
             ));
         }
     }
-    if molecule.cell().is_some() {
-        return Err(GxtbError::NotImplemented {
-            feature: "the Jet-functional NN adjoint on a periodic cell (the Route-A seed's \
-                      periodic increment: image-summed descriptor loops and the periodic EEQ-BC \
-                      system over Jet translations)"
-                .to_string(),
-            stage: "the periodic Jet seed (design §1.4(b) Route A, the periodic increment)"
-                .to_string(),
-        });
-    }
     let density = state.electronic_state.density.clone().ok_or_else(|| {
         GxtbError::InvalidInput("the converged state carries no density".to_string())
     })?;
     let context = FrozenContext::gather(calculator, molecule, options, state, &density)?;
-    if !context.is_molecular() {
-        return Err(GxtbError::InvalidInput(
-            "the Jet-functional NN adjoint gathered a periodic frozen context for a molecule"
-                .to_string(),
-        ));
-    }
     let seed = context.seed();
     let shells = seed.shells();
     let nat = molecule.len();
@@ -163,27 +159,29 @@ pub fn jet_energy_gradient_from_state(
         let Some(values) = shifts.raw(entry.id) else {
             continue;
         };
+        if !wanted(entry.id) {
+            continue;
+        }
         let mut derivatives = vec![0.0; values.len()];
-        for (slot, &x) in values.iter().enumerate() {
-            // A slot the basis does not use is an exact zero.
-            if !slot_is_seeded(seed, shells, entry, slot, nat) {
-                continue;
-            }
-            let dirs = JetDirections::new(
-                vec![Direction::Param {
+        // A slot the basis does not use is an exact zero; the others share a
+        // seed six at a time.
+        let slots: Vec<usize> = (0..values.len())
+            .filter(|&slot| slot_is_seeded(seed, shells, entry, slot, nat))
+            .collect();
+        for chunk in slots.chunks(6) {
+            let mut dirs: Vec<Direction> = chunk
+                .iter()
+                .map(|&slot| Direction::Param {
                     class: entry.id,
                     index: slot,
-                }],
-                1,
-            )?;
-            let geometry = seed.seed_route_a::<1, 1, 2>(&dirs)?;
-            let frozen = context.on_seed(&geometry)?;
-            let dl_dt = frozen.total.derivative(&[1]).ok_or_else(|| {
-                GxtbError::InvalidInput(
-                    "the frozen functional returned no first-order coefficient".to_string(),
-                )
-            })?;
-            derivatives[slot] = dl_dt * bounded_shift_derivative(x, entry.bound);
+                })
+                .collect();
+            dirs.resize(6, Direction::Field([0.0; 3]));
+            let geometry = seed.seed_route_a::<6, 1, 7>(&JetDirections::new(dirs, 1)?)?;
+            let slopes = context.on_seed(&geometry)?.total.gradient();
+            for (&slot, slope) in chunk.iter().zip(slopes) {
+                derivatives[slot] = slope * bounded_shift_derivative(values[slot], entry.bound);
+            }
         }
         gradient.set(entry.id, derivatives)?;
     }

@@ -93,7 +93,7 @@ fn stage_head(stage: &str) -> &str {
 /// `S − SPS/f_max` is a per-spin-channel object whose spinor form has not been
 /// derived. They replace the `noncollinear_scf` / `magnon_susceptibility` rows
 /// this ledger used to carry — those two SHIPPED (design §9.3 (the molecular noncollinear SCF) and theory
-/// §15.7), so keeping them here would have been a lie about what is missing.
+/// §15.7), so keeping them here would have been incorrect about what is missing.
 ///
 /// **They are NOT deferrals** (corrected). Each is a
 /// statement about the settings the caller passed, each names the setting that
@@ -172,15 +172,8 @@ fn every_deferral() -> Vec<(&'static str, GxtbError)> {
         assert!(antisymmetry < 1e-13, "London H0 anti-Hermiticity defect {antisymmetry:e}");
     }
     let rows: Vec<(&'static str, GxtbError)> = vec![
-        (
-            "susceptibility::magnetizability_geometry_gradient",
-            gxtb_rs::magnetic::susceptibility::magnetizability_geometry_gradient(
-                &state,
-                &options,
-                gxtb_rs::magnetic::MagneticModel::LondonPhasePlusTmag,
-            )
-            .unwrap_err(),
-        ),
+        // `magnetizability_geometry_gradient` shipped; its gates are in
+        // `tests/magnetizability_gradient.rs`.
         // `susceptibility::magnetizability` and
         // `susceptibility::finite_field_susceptibility_oracle` used to be
         // listed here. Both SHIPPED (design §8.2 (the imaginary response and magnetizability)): `χ` is analytic
@@ -197,23 +190,11 @@ fn every_deferral() -> Vec<(&'static str, GxtbError)> {
         // SHIPPED (design §8.3 (NMR integral families)): they forward to `formula::coulomb`'s
         // McMurchie–Davidson family in the state's own AO basis, gated in
         // `tests/coulomb_integrals.rs`.
-        (
-            "periodic::orbital_magnetization(ModernTheory, Exact)",
-            orbital_magnetization(
-                &state,
-                OrbitalMagnetizationRoute::ModernTheory,
-                SecondMoment::Exact,
-            )
-            .unwrap_err(),
-        ),
-        (
-            "periodic::direct_nmr_shieldings",
-            gxtb_rs::magnetic::periodic::direct_nmr_shieldings(&state).unwrap_err(),
-        ),
-        (
-            "periodic::periodic_susceptibility",
-            gxtb_rs::magnetic::periodic::periodic_susceptibility(&state).unwrap_err(),
-        ),
+        // `periodic::orbital_magnetization` with the exact second moment is an
+        // `InvalidInput`: a Fock operator defined on the AO space only has no
+        // such moment.
+        // `periodic::direct_nmr_shieldings` and `periodic::periodic_susceptibility`
+        // shipped; their gates are in `tests/pbc_uniform_field.rs`.
         (
             "collinear::uniform_spin_magnetizability",
             gxtb_rs::spin::collinear::uniform_spin_magnetizability(&state).unwrap_err(),
@@ -273,8 +254,6 @@ fn every_magnetic_and_spin_hole_is_a_typed_deferral_naming_a_real_spec_section()
         "nuclear-moment perturbations and J coupling",
         "hyperfine dipolar terms",
         "PBC orbital magnetization",
-        "the direct periodic NMR route",
-        "the periodic susceptibility",
         "noncollinear g-xTB",
     ];
     let deferrals = every_deferral();
@@ -298,9 +277,12 @@ fn every_magnetic_and_spin_hole_is_a_typed_deferral_naming_a_real_spec_section()
     // assemblies: the three `shielding` integral forwarders compute (they
     // left the ledger). Open-shell orbital NMR shielding and the four-channel
     // J at fixed spin direction subsequently removed two more deferrals.
+    // The magnetizability geometry gradient removed one more (8 → 7, 6 → 5),
+    // the periodic susceptibility and the direct periodic shielding two
+    // (7 → 5, 5 → 3), the exact second moment one more (5 → 4, 3 → 2).
     let settings = spinor_scf_setting_refusals();
     assert!(
-        deferrals.len() + settings.len() >= 8,
+        deferrals.len() + settings.len() >= 4,
         "only {} refusal seams found ({} typed deferrals + {} setting refusals) — the \
          scaffolding is meant to expose every hole",
         deferrals.len() + settings.len(),
@@ -308,7 +290,7 @@ fn every_magnetic_and_spin_hole_is_a_typed_deferral_naming_a_real_spec_section()
         settings.len()
     );
     assert!(
-        deferrals.len() >= 6,
+        deferrals.len() >= 2,
         "only {} deferral seams found — the scaffolding is meant to expose every hole",
         deferrals.len()
     );
@@ -348,7 +330,7 @@ fn every_magnetic_and_spin_hole_is_a_typed_deferral_naming_a_real_spec_section()
 }
 
 /// GATE 1b: the OTHER half of gate 1 — a refusal that is a statement about the
-/// caller's SETTINGS must not masquerade as a roadmap gap (design §15(h2),
+/// caller's SETTINGS must not read as a roadmap gap (design §15(h2),
 /// audit).
 ///
 /// The two spinor-SCF settings are the crate's clearest instance of the shape
@@ -588,28 +570,6 @@ fn the_noncollinear_traps_are_encoded_as_types() {
         RotatingFrameOverlap::KroneckerIdentity,
         RotatingFrameOverlap::SpinBlockValued
     );
-}
-
-/// The GZ-X go/no-go ladder refuses to ship below its top rung, which is the
-/// design §8.6 rule "a no-go means reporting that the assembly is unverified and
-/// shipping nothing" expressed as a type.
-#[test]
-fn the_gzx_ladder_refuses_to_ship_an_unverified_periodic_susceptibility() {
-    use gxtb_rs::magnetic::periodic::GzxStage;
-    for stage in [
-        GzxStage::Unverified,
-        GzxStage::NonInteractingHofstadter,
-        GzxStage::PlusExchangeKernel,
-    ] {
-        let error = stage.require_shippable().unwrap_err();
-        let GxtbError::NotImplemented { stage: named, .. } = &error else {
-            panic!("expected a typed deferral, got {error:?}");
-        };
-        assert_eq!(stage_head(named), "the periodic susceptibility");
-    }
-    GzxStage::GxtbProduction
-        .require_shippable()
-        .expect("the verified stage ships");
 }
 
 /// The design notes citation extractor itself, so a silently broken parser cannot make

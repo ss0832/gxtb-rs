@@ -101,42 +101,22 @@
 //!    water — so the sector kernel is conformant even though the design notes gate as
 //!    written is not satisfiable.
 //!
-//! # What the oracle SELECTED, and the gap it left behind
+//! # The sign, and one operator for both routes
 //!
-//! design §8.2 makes the finite-`B` complex-SCF oracle the arbiter of the sign,
-//! and it is now run ([`finite_field_susceptibility_oracle`], built on
-//! [`crate::magnetic::field::magnetic_field_scf`] — the refusal that used to
-//! stand here said the oracle "needs a test-only `scf_complex`", and that
-//! module has landed). Its verdict, measured on water with a random
-//! antisymmetric probe:
-//!
-//! ```text
-//!   |Im F_x(S, iA)|              = 5.3871e-2      (the operator the SCF applies)
-//!   residual vs +Antisym(K₁[A]ᵀ) = 1.455e-1       ← SELECTED
-//!   residual vs −Antisym(K₁[A]ᵀ) = 1.968e0        (= design §8.2 as written)
-//!   ⟨K_anti, K_x⟩ / ⟨K_anti, K_anti⟩ = +1.0573    (positive projection)
-//! ```
-//!
-//! **The transpose correction is confirmed**: design §8.2's uncorrected
-//! `Φ + K₁[A]` is refuted by the Hamiltonian the oracle converges.
-//!
-//! But the two do not COINCIDE: the residual of the selected sign is 14.6 % of
-//! the operator, and that gap is theory's **OPEN 15.8(a)** — the real-arithmetic
-//! `stage + stageᵀ` of `crate::response::kernel` against the `stage + stage⋆`
-//! the `ᵀ → †` transliteration of [`crate::magnetic::scf_complex`] runs. On a
-//! real symmetric density the two are bitwise identical, which is why nothing
-//! before §8.2 could see it; on `δP = iA` they are 14.6 % apart. §15.8 requires
-//! that number to be measured before §8.2 ships, and
-//! `the_oracle_selects_the_transposed_exchange_kernel_sign` measures it.
-//!
-//! `χ` therefore acts with [`imaginary_sector_exchange_kernel`] — the Fock of
-//! the SHIPPED finite-`B` Hamiltonian — and not with the §8.2 literal
-//! `Antisym(K₁[A]ᵀ)`, because `χ` is the second derivative of the shipped
-//! energy and must be the derivative of the Hamiltonian the oracle converges.
-//! [`antisymmetric_exchange_kernel`] stays as the design notes's literal object and as the
-//! reference the 14.6 % is measured against. Both are self-adjoint on the
-//! sector (8.6e-16 and 3.8e-16 relative on water), so both are admissible CG
-//! operators; only one is the derivative of the shipped energy.
+//! `χ` is the second derivative of the finite-`B` energy, so it acts with
+//! [`imaginary_sector_exchange_kernel`], the Fock that
+//! [`crate::magnetic::field::magnetic_field_scf`] applies to `δP = iA`. The
+//! exchange is linear in the density over the complex numbers (theory §15.5
+//! item 7), so this operator is `Antisym(K₁[A]ᵀ)`,
+//! [`antisymmetric_exchange_kernel`], built from the real-arithmetic stage of
+//! `crate::response::kernel`: the two routes agree to rounding, which
+//! `the_complex_hamiltonian_applies_the_transposed_exchange_kernel` measures.
+//! The sign follows from the permutation symmetry of the integrals of real
+//! functions, which ties the antisymmetric sector to the symmetric one
+//! (`magnetic::scf_complex::exchange_tests`), and
+//! [`finite_field_susceptibility_oracle`] confirms that `χ` belongs to the
+//! same Hamiltonian. design §8.2's uncorrected `Φ + K₁[A]` has the opposite
+//! sign.
 //!
 //! # Honesty note
 //!
@@ -160,6 +140,7 @@ use crate::magnetic::giao::{
 };
 use crate::magnetic::scf_complex::{ComplexMatrix, complex_unified_exchange};
 use crate::matrix::Matrix;
+use crate::response::axial_null::refuse_orbital_moment;
 use crate::response::perturbation::{OperatorParity, Provenance};
 use crate::response::solver::{Amplitude, Density, ResponseSystem, solve};
 use crate::response::solver_config::ResponseSolverConfig;
@@ -190,12 +171,9 @@ pub enum ExchangeAntisym {
     ///
     /// **Which concrete operator [`magnetizability`] applies**: this variant
     /// names the trace-pairing READING of the exchange extension; the matrix
-    /// `χ` acts with is the one the SHIPPED finite-`B` Hamiltonian applies,
-    /// [`imaginary_sector_exchange_kernel`], which is that reading evaluated
-    /// with the `ᵀ → †` slots of [`crate::magnetic::scf_complex`] rather than
-    /// with the real-arithmetic `stage`. The two agree in sign and differ by
-    /// a measured 14.6 % (theory OPEN 15.8(a)); `χ` uses the Hamiltonian's
-    /// own, because `χ` is that Hamiltonian's second derivative.
+    /// `χ` acts with is the one the finite-`B` Hamiltonian applies,
+    /// [`imaginary_sector_exchange_kernel`], which is the same operator
+    /// evaluated by the complex Fock.
     TracePairing,
     /// `Ê(P) = E(Sym P)` — zero antisymmetric exchange, the TD-DFTB-consistent
     /// reading. A DIAGNOSTIC route only: design §2.2 marks it test-only and not
@@ -312,27 +290,13 @@ pub fn antisymmetric_exchange_kernel_raw(
 /// `K_x[A] := Im F_x(S, iA)` — the exchange operator the SHIPPED finite-`B`
 /// Hamiltonian actually applies in the anti-Hermitian sector.
 ///
-/// # Why this exists next to [`antisymmetric_exchange_kernel`]
+/// # Relation to [`antisymmetric_exchange_kernel`]
 ///
-/// design §8.2's kernel is `K₁[A]ᵀ`, built from the REAL-arithmetic stage map
-/// of `crate::response::kernel`. The finite-`B` Hamiltonian that
-/// [`crate::magnetic::field::magnetic_field_scf`] converges — and therefore
-/// the energy design §8.2 gate (iii)'s oracle differentiates — is
-/// [`crate::magnetic::scf_complex::complex_unified_exchange`], the `ᵀ → †`
-/// transliteration of the same functional (theory §15.8 (15.13)). On a REAL
-/// SYMMETRIC density the two coincide bitwise, which is why nothing before
-/// §8.2 could tell them apart. On `δP = iA` they do NOT: the conjugated
-/// reads flip sign where the plain transposed reads do not, and the gap is
-/// exactly theory's **OPEN 15.8(a)** (`stage + stageᵀ` vs `stage + stage⋆`),
-/// which §15.8 requires to be MEASURED before §8.2 ships.
-///
-/// Measured on water with a random antisymmetric probe: the two operators
-/// agree in SIGN and differ by **14.6 %** of the operator's scale — see
-/// `the_oracle_selects_the_transposed_exchange_kernel_sign`, which records
-/// both residuals. `χ` uses THIS operator, because `χ` is the second
-/// derivative of the shipped energy and must be the derivative of the
-/// Hamiltonian the oracle converges; [`antisymmetric_exchange_kernel`] stays
-/// as the design notes's literal object and as the reference the gap is measured against.
+/// The same operator by another route: the Fock of
+/// [`crate::magnetic::scf_complex::complex_unified_exchange`] at the density
+/// `iA`, against `K₁[A]ᵀ` from the real stage map of
+/// `crate::response::kernel`. `χ` uses this one because it is the derivative
+/// of the Hamiltonian the finite-field oracle converges.
 ///
 /// The result is real ANTIsymmetric by construction:
 /// `F_x(S, conj P) = conj F_x(S, P)` at real `S` makes `F_x(S, iA)` purely
@@ -553,7 +517,7 @@ fn complex_axpy(a: &ComplexMatrix, b: &ComplexMatrix, scale: f64) -> ComplexMatr
 /// MODEL — a g-xTB parameterisation without the unified exchange has no
 /// anti-Hermitian kernel at all — and turning it into a zero here is the one
 /// place that reading is made, in a helper whose name says so.
-fn antisym_kernel_or_zero(
+pub(in crate::magnetic) fn antisym_kernel_or_zero(
     potential: &GeneratedSccPotential,
     shell_charges: &[f64],
     a: &Matrix,
@@ -1628,8 +1592,9 @@ impl<'a> ImaginarySector<'a> {
     /// # Errors
     ///
     /// [`GxtbError::InvalidInput`] for a state without a converged
-    /// Fock/electron count, or a singly occupied orbital on the restricted
-    /// path. A collinear open shell has its own spin-resolved metric.
+    /// Fock/electron count, a singly occupied orbital on the restricted path
+    /// (a collinear open shell has its own spin-resolved metric), or an
+    /// orbitally degenerate reference.
     pub(crate) fn new(
         state: &'a GeneratedScfState,
         shell_charges: Vec<f64>,
@@ -1660,6 +1625,7 @@ impl<'a> ImaginarySector<'a> {
         )?;
         let mut system = ResponseSystem::molecular_restricted(&propagator)?;
         system.parity = OperatorParity::AntiHermitian;
+        refuse_orbital_moment(state, &[&propagator], &system)?;
         Ok(Self {
             potential,
             propagator,
@@ -1915,7 +1881,8 @@ impl<'a> UnrestrictedImaginarySector<'a> {
     /// explicit operators came from).
     ///
     /// # Errors
-    /// Whatever the two-block response system refuses.
+    /// Whatever the two-block response system refuses, and an orbitally
+    /// degenerate reference.
     pub(crate) fn new(
         state: &'a GeneratedScfState,
         ucphf: &'a UcphfSystem,
@@ -1924,6 +1891,7 @@ impl<'a> UnrestrictedImaginarySector<'a> {
     ) -> Result<Self> {
         let mut system = ResponseSystem::molecular_unrestricted(ucphf)?;
         system.parity = OperatorParity::AntiHermitian;
+        refuse_orbital_moment(state, &[&ucphf.alpha, &ucphf.beta], &system)?;
         Ok(Self {
             potential: &state.scc_potential,
             ucphf,
@@ -2258,6 +2226,9 @@ pub fn magnetizability_with_config(
         &state.electronic_state,
         "the magnetizability chi (design §8.2, the imaginary CPSCF)",
     )?;
+    if state.scc_potential.molecule.cell().is_some() {
+        return super::periodic::cell_magnetizability(state, model, exchange_antisym, config);
+    }
     if state.unrestricted_scf.is_some() {
         let electronic = &state.electronic_state;
         let missing = |what: &str| {
@@ -2318,11 +2289,7 @@ pub fn magnetizability_with_config(
     // finite-`B` Hamiltonian uses at `B = 0` (`scc_potential.overlap`), so
     // `F C = S C ε` is that Hamiltonian's own eigenproblem and the derivation
     // above applies to it word for word.
-    let sector = ImaginarySector::new(
-        state,
-        operators.shell_charges.clone(),
-        *config,
-    )?;
+    let sector = ImaginarySector::new(state, operators.shell_charges.clone(), *config)?;
     let propagator = &sector.propagator;
     let norb = propagator.num_orbitals();
     let occupied = propagator.occupied_indices();
@@ -2400,9 +2367,7 @@ pub fn magnetizability_with_config(
         "MODEL [chi] the London pair phase is the PAIR-MIDPOINT (Peierls) evaluation, i.e. the \
          same Hamiltonian magnetic::field::magnetic_field_scf converges and the design §8.2 gate \
          (iii) oracle differentiates. The anti-Hermitian exchange kernel is that Hamiltonian's \
-         own operator (susceptibility::imaginary_sector_exchange_kernel): the oracle SELECTED \
-         the transposed sign of design §8.2, and the residual against the real-arithmetic \
-         Antisym(K1[A]^T) is theory OPEN 15.8(a), measured at 14.6% on water"
+         own operator (susceptibility::imaginary_sector_exchange_kernel)"
             .to_string(),
     );
     Ok(Magnetizability {
@@ -2530,6 +2495,7 @@ fn solve_unrestricted_channels(
     )?;
     let mut system = ResponseSystem::molecular_unrestricted(&ucphf)?;
     system.parity = OperatorParity::AntiHermitian;
+    refuse_orbital_moment(state, &[&ucphf.alpha, &ucphf.beta], &system)?;
     let solved = solve_and_assemble(
         potential,
         &operators,
@@ -2707,10 +2673,7 @@ impl SolvedChi {
             "MODEL [chi] the London pair phase is the PAIR-MIDPOINT (Peierls) evaluation, i.e. \
              the same Hamiltonian magnetic::field::magnetic_field_scf converges and the design §8.2 \
              gate (iii) oracle differentiates. The anti-Hermitian exchange kernel is that \
-             Hamiltonian's own operator (susceptibility::imaginary_sector_exchange_kernel): the \
-             oracle SELECTED the transposed sign of design §8.2, and the residual against the \
-             real-arithmetic Antisym(K1[A]^T) is theory OPEN 15.8(a), measured at 14.6% on \
-             water"
+             Hamiltonian's own operator (susceptibility::imaginary_sector_exchange_kernel)"
                 .to_string(),
         );
         Magnetizability {
@@ -2949,45 +2912,6 @@ fn solve_and_assemble(
         worst_residual,
         worst_iterations,
         first_order: per_channel_axes,
-    })
-}
-
-/// `∂χ/∂R` — the geometry gradient of the magnetizability: REFUSED by name
-/// (design §8.2 gate (ii), "open: the ∂χ/∂R and interchange gates").
-///
-/// It is a 2n+1 third derivative `(B, B, R)` on the anti-Hermitian sector
-/// (`U^B` and `U^R` only, no second-order response), whose frozen third
-/// order needs the GEOMETRY derivative of every phased block of
-/// the crate-internal magnetic operator set (`MagneticOperators`) — the `∂θ/∂R` legs [`crate::magnetic::gradient`]
-/// already carries for the finite-`B` gradient, plus the geometry derivative
-/// of `T^mag`'s second-order (Langevin) block and of the exchange
-/// metric-slot map. None of that is assembled for the restricted case either;
-/// this function exists so that the absence is a typed statement on the
-/// library surface rather than a silent gap.
-///
-/// # Errors
-///
-/// Always [`GxtbError::NotImplemented`], the imaginary response and magnetizability.
-pub fn magnetizability_geometry_gradient(
-    state: &GeneratedScfState,
-    _options: &GeneratedScfOptions,
-    _model: MagneticModel,
-) -> Result<Vec<[[f64; 3]; 3]>> {
-    let reference = if state.unrestricted_scf.is_some() {
-        "collinear open-shell"
-    } else {
-        "closed-shell"
-    };
-    Err(GxtbError::NotImplemented {
-        feature: format!(
-            "the geometry gradient d(chi)/dR of the magnetizability on a {reference} reference: \
-             the (B, B, R) third derivative through the 2n+1 rule with U^B and U^R, whose frozen \
-             third order needs the nuclear derivative of every phased block of the pair-midpoint \
-             Hamiltonian (the d(theta)/dR legs of magnetic::gradient, the geometry derivative \
-             of the T^mag Langevin block and of the exchange metric-slot map). The magnetizability \
-             itself (chi, restricted and per-spin unrestricted) is implemented"
-        ),
-        stage: "the imaginary response and magnetizability (design §8.2 imaginary-perturbation response; gate (ii) d(chi)/dR)".to_string(),
     })
 }
 
@@ -3769,98 +3693,34 @@ mod tests {
         println!("Langevin chi(H 1s, <r^2> = 3) = {hydrogen:.6e} a.u.");
     }
 
-    /// **THE SIGN, decided by the object the oracle differentiates.**
-    ///
-    /// design §8.2 makes the finite-`B` complex-SCF oracle a shipping condition
-    /// for the exchange sign of the imaginary sector. The oracle converges
-    /// [`crate::magnetic::scf_complex::complex_unified_exchange`]'s Hamiltonian,
-    /// so the operator that ACTUALLY acts on `δP = iA` in the energy the
-    /// oracle differentiates is that routine's own Fock at the density `iA`:
+    /// The complex Hamiltonian applies `Antisym(K₁[A]ᵀ)` to `δP = iA`:
     ///
     /// ```text
-    ///   δF_x = F_x(S, iA) = i · K_true[A] ,   K_true real ANTIsymmetric
+    ///   δF_x = F_x(S, iA) = i · K_x[A] ,   K_x[A] = Antisym(K₁[A]ᵀ)
     /// ```
     ///
-    /// (the imaginary channel is forced: `F_x(S, conj P) = conj F_x(S, P)` at
-    /// real `S` and `F_x` is real-linear in `P`, so `F_x(S, iA)` is purely
-    /// imaginary, and Hermiticity then makes its imaginary channel
-    /// antisymmetric). This test compares `K_true` with BOTH readings of the
-    /// §8.2 kernel — `Antisym(K₁[A]ᵀ)` (the correction) and `Antisym(K₁[A])`
-    /// (design §8.2 as literally written) — and asserts which one the oracle
-    /// selects. There is no third possibility: the two differ by a global
-    /// sign.
+    /// The left side is the Fock whose energy the finite-field oracle
+    /// differentiates, the right side the kernel of the excitation module, so
+    /// one exchange serves both. The opposite sign, design §8.2 as first
+    /// written, is away by twice the operator.
     #[test]
-    fn the_oracle_selects_the_transposed_exchange_kernel_sign() {
+    fn the_complex_hamiltonian_applies_the_transposed_exchange_kernel() {
         let state = water();
         let potential = &state.scc_potential;
-        let n = state.ao_count;
-        let a = antisymmetric_probe(n, 20_260_915);
-
-        // (1) The kernel design §8.2 prescribes, with the transpose correction.
-        let corrected = antisymmetric_exchange_kernel(potential, &state.shell_charges, &a)
+        let a = antisymmetric_probe(state.ao_count, 20_260_915);
+        let real = antisymmetric_exchange_kernel(potential, &state.shell_charges, &a)
             .expect("K_anti")
             .expect("the water fixture has the unified exchange enabled");
-
-        // (2) The operator the finite-B complex SCF actually applies.
-        let truth = imaginary_sector_exchange_kernel(potential, &state.shell_charges, &a)
+        let complex = imaginary_sector_exchange_kernel(potential, &state.shell_charges, &a)
             .expect("K_x")
             .expect("unified exchange present");
-
-        let scale = truth.max_abs().max(1.0e-300);
-        let plus = truth.sub(&corrected).expect("shape").max_abs() / scale;
-        let minus = truth.sub(&corrected.scaled(-1.0)).expect("shape").max_abs() / scale;
-        let overlap_metric = corrected.trace_product(&truth).expect("pairing")
-            / corrected
-                .trace_product(&corrected)
-                .expect("pairing")
-                .abs()
-                .max(1.0e-300);
-        println!(
-            "EXCHANGE SIGN (oracle-selected): |Im F_x(S, iA)| = {scale:.6e}; residual vs \
-             +Antisym(K1[A]^T) = {plus:.3e}, vs -Antisym(K1[A]^T) = +Antisym(K1[A]) = \
-             {minus:.3e}; projection <K_anti, K_x>/<K_anti, K_anti> = {overlap_metric:+.6}"
-        );
-        assert!(
-            scale > 1.0e-8,
-            "the complex exchange has no imaginary-sector action at all ({scale:e})"
-        );
-        // THE DECISION. The two candidates differ by a global sign, so the
-        // discriminating statement is which residual is SMALLER — and by how
-        // much. Measured on water: 1.455e-1 for `+K₁[A]ᵀ` against 1.968 for
-        // `−K₁[A]ᵀ`, a factor of 13.5, and the projection of the true
-        // operator on `K_anti` is POSITIVE. design §8.2's uncorrected
-        // `Φ + K₁[A]` is therefore refuted by the oracle's own Hamiltonian.
-        assert!(
-            plus < 0.5 * minus,
-            "the oracle does not select the transposed kernel: residual vs +K_anti {plus:e}, vs \
-             -K_anti {minus:e}"
-        );
-        assert!(
-            overlap_metric > 0.5,
-            "the oracle's exchange operator must project POSITIVELY on Antisym(K1[A]^T); got \
-             {overlap_metric}"
-        );
-        assert!(
-            minus > 1.0,
-            "the two sign candidates must be distinguishable ({minus:e})"
-        );
-
-        // The REMAINING residual is theory OPEN 15.8(a) — `stage + stageᵀ`
-        // (the real-arithmetic K₁) against `stage + stage⋆` (the `ᵀ → †`
-        // transliteration the complex Fock runs). §15.8 requires it to be
-        // MEASURED before §8.2 ships; it is measured here, and it is NOT
-        // small. The ceiling only guards a blow-up: the physics question is
-        // recorded by the printed number, not settled by this bound.
-        assert!(
-            plus > 1.0e-3,
-            "the stage⋆/stageᵀ gap has become negligible ({plus:e}); if that is real, design §8.2's \
-             K1[A]^T and the shipped complex Fock agree and this module's two kernels can be \
-             unified"
-        );
-        assert!(
-            plus < 1.0,
-            "the stage⋆/stageᵀ gap {plus:e} is larger than the operator itself"
-        );
+        let scale = complex.max_abs();
+        assert!(scale > 1.0e-3, "no imaginary-sector action ({scale:e})");
+        let same = complex.sub(&real).expect("shape").max_abs() / scale;
+        let opposite = complex.sub(&real.scaled(-1.0)).expect("shape").max_abs() / scale;
+        println!("|K_x[A]| = {scale:.6e}; relative difference {same:.3e}, reversed {opposite:.3e}");
+        assert!(same < 1.0e-13, "the two routes differ by {same:e}");
+        assert!((opposite - 2.0).abs() < 1.0e-12);
     }
 
     /// The kernel `χ` actually uses is SELF-ADJOINT on the antisymmetric
@@ -4675,53 +4535,73 @@ mod tests {
             .expect("H2O+ doublet")
     }
 
-    /// The OH doublet has NO finite magnetizability, and the per-spin route
-    /// says so by name rather than answering.
-    ///
-    /// Its ground state is ²Π: the β channel holds one of two degenerate `π`
-    /// orbitals, and the imaginary rotation `π_x → π_x + it·π_y` within that
-    /// shell is the orbital angular momentum of the state — a direction along
-    /// which the energy is FLAT at second order (the orbital Zeeman effect of
-    /// a ²Π state is FIRST order in `B`). In the anti-Hermitian sector this
-    /// is a zero-curvature direction of `D + K̃`, and the solver's own
-    /// indefiniteness guard (design §2.2, `IndefiniteStrategy::Refuse`) finds
-    /// it and refuses, naming the β rotation and bounding `λ_min` at
-    /// round-off. Measured: `λ_min ≤ −3.9e-16 Eh`, the β MO 2 → 3 rotation.
-    /// That refusal IS the correct answer — a Richardson-clean `χ` for this
-    /// reference would be the second derivative of a function that is not
-    /// twice differentiable at `B = 0` — so this test PINS it: the radical
-    /// the open-shell wave named as an N1 fixture is one on which N1 cannot
-    /// be measured, and the reason is typed.
+    /// A state with orbital angular momentum about a symmetry axis has no
+    /// magnetizability: its energy is linear in the field. The OH doublet
+    /// (²Π, one hole in the π shell of the β channel), the linear NCO
+    /// radical and the boron atom are refused; cylindrical and spherical states
+    /// on the same kinds of frame (HF, the O₂ triplet, the nitrogen quartet)
+    /// are not, and neither is a bent molecule.
     #[test]
-    fn the_hydroxyl_doublet_is_refused_as_a_non_minimum_of_the_imaginary_sector() {
-        let (state, options) = converged(&hydroxyl_radical());
-        assert!(
-            state.unrestricted_scf.is_some(),
-            "OH must converge an unrestricted SCF"
-        );
-        let error = magnetizability(
-            &state,
-            &options,
-            MagneticModel::LondonPhasePlusTmag,
-            ExchangeAntisym::production(),
-        )
-        .unwrap_err();
-        let GxtbError::InvalidInput(message) = &error else {
-            panic!("expected the solver's indefiniteness refusal, got {error:?}");
+    fn a_state_with_orbital_angular_momentum_has_no_magnetizability() {
+        let frame = |atoms: &[(u8, [f64; 3])], charge: i32, multiplicity: u8| {
+            let atoms = atoms
+                .iter()
+                .map(|&(atomic_number, position)| crate::molecule::Atom {
+                    atomic_number,
+                    position,
+                })
+                .collect();
+            Molecule::with_charge_and_multiplicity(atoms, charge, multiplicity).expect("molecule")
         };
-        assert!(
-            message.contains("NOT A MINIMUM") && message.contains("uhf"),
-            "the refusal must name the indefinite direction of the per-spin solve: {message}"
-        );
-        assert!(
-            message.contains("β MO band") || message.contains("beta MO band"),
-            "the refusal must name the spin channel of the flat direction: {message}"
-        );
-        println!("OH doublet: chi refused by name — {message}");
+        // A line in a general direction that misses the coordinate origin.
+        let (start, along) = ([0.31, -0.22, 0.47], [0.6, -0.48, 0.64]);
+        let at = |t: f64| -> [f64; 3] { std::array::from_fn(|k| start[k] + t * along[k]) };
+        let cases = [
+            ("OH", hydroxyl_radical(), true),
+            (
+                "OH, tilted",
+                frame(&[(8, at(0.0)), (1, at(1.83))], 0, 2),
+                true,
+            ),
+            (
+                "NCO",
+                frame(&[(7, at(0.0)), (6, at(2.3)), (8, at(4.5))], 0, 2),
+                true,
+            ),
+            ("B atom", frame(&[(5, start)], 0, 2), true),
+            ("HF", frame(&[(9, at(0.0)), (1, at(1.74))], 0, 1), false),
+            (
+                "O2 triplet",
+                frame(&[(8, at(0.0)), (8, at(2.28))], 0, 3),
+                false,
+            ),
+            ("N atom", frame(&[(7, start)], 0, 4), false),
+            ("H2O+", water_cation(), false),
+        ];
+        for (label, molecule, refused) in cases {
+            let (state, options) = converged(&molecule);
+            let result = magnetizability(
+                &state,
+                &options,
+                MagneticModel::LondonPhasePlusTmag,
+                ExchangeAntisym::production(),
+            );
+            match result {
+                Ok(chi) => assert!(
+                    !refused && chi.converged,
+                    "{label}: a value for a state that has none"
+                ),
+                Err(GxtbError::InvalidInput(message)) => assert!(
+                    refused && message.contains("orbitally degenerate"),
+                    "{label}: {message}"
+                ),
+                Err(error) => panic!("{label}: {error}"),
+            }
+        }
     }
 
     /// GATES (b) and (c) of the open-shell wave, on the CH₃ and H₂O⁺ doublets
-    /// (both non-degenerate; the OH doublet is pinned as a refusal above): N1
+    /// (both non-degenerate; the OH doublet is refused above): N1
     /// rigid-translation covariance of the UHF `χ` to `1e-8` relative, and
     /// `χ_αβ = χ_βα` ASSERTED on the unsymmetrised per-spin assembly.
     #[test]
@@ -4838,26 +4718,6 @@ mod tests {
             "the CH3 fixture must converge an unrestricted SCF or this gate is the closed-shell one"
         );
         chi_against_the_oracle("CH3 (UHF)", &molecule);
-    }
-
-    /// The geometry gradient of `χ` is a TYPED, stage-named refusal on both
-    /// references — never a silent zero.
-    #[test]
-    fn the_chi_geometry_gradient_is_a_typed_refusal() {
-        let state = water();
-        let options = GeneratedScfOptions::default();
-        let error =
-            magnetizability_geometry_gradient(&state, &options, MagneticModel::LondonPhasePlusTmag)
-                .unwrap_err();
-        let GxtbError::NotImplemented { stage, feature } = &error else {
-            panic!("expected a typed refusal, got {error:?}");
-        };
-        assert!(
-            stage.starts_with("the imaginary response and magnetizability "),
-            "unexpected stage {stage:?}"
-        );
-        assert!(feature.contains("d(chi)/dR"), "{feature}");
-        println!("d(chi)/dR stays refused: stage {stage}");
     }
 
     /// A solver configuration that cannot converge in its iteration budget

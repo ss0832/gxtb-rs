@@ -136,7 +136,7 @@ fn the_dielectric_driver_reports_a_symmetric_positive_definite_analytic_tensor()
 /// design §2.2 at the END of the driver: an artificially capped CG comes back
 /// FLAGGED, not silently.
 ///
-/// The cap has to bite, and on this fixture that decides the torus: on
+/// The cap has to matter, and on this fixture that decides the torus: on
 /// `[1,1,1]` the occupied–virtual space of H2 is small enough that the field
 /// solve reaches residual `0` in ONE application, so `max_iterations = 1`
 /// would be a vacuous cap and this gate would pass for the wrong reason. On

@@ -1,16 +1,134 @@
 # NN-xTB
 
-Training workflow, data sources and selection, the implementation reference, evaluations, the v0.4.4 release record and the identity of the 0.4.4-0.4.6 checkpoint. No weights are bundled since 0.4.7; pass a GXNN checkpoint by path (`--nn model.gxnn`, `nn_model="model.gxnn"`).
+Training workflow, data sources and selection, the implementation reference, evaluations, the v0.4.4 release record and the identity of the 0.4.4-0.4.6 checkpoint. A small trained model ships with the crate since 0.6.0 (`--nn bundled`, `nn_model="bundled"`); any other GXNN checkpoint is selected by path (`--nn model.gxnn`, `nn_model="model.gxnn"`).
 
 Contents:
 
+- [The bundled model](#the-bundled-model)
 - [NN-xTB training](#nn-xtb-training)
 - [NN-xTB data, sources and selection](#nn-xtb-data-sources-and-selection)
 - [NN-xTB implementation reference](#nn-xtb-implementation-reference)
 - [NN-xTB evaluation and numerical evidence](#nn-xtb-evaluation-and-numerical-evidence)
 - [v0.4.4 release record](#v044-release-record)
 - [v0.4.4: bundled NN-xTB inference](#v044-bundled-nn-xtb-inference)
-- [The 0.4.4-0.4.6 checkpoint (no longer bundled)](#the-044-046-checkpoint-no-longer-bundled)
+- [The 0.4.4-0.4.6 checkpoint (not the bundled model)](#the-044-046-checkpoint-not-the-bundled-model)
+
+## The bundled model
+
+`bundled` names an NN-xTB model of 0.21 MB that ships with the crate, compiled
+into the library, the two programs and the Python extension
+(`data/nn/nn-xtb.gxnn`). It is off unless it is asked for:
+
+```sh
+gxtb-rs --nn bundled molecule.xyz
+```
+
+```python
+gxtb_rs.single_point(numbers, positions_bohr, nn_model="bundled")
+atoms.calc = GxTB(nn_model="bundled")
+```
+
+In Rust it is `gxtb_rs::nn::load_model("bundled")`. A file with that name is
+`./bundled`.
+
+**What it is for.** Relative energies of molecules that resemble its training
+data. For kinds of reactions it has not seen it does not improve g-xTB on
+average, and some kinds become much worse (tables below). Compare with g-xTB
+without the model when a system is unusual. It was trained on molecules only,
+and nothing here says how accurate it is for a crystal, a frequency or a
+response property.
+
+**What it is.** The network of the
+[implementation reference](#nn-xtb-implementation-reference) with 16 channels and
+a density head that reads atomic charges and spin moments, 52,172 parameters in
+single precision. The training ([`fit`](#training-on-stored-responses-fit)) made
+22 passes over the data with a shift penalty of 300, and the state after pass 15
+ships. The rule was fixed before the errors were computed: the earliest of the
+passes 5, 10, 15 and 22 whose error on the validation reactions is within
+0.1 kcal/mol of the best, and the larger network (`lite`, 0.58 MB) only if it is
+better by more than 0.1. The validation errors were 2.67, 2.51, 2.38 and
+2.30 kcal/mol for the four passes, and 2.74, 2.57, 2.45 and 2.30 with `lite`;
+g-xTB has 3.42.
+
+**What it was trained on.** Reaction energies of GMTKN55 (without MOR41),
+MGCDB84, W4-17, the NCI Atlas and further non-covalent sets; energies and forces
+of 5,101 molecules of SPICE 2.0.1; a selection of RDB7 and one of MSR-ACC/TAE25.
+Sources, selections and licences are in the
+[data chapter](#nn-xtb-data-sources-and-selection), and the file names them in its
+metadata (`gxtb-rs-train export`). Elements outside the training keep the
+parameters of g-xTB, and the program says so.
+
+### Measured errors of the bundled model
+
+Every number is the mean absolute error in kcal/mol of energies from converged
+SCF calculations, averaged over the reactions of a kind and then over the kinds.
+A kind is one subset of a benchmark. The last four columns count kinds.
+
+**Reactions like those of the training.** The shipped file, evaluated once on
+reactions that took no part in the training or in the choice of the pass. Other
+reactions of the same benchmarks were trained on. Four reactions were left out
+because their structures also occur in the training.
+
+| | kinds | reactions | g-xTB | model | better | worse by ≤0.5 | 0.5–1 | >1 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Barrier heights | 8 | 22 | 3.52 | 1.84 | 6 | 1 | 0 | 1 |
+| Atomization and bond energies | 7 | 27 | 3.87 | 3.39 | 4 | 2 | 0 | 1 |
+| Ions and radicals | 9 | 22 | 6.22 | 4.98 | 6 | 1 | 1 | 1 |
+| Non-covalent interactions | 39 | 1,714 | 1.11 | 0.74 | 34 | 3 | 1 | 1 |
+| Conformers | 4 | 14 | 0.39 | 0.23 | 4 | 0 | 0 | 0 |
+| Other reaction energies | 12 | 28 | 4.23 | 2.47 | 7 | 3 | 0 | 2 |
+| SPICE conformers | 9 | 1,370 | 3.15 | 2.00 | 9 | 0 | 0 | 0 |
+| **All** | 88 | 3,197 | 2.67 | 1.83 | 70 | 10 | 2 | 6 |
+
+The kinds that became worse by more than 0.5. Each has very few reactions here:
+
+| kind | reactions | g-xTB | model |
+|---|---:|---:|---:|
+| PA26, proton affinities | 3 | 1.42 | 3.30 |
+| DARC, Diels-Alder reactions | 2 | 0.64 | 2.29 |
+| TA13, radicals with closed shells | 1 | 0.13 | 1.70 |
+| G2RC, reaction energies | 3 | 1.66 | 3.13 |
+| HEAVYSB11, bonds of heavy elements | 1 | 3.82 | 5.18 |
+| PX13, proton exchange in clusters | 1 | 2.40 | 3.42 |
+| DIPCS10, double ionization | 1 | 1.57 | 2.34 |
+| NBPRC, NH3/BH3 and PH3/BH3 reactions | 1 | 2.61 | 3.30 |
+
+**Kinds of reactions that the training has not seen.** These numbers do *not*
+belong to the shipped file. Two comparison networks of the same size were
+trained without whole families of benchmarks and evaluated on them. The numbers
+are those after pass 10 of 20. Pass 10 was picked on these same reactions, so
+they are slightly favourable: after the last pass the average is 2.84 instead of
+2.73. The shipped file is the state after pass 15 of 22, so it may be somewhat
+worse on unseen kinds than this table. Clusters with water are counted apart,
+because water, ions and dimers of the same sort were in the training from
+another source.
+
+| | kinds | reactions | g-xTB | model | better | worse by ≤0.5 | 0.5–1 | >1 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Barrier heights | 9 | 182 | 3.38 | 3.56 | 3 | 4 | 0 | 2 |
+| Atomization and bond energies | 8 | 238 | 5.51 | 5.75 | 1 | 5 | 1 | 1 |
+| Ions and radicals | 11 | 193 | 7.36 | 7.60 | 1 | 7 | 3 | 0 |
+| Non-covalent interactions | 41 | 4,946 | 1.20 | 1.28 | 11 | 29 | 1 | 0 |
+| Conformers | 12 | 776 | 0.76 | 0.64 | 9 | 3 | 0 | 0 |
+| **All of these** | 81 | 6,335 | 2.64 | 2.73 | 25 | 48 | 5 | 3 |
+| Water clusters (7 kinds) | 7 | 105 | 5.26 | 2.79 | 7 | 0 | 0 | 0 |
+
+The kinds that became worse by more than 0.5, and the noble-gas contacts:
+
+| kind | reactions | g-xTB | model |
+|---|---:|---:|---:|
+| HNBrBDE18, N-Br bonds | 13 | 3.32 | 6.65 |
+| PX13, proton exchange in clusters | 11 | 4.67 | 6.80 |
+| INV24, inversion barriers | 19 | 2.82 | 4.15 |
+| IP13, ionization potentials | 11 | 6.84 | 7.59 |
+| G21EA, electron affinities | 21 | 9.85 | 10.53 |
+| PA26, proton affinities | 22 | 3.42 | 4.03 |
+| W4-17, atomization energies | 54 | 3.78 | 4.37 |
+| XB18, halogen bonds | 6 | 1.27 | 1.84 |
+| RG18, noble-gas contacts | 15 | 0.06 | 0.27 |
+
+Not measured: how much the errors change with another random start of the
+training.
 
 ## NN-xTB training
 
@@ -19,8 +137,9 @@ Contents:
 zero output heads and therefore zero corrections. Its bounded, smooth
 parameter map retains energy/force consistency. v0.4.4-v0.4.6 shipped an opt-in
 [experimental checkpoint](#v044-bundled-nn-xtb-inference) with 308 completed updates.
-Since 0.4.7 no weights are bundled; select a checkpoint by path
-(`--nn model.gxnn`, `nn_model="model.gxnn"`).
+Since 0.6.0 a small trained model ships as [`bundled`](#the-bundled-model);
+any other checkpoint is selected by path (`--nn model.gxnn`,
+`nn_model="model.gxnn"`).
 
 | Detailed chapter | Contents |
 |---|---|
@@ -49,6 +168,9 @@ predictive accuracy. Replace its data and numerical settings for a real run.
 Training is included in standard Rust and pip installations. The Python
 `gxtb-rs-train` command uses the same Rust implementation as the native binary.
 
+`fit` is the faster way to train a molecular model; it is described
+[below](#nn-xtb-fit).
+
 **Frames** carry coordinates, charge, multiplicity and individual labels;
 complete forces may be supplied without absolute energy. **Reactions** combine
 structure energies with integer coefficients and a reference difference;
@@ -60,6 +182,71 @@ validation manifests. Batches draw successive windows from independently
 shuffled frame and reaction streams; reaction batches also evaluate their
 required structures. Use grouped external splits for accuracy claims. The
 built-in reaction splitter can share structures and mainly serves debugging.
+
+<a id="nn-xtb-fit"></a>
+
+### Training on stored responses (`fit`)
+
+```bash
+gxtb-rs-train init-fit fit.toml
+gxtb-rs-train fit --config fit.toml
+gxtb-rs-train eval --model model.gxnn --dataset validation.toml
+gxtb-rs-train compact --model model.gxnn --out small.gxnn
+```
+
+`train` converges one SCF per structure and optimizer step. `fit` converges one
+SCF per structure, stores its energy and the slope of the energy with respect
+to every shiftable parameter, and trains the network on
+
+```text
+E(B) = E(B0) + E_B(B0) · (B − B0) + O(|B − B0|²),
+```
+
+with `B` the bounded shifts and `B0` the shifts the SCF ran at (zero in the
+first round). An epoch then costs network passes only, and the cost of a run
+depends on the network size.
+
+- **Store.** `[output] responses` names the file. An interrupted run resumes
+  it, and runs with other networks or fit settings share it. A store written
+  with other parameters, SCF settings or parameter classes is refused.
+- **Re-anchoring.** After the first fit, `rounds` times, the responses are
+  recomputed at the shifts of the current model and training continues at a
+  lower rate. This removes the quadratic remainder.
+- **Stopped runs.** After every epoch the state of the run is written beside the
+  checkpoint (`model.state` for `model.gxnn`). `fit --config fit.toml --continue` goes on
+  after the last whole epoch, in any round, and ends with the same weights bit
+  for bit as a run that was not stopped. The file is refused when the data, the
+  options or the initial weights are different, and is removed when the run is
+  finished. Without the file, `--continue` starts at the beginning.
+- **Forces.** Each force frame gives `force_directions` random unit
+  directions, each a pair of displaced copies. Every copy takes the shifts of
+  its own geometry, so the trained quantity is the force of the deployed
+  model, at every network width and for open shells. `force_seed` draws the
+  directions (default: `[model] seed`). Keep it when you change `[model] seed`
+  to repeat a run from other initial weights: the store then holds every
+  displaced copy already.
+- **Classes.** `classes` restricts the correction to the named parameter
+  classes; the other heads stay exactly zero. Leaving out
+  `qvszp_exponent_scale`, `cn_covalent_radius`, `eeqbc_chi` and
+  `acp_projector_exponent` makes periodic forces and stress cost one SCF
+  (§11.3).
+- **Charge and spin.** `[model] density_head = true` (§1.3) adds the energy of
+  the density head at the stored charges and moments of `B0`. The error of
+  that is second order too. One store serves models with and without the head.
+- **Subsets.** `subset_weights` multiplies the weight of the data sets whose
+  name starts with a key. `[output] report` writes the error of every training
+  and validation row for uncorrected g-xTB and for the model. The errors of the
+  model, there and in the log, are estimates: they use the stored linear
+  energies of the last round. `eval` measures them. With
+  `--report rows.csv` it writes the measured error of every reaction, with the
+  model and without it. A structure whose SCF does not converge is named, and it
+  and its reactions enter no number.
+- **Molecules only.** The corpus may hold closed and open shells. Periodic
+  structures are refused; a trained model runs in cells.
+
+The run ends with a comparison of stored and real SCF energies on
+`check_structures` structures. Accuracy figures belong to `eval`, which
+converges real SCFs and never reads a store.
 
 ### Recorded targeted run
 
@@ -230,7 +417,74 @@ size, SHA256, licence and citation per file in `<dir>/raw/sources.json`;
 | MOR41 | metal-organic reaction energies | `grimme-lab/benchmark-MOR41` `089ca8ea` | none declared (cited facts) | Dohm et al., JCTC 14, 2596 (2018), doi:10.1021/acs.jctc.7b01183 |
 | ACCDB (W4-17) | W4-17 geometries | `peverati/ACCDB` `bd1f6894` | GPL-3.0 | Morgante & Peverati, JCC 40, 839 (2019); Karton et al., JCC 38, 2063 (2017) |
 | rMD17 | ethanol trajectory (cross-check), splits | figshare 12672038 | CC0 | Christensen & von Lilienfeld, MLST 1, 045018 (2020) |
+| SPICE 2.0.1 | energies and gradients of drug-like molecules, dimers, ions, water clusters and amino acids at ωB97M-D3(BJ)/def2-TZVPPD | Zenodo 10975225 | CC0 | Eastman et al., Sci. Data 10, 11 (2023); JCTC 20, 8583 (2024) |
+| RDB7 1.0.1 | electronic energies of reactants, transition states and products of 11,926 gas-phase reactions of H, C, N, O, CCSD(T)-F12a/cc-pVDZ-F12; a selection is used | Zenodo 6618262 | CC BY 4.0 | Spiekermann, Pattanaik, Green, Sci. Data 9, 417 (2022), doi:10.5281/zenodo.6618262 |
+| MSR-ACC/TAE25 v3 | atomization energies of closed-shell molecules up to Cl, CCSD(T)/CBS (W1-F12); a selection is used | Zenodo 17629321 | CDLA-Permissive-2.0 | Ehlert et al., arXiv:2506.14492, doi:10.5281/zenodo.17629321 |
 | NIST CCCBDB | calculated harmonic frequencies + same-level geometries (CCSD(T)/cc-pVTZ, B3LYP/6-31G*), experimental dipole list | release 22 (May 2022), <https://cccbdb.nist.gov/> | US-government factual data (SRD 101) | NIST CCCBDB, NIST Standard Reference Database 101 |
+
+**BOTNet and rMD17 frames are left out of new training sets.** Their forces
+come from other functionals and smaller basis sets than ωB97M-V/def2-TZVPPD,
+which g-xTB reproduces. A network trained on them learns that difference, and
+in the recorded run the 3BPA forces moved away from the reference. The NCI
+Atlas and SPICE gradients take their place.
+`tools/scripts/fold_nn_corpus.py` takes forces from those two only.
+
+<a id="base-spice-sample"></a>
+
+**The SPICE sample.** SPICE holds 2,008,628 conformations of 113,999 molecules.
+`tools/scripts/prepare_nn_corpus_spice.py` takes few conformations of many molecules,
+because the conformations of one molecule repeat the same bonds. `convert` makes a
+first sample (at most 36 atoms), `extend` adds molecules of every subset in three
+stages of equal composition. A later `extend --known <samples> --train-only` adds other
+molecules and leaves the held-out sets as they are. `merge` joins them, because the trainer refuses a subset
+name that occurs in two manifests. The training part of both:
+
+| subset | molecules in SPICE | trained on | relative energies | force frames | atoms (min/median/max) | charged | median energy (kcal/mol) |
+|---|---|---|---|---|---|---|---|
+| PubChem | 28,039 (with B, Si) | 1,836 | 4,268 | 2,432 | 8/38/50 | 4 % | 33 |
+| PubChem with B or Si | | 265 | 632 | 367 | 9/35/50 | 0 % | 26 |
+| DES370K dimers | 3,490 | 1,578 | 3,721 | 2,143 | 2/19/34 | 34 % | 8 |
+| DES370K monomers | 374 | 274 | 610 | 336 | 3/13/22 | 4 % | 14 |
+| amino acid and ligand | 79,967 | 580 | 586 | 583 | 31/56/72 | 30 % | 7 |
+| dipeptides | 677 | 414 | 828 | 414 | 29/44/60 | 40 % | 46 |
+| ion pairs | 28 | 24 | 144 | 48 | 2/2/2 | 54 % | 30 |
+| solvated PubChem | 1,397 | 108 | 108 | 108 | 64/98/110 | 8 % | 44 |
+| solvated amino acids | 26 | 21 | 21 | 21 | 79/88/96 | 19 % | 77 |
+| water cluster | 1 | 1 | 24 | 6 | 90/90/90 | 0 % | 43 |
+
+Differences from SPICE that are on purpose:
+
+- A molecule gives two or three energies, evenly over its energy-ordered
+  conformations with the highest one included. The energies are therefore larger than those of a
+  random conformation (PubChem: median 33 against 24 kcal/mol).
+- Molecules with a net charge or with Li, B, Na, Mg, Si, P, K, Ca, Br or I are drawn
+  first, for at most two fifths of a subset.
+- Conformations with a gradient component above 0.2 Eh/bohr are left out (0.1 % of
+  the dimers, 0.6 % of PubChem, 1 % of the ligand pairs).
+- The ligand pairs have two or three conformations each and are 70 % of the
+  molecules of SPICE. They are 11 % of the molecules here.
+
+No molecule, and no bond-graph family, is in two of the training, validation and
+test parts, and none of the training part is in the held-out reactions of the
+other sources.
+
+<a id="base-reaction-samples"></a>
+
+**The RDB7 and TAE25 selections.** `tools/scripts/prepare_nn_corpus_reactions.py`
+reads both deposits and writes manifests; neither they nor what is made of them are
+part of this repository. Both contribute barriers, reaction energies and bond energies
+that SPICE and GMTKN55 hold few of. Left out: whatever the reaction corpus holds in
+any of its parts (885 reactions of RDB7, 83 molecules of TAE25), and species whose
+single-reference energy is in doubt (a T1 diagnostic above 0.02; more than 3.5 % of
+the atomization energy from the triples or a singlet-triplet gap below 0.05 Eh).
+
+| source | usable (training / validation) | used | what the choice evens out |
+|---|---|---|---|
+| RDB7 | 5,929 / 614 reactions | 1,500 / 150, each with its barrier and its reaction energy | the bonds that break and form |
+| TAE25 | 42,038 / 4,869 molecules | 2,500 / 250 | the bonds and the coordination of the elements |
+
+A third of each is drawn at random. A tenth of the compositions is set aside for
+validation, so isomers never stand on both sides.
 
 **Download status.** Every file of the first six rows is on disk
 (22 files, SHA256 in `raw/sources.json`). CCCBDB has no bulk download: the
@@ -623,7 +877,7 @@ Froitzheim, Mueller, Hansen and Grimme, *g-xTB: A General-Purpose Extended
 Tight-Binding Electronic Structure Method for the Elements H to Lr (Z=1-103)*,
 ChemRxiv (2025), Version 1,
 [doi:10.26434/chemrxiv-2025-bjxvt](https://doi.org/10.26434/chemrxiv-2025-bjxvt).
-Section 4.9, printed page 34, reports these weaknesses:
+Section 4.9, printed page 34, describes these limitations:
 
 | Property | Reported issue |
 |---|---|
@@ -644,13 +898,50 @@ The [official repository](https://github.com/grimme-lab/g-xtb) describes changes
 beyond the preprint. Direct residual measurements below determine selection
 without waiting for another publication.
 
+<a id="screen-what-the-network-can-correct"></a>
+
+#### What the network can correct
+
+The network shifts parameters of the g-xTB Hamiltonian by an amount that
+depends on the elements and positions around an atom. It cannot add basis
+functions, and its shifts are bounded and depend neither on the charge nor on
+the spin of the system; the [density head](#13-the-density-head-charge-and-spin)
+reads both. That decides which of the described limitations it can reach. The
+column "Reach" is this project's judgement, not a statement of the paper.
+MADs are in kcal/mol: the paper's (SI, g-xTB column) and the MAD of this
+implementation over the reactions of the corpus' training and validation
+splits, which are part of each set.
+
+| Limitation | Source | Paper | Here | Reach | Trained on | Measured on |
+|---|---|---:|---:|---|---|---|
+| Ionic liquids underbound (IL16) | §4 | 4.80 | 5.23 | yes: one sign, neutral reference geometry | IL16, IHB100, Ionic43, SPICE dimers | IL16, IHB100 |
+| Artificial charge transfer in complexes of small molecules | §4.9 | up to 3 | 1.06 (SH250), 0.67 (CO2Nitrogen16) | yes, through `eeqbc_chi` and `cn_covalent_radius` | SH250, D1200, CO2Nitrogen16, SPICE dimers | SH250, CO2Nitrogen16 |
+| Carbene hydrogen bonds (CARBHB12) | SI | 2.38 | 1.53 | yes | CARBHB12, HB300 | CARBHB12 |
+| π stacking overbound | §4.9 | 0.43 (S66) | 0.37 | yes, small | S66x8, D442, YMPJ519 | S66, S66x8 |
+| Water and hydrated-ion clusters (WATER27) | SI | 7.41 | 6.55 | partly: neutral and protonated clusters are underbound by about 10 %, hydroxide clusters overbound by 4–9 | WATER27, Shields38, H2O6Bind8, FmH2O10, CE20 | WATER27, Shields38 |
+| Halogen-rich dimers, ylides, bond energies (AL2X6, YBDE18, HEAVYSB11, ALKBDE10) | SI | 4.3–8.5 | 5.0–9.6 | yes where the element pair occurs in training | the same sets, MB16-43, W4-17 | the same sets by folds |
+| Artificial molecules (MB16-43) | SI | 30.1 | 28.1 | partly: few examples of each environment | MB16-43 | MB16-43 |
+| Barrier heights (BH76) | SI | 4.09 | 4.21 (mean −3.03) | partly: stretched bonds are distinguishable by geometry | BH76, BHPERI, CRBH20 | BH76, BHPERI |
+| Conformational energies | §4.3 | 0.1–1.4 | 0.1–1.7 | partly: limited by the basis | Amino20x4, YMPJ519, Melatonin52, SPICE PubChem | ICONF, PCONF21, Amino20x4 |
+| Bonds of second-row elements too short | §4.9 | – | – | yes, through the forces | atlas and SPICE gradients | force rows with P, S, Cl |
+| C–H stretch 50–150 cm⁻¹ too high | §4.9 | – | – | partly: forces off the minimum carry the curvature | SPICE gradients | SPICE force rows |
+| Non-classical carbocations | §4.9 | 1.59 (PArel) | 1.49 (PArel) | partly: only the density head sees the charge | PArel | PArel |
+| Ionization energies (G21IP, DIPCS10) | SI | 10.7, 21.8 | 9.4, 26.1 | little: neutral and cation at one geometry get the same shifts, only the density head differs | G21IP, DIPCS10 | G21IP |
+| Electron affinities (G21EA) | §4.9 | 8.59 | 9.89 (mean −9.57) | little: no diffuse functions, charge seen by the density head only | G21EA, EA13 | G21EA |
+| Singlet–triplet gaps too large, low-spin bias | §4.9 | – | – | little: only `spin_scale` and the density head act on the spin | – | not measured |
+| IR intensities, polarizability derivatives | §4.9 | – | – | no: minimal basis, and no such reference in training | – | not measured |
+| Fullerene isomers (C60ISO) | SI | 8.60 | – | no: the reference method of the training differs from the benchmark values by 11.9 | – | not measured |
+
+A subset that gets worse is reported with the ones that improve: the target of
+the training is the sum over all of them.
+
 <a id="screen-des370k-selection-using-measured-baseline-errors"></a>
 
 #### DES370K selection using measured baseline errors
 
 The original supplement contains 25,136 training energy references, compared
 with 2,456 energy references from the other training sources. Matching counts
-alone would not identify weaknesses. Instead, select chemistry and geometry
+alone would not identify the affected chemistry. Instead, select chemistry and geometry
 corresponding to a documented issue, then measure uncorrected g-xTB errors.
 
 All 370,959 original DES370K rows were inspected by molecular composition.
@@ -818,7 +1109,7 @@ with `s` the class's bound. Three things ride on that one expression:
 
 * **bounding** — `|B| < s` keeps a parameter inside a physically sensible
   window no matter what the network emits, including during early training when
-  it emits nonsense;
+  it emits out-of-range values;
 * **identity initialization** — the readout's last layer starts at exactly
   zero, so an untrained model predicts `x = 0`, so `B(0) = 0`, so the
   calculation is baseline g-xTB **bit for bit**. Training starts from a surface
@@ -868,7 +1159,11 @@ A-features (the `U` tensors of MACE), so one layer carries `(ν + 1)`-body
 features; the weights of the contraction, the skip connection and the
 embedding depend on the atom's element (one row per element of the model's
 species list — by default the training set's elements — plus one row shared
-by every other element). The `U` tensors are computed, not transcribed: as
+by every other element). An atom of an element outside the training keeps the
+parameters of g-xTB, and no other atom counts it among its neighbours: its row
+was never trained, so a neighbour that read it would get arbitrary shifts. The
+trained atoms get the shifts they have without it. The command line, Python and
+ASE name such elements in a warning. The `U` tensors are computed, not transcribed: as
 the null space of the O(3) equivariance constraint on the network's own real
 harmonics, in a canonical basis, and their number for every `(ν, L)` is gated
 against the irrep multiplicity from character theory. Every coupling keeps
@@ -993,6 +1288,48 @@ JSON version 3 likewise. Such a model trains and predicts exactly as before
 (its default class list excludes the global classes); to add the heads, grow it
 into an architecture with `global_heads = true` — the per-atom predictions are
 kept bit for bit and the new heads start at zero.
+
+<a id="13-the-density-head-charge-and-spin"></a>
+
+#### 1.3 The density head: charge and spin
+
+The heads of §1.1 read elements and positions, so a molecule and its ion get
+the same shifts at one geometry. `[model] density_head = true` (off in every
+preset) adds an energy that reads the atomic charges `q_A` and spin moments
+`m_A` (`α − β` electrons) of the SCF, both Mulliken:
+
+```text
+E_den = Σ_A s tanh(c x_A / s)                      s = 0.05 Eh, c = 1e-4
+x_A   = MLP(z_A, q_A, μ_A, Σ_B q_B w^q_n(Z_B) R_n(r_AB), Σ_B μ_B w^m_n(Z_B) R_n(r_AB))
+μ     = sqrt(1 + m²) − 1
+```
+
+`z_A` are the final scalars, `R_n` the enveloped radial functions, `w` one
+weight per element and function. The last layer starts at zero. The head adds
+about 1,500 weights to a 16-channel model.
+
+Three inputs were possible:
+
+| Input | Separate molecules add up | Sees spin | Derivatives |
+|---|---|---|---|
+| total charge and multiplicity (the global heads of §1.2) | no: an ion changes a molecule at any distance | yes | none needed |
+| charges of the electronegativity model, before the SCF | no for ions: that model spreads the charge over distant molecules | no | response of the charge model |
+| **charges and moments of the SCF** | yes, beyond the 5 Å cutoff | yes | local potentials and a small kernel |
+
+`E_den` is part of the functional the SCF minimizes. `∂E/∂q_A` enters both
+Fock matrices as an atomic potential, `±∂E/∂m_A` the α and β one. The energy
+stays stationary in the density, so the gradient needs no extra response
+equation: it is the derivative at fixed populations, the network's chain
+included, plus the overlap term every Mulliken potential has. `E_den` depends
+on `m²` only; a closed shell has no spin potential.
+
+What runs with it: energies, gradients and optimization (closed and open shell,
+UKS and ROKS), solvation and external fields, static and dynamic
+polarizabilities and excitation energies (the kernel is
+`∂²E_den/∂(q, m)²`), Hessians, frequencies, IR and Raman. The Hessian is the
+central difference of the analytic gradient (`6N` calculations). Refused by
+name: quadratic and higher density response, excited-state gradients, finite-q
+response, non-collinear spins, and an open shell in a magnetic field.
 
 <a id="2-the-two-dataset-shapes"></a>
 
@@ -1181,7 +1518,7 @@ absolute reference reaction energy of the subset.
 Why it exists: a benchmark spanning many chemistries cannot be summarised by a
 plain MAD. A subset whose reactions are hundreds of kcal/mol (atomisation
 energies) would drown out one whose reactions are tenths (conformers), and a
-model could look good on the average while being useless on everything small.
+model could look good on the average while being inaccurate on everything small.
 The `|ΔE|_avg,total / |ΔE|_avg,i` factor puts them on the same footing.
 
 **`|ΔE|_avg,total` is computed from your dataset**, never hardcoded. The
@@ -1379,7 +1716,7 @@ rate and looks like it worked.
 | `[model] layers/lmax/hidden_lmax/correlation/channels/radial_basis/cutoff_angstrom/radial_hidden/radial_depth/readout_hidden` | from the preset | individual overrides (§1.1) |
 | `[model] avg_neighbors` | the training set's mean | MACE's neighbour-sum normalization, fixed when the model is created and carried by the checkpoint |
 | `[model] seed` | `2026` | every stochastic choice; a run reproduces from its config exactly |
-| `[model] covered_elements` | the training set's elements | which elements the checkpoint may speak for, and the model's species rows. An atom outside gets a zero shift and baseline g-xTB, not an extrapolated descriptor, and its cotangent is not propagated |
+| `[model] covered_elements` | the training set's elements | which elements the checkpoint may speak for, and the model's species rows. An atom outside gets a zero shift and baseline g-xTB, its neighbours do not read it, and its cotangent is not propagated |
 | `[train] parallel_structures` | `0` | structures converged at once (0 = one per worker thread). The values do not depend on it (the gradient is accumulated in sample order either way); peak memory does |
 | `[train] steps` | `100` | optimizer steps; each walks the full dataset (no minibatching) |
 | `[train] learning_rate` | `1e-3` | AdamW |
@@ -1554,7 +1891,7 @@ name instead.
 
 #### 8.1 The checkpoint format
 
-`.gxnn` is fixed-width little-endian: an 8-byte magic (`GXNNv005` for independent final heads and a global-head flag), the
+`.gxnn` is fixed-width little-endian: an 8-byte magic (`GXNNv005` for independent final heads and a global-head flag; `GXNNv007` the same with a density head, whose weights end the list; `GXNNv006` and `GXNNv008` are those two with `f32` weights), the
 MACE architecture (§1.1, `avg_neighbors` included), the species list, the
 covered elements, the raw `f64` bit patterns of every weight, and a small
 sorted `key → value` metadata map (steps, final loss, normalization, dataset,
@@ -1572,6 +1909,27 @@ trained models. On the legacy v003 water fixture, 59 of 90 parameter-shift
 values and position-derivative components differ from v0.4.10. The maximum
 absolute difference among the stored components is 2.81 × 10⁻⁵. The file
 format and stored weights are unchanged.
+
+`GXNNv006` is the compact form that `gxtb-rs-train compact` writes: the layout
+of v005 with the weights as `f32` bit patterns and without the optimizer
+state, half the size or less. Rounding happens once, and saving a compact
+model compactly again leaves it unchanged. Inference still runs in double
+precision. Training resumes from the full checkpoint, not from a compact one.
+
+Size of a compact file by network and by the number of elements it has a row
+for (`a_small_model_stays_small_over_every_element`). An element costs
+`k + Σ_layers (basis·k + degrees·k²)` weights for `k` channels, and that is the
+only part that grows with the elements:
+
+| network | 2 elements | 10 | 40 | all 103 |
+|---|---:|---:|---:|---:|
+| 16 channels, 1 layer | 0.09 MB | 0.10 MB | 0.15 MB | 0.25 MB |
+| 16 channels, 2 layers | 0.12 MB | 0.15 MB | 0.27 MB | 0.51 MB |
+| `lite` (32) | 0.26 MB | 0.35 MB | 0.70 MB | 1.44 MB |
+| `medium` (64) | 0.85 MB | 1.20 MB | 2.52 MB | 5.27 MB |
+| `mace` (128) | 2.24 MB | 3.47 MB | 8.06 MB | 17.7 MB |
+
+The checkpoint of 0.4.4 to 0.4.6 weighed about 250 MB.
 
 <a id="82-resuming"></a>
 
@@ -1965,12 +2323,10 @@ nn: analytic NN-xTB Hessian (full 3N x 3N, network chain included): 47 parameter
 |---|---|---|
 | `magnetizability_weight` refuses | `crate::magnetic::magnetizability` is a typed refusal: χ needs the London-phased `H0` chain, the declared `T^mag` extension and the finite-imaginary-field oracle | the imaginary response and magnetizability (design §8.2) |
 | dipole / polarizability terms use a directed difference | no `∂μ/∂Δp` or `∂α/∂Δp` exists | — |
-| the force term trains the FIXED-SHIFT force | the deployed force adds `(∂E/∂Δp)(dΔp/dR)`, which needs a double backward | — |
-| full NN-dependent force loss is not connected | all 17 `E_Rp` classes exist; the additional `E_pp[p_R,p_θ] + E_p p_Rθ` chain is separate | see §5.3 |
-| periodic training | `nn::driver` refuses a cell for the consistent force; the training loop is molecular | Periodic NN-xTB (design §11) |
-| no minibatching | the datasets this loop is sized for are SCF-bound; batching would add a knob without removing the bottleneck. The structures of a step are converged in parallel (`parallel_structures`) | — |
+| the deployed force loss of `train` serves the wide networks (≥ 32 channels), molecular and closed-shell | the narrow widths and an open shell train the fixed-shift force there (§5.3); `fit` trains the deployed force at every width and for open shells | — |
+| `fit` and the deployed force loss are molecular | the slopes of the four basis and operator classes have no periodic closed form; a trained model runs under a cell (§11.3) | Periodic NN-xTB (design §11) |
 | correlation order ≤ 3, `lmax` ≤ 3, positive depth | the compiled family of the product basis and the harmonics (MACE's defaults are inside it) | — |
-| the analytic NN Hessian is molecular and closed-shell, and its frozen part is `O(nat²)` | §11.2: one frozen-functional evaluation per atom pair on a second-order Jet; a cell, an open shell, a smeared reference, a field, solvation and the iterated basis are refused by name | The remaining force-adjoint classes (design §11) |
+| the second derivatives need whole occupations | §11.4: a smeared reference has no second derivative along the network's path; its energy, forces and stress work | — |
 | the global heads are not size-consistent | the pooled input of two distant fragments is the sum of theirs (§1.2); the per-atom classes stay separable | by construction, as in the paper |
 | the global heads are inactive under a cell | a unit-cell sum is not supercell-invariant, so under a cell `h0_kshell` and `tb3_kshell` stay at baseline | — |
 
@@ -2055,27 +2411,203 @@ i.e. the reference's own `O(h⁴)` truncation in the saturated regime, so both
 difference gates use the two-level Romberg value of `(2e-3, 1e-3, 5e-4)`.
 The bar did not move.
 
-Cost, measured (release CLI, 4 threads; a recorded run with the pre-global-heads
-§10 model, a recorded run with the current §10 model and its global heads):
+Cost of `--hessian`, measured with the release CLI on 2 threads of a shared
+4-core machine (whole command, seconds):
 
-| molecule | run | path slots | total | frozen pairs | network derivatives | CPHF |
-|---|---|---:|---:|---:|---:|---:|
-| water | a recorded run | 43 | 0.44 s | 0.18 s (6 pairs) | 0.09 s | 0.003 s |
-| water | a recorded run | 47 | 0.45 s | 0.15 s (6 pairs) | 0.11 s | 0.003 s |
-| caffeine | a recorded run | 368 | 777 s | 629 s (300 pairs) | 89 s | 30 s |
-| caffeine | a recorded run | 372 | 440 s | 301 s (300 pairs) | 87 s | 31 s |
+| molecule | atoms | g-xTB | 16 channels, no density head | 16 channels, density head |
+|---|---:|---:|---:|---:|
+| water | 3 | 0.2 | 0.6 | 0.4 |
+| ethanol | 9 | 3.9 | 2.5 | 3.7 |
+| C8H14N2 | 24 | 96 | 50 | 81 |
 
-The two caffeine runs differ by a factor two in the frozen pairs on the same
-code path and a comparable slot count: the machine was shared, so read them as
-a range. The frozen part is `nat(nat+1)/2` pair evaluations of the whole frozen
-functional, 1.0–2.1 s of wall time per pair on caffeine at 4 threads (the
-pairs run in parallel): `O(nat²)` with a large constant, so a
-drug-sized molecule (imatinib, 68 atoms, 2346 pairs) is out of reach on this
-route. The network derivatives are also pairwise (one second-order forward
-per atom pair). Refused by name: a cell, an open shell, a smeared reference,
-a finite field, solvation, a magnetic field and the iterated basis.
+The Hessian of NN-xTB costs about as much as that of g-xTB. The frozen part is
+one local term per pair of shells or atoms and per triple of atoms, with the
+network's derivatives contracted into it; the response is one set of coupled
+equations per coordinate. A model with a density head adds the local terms of
+the head and its kernel in those equations (§11.4). An open shell and a cell
+differentiate the frozen functional along one direction at a time and cost more.
+
+<a id="1121-ir-and-raman-spectra"></a>
+
+##### IR and Raman spectra
+
+`--nn model.gxnn --ir` and `--raman` (Python `vibrational_spectra(...,
+nn_model=)`, ASE `get_vibrational_spectra`) take the modes from the Hessian
+above and the property derivatives in closed form. The dipole's derivative is
+`Tr(P^F F^(c)) − Tr(W^F S^(c))` plus the frozen part, with `F^(c)` along the
+network's path; the polarizability's is the third derivative of the energy
+along two fields and that path. A moving shift changes the atomic dipoles of
+the frozen density as well, and that change is part of both. Molecules, closed
+and open shell, models with and without a density head, in the gas phase, in
+ALPB, in self-consistent CPCM-X and in a uniform field. With post-SCF CPCM-X
+the Hessian is available and its intensities are refused: that energy is not
+stationary in the density, and its restoring part is a derivative in the
+strength of the restoring free energy, which these tensors do not have. A cell has its
+intensities through `--crystal-ir`; its Raman tensor is refused.
+`tests/nn_property_derivatives.rs` compares both derivatives with differences
+of the property at displaced structures, and `tests/nn_environment.rs` does so
+in each environment, together with the Hessians.
 
 ---
+
+<a id="114-derivatives-along-the-path"></a>
+
+#### 11.4 Derivatives along the network's path
+
+`NnParameterShifts::following(model, molecule)` ties the shifts to the
+structure. With them in the SCF options the energy is `E(R, x(R))`: the Taylor
+seeds of the frozen functional, the first-order Fock matrices and the overlap
+derivatives carry the network's own derivatives (exact up to fourth order), and
+a calculation at another structure or in a strained cell predicts the shifts
+again, also when a driver relaxed or strained the structure after the options
+were made (`tests/nn_moved_structure.rs`; a frozen functional handed the shifts
+of another structure stops with an error). The energy of a density head, `E_den(q, m; R)`, takes part in the same
+way: in the SCF, in the response kernel, and through its own dependence on the
+structure. The command line, Python and ASE always use shifts that follow.
+
+| quantity | CLI | Python (`nn_model=`) | compared with |
+|---|---|---|---|
+| forces, stress of closed and open shells, also in cells | `--nn M`, `--stress`, `--opt`, `--cell-opt` | `single_point`, `periodic_single_point`, `optimize_periodic` | differences of the energy |
+| Hessian, also of open shells and cells | `--hessian` | `hessian`, `frequencies` | differences of the gradient |
+| third and fourth derivatives | `--cubic-along`, `--quartic-along` and their block and tensor forms | `analytic_cubic_force_constants`, `analytic_quartic_force_constants` and their block and tensor forms | differences of the Hessian |
+| VPT2 fundamentals and anharmonic intensities | `--anharm`, `--anharm-intensities` | `anharmonic`, `anharmonic_intensities` | the route by differences |
+| IR, Raman and hyper-Raman tensors | `--ir`, `--raman`, `--hyper-raman` | `vibrational_spectra`, `hyper_raman` | differences of the property |
+| elastic constants, equation of state | `--elastic`, `--eos` | `elastic_constants`, `equation_of_state` | differences of the stress |
+| elastic constants of third and fourth order | `--toec`, `--foec` | `third_order_elastic_constants`, `fourth_order_elastic_constants` | differences of the stress and of the third derivative |
+| cubic and quartic force constants of a crystal | `--cubic-fc`, `--quartic-fc` | `cubic_force_constants`, `quartic_force_constants` and their directional forms | differences of the forces and of the third derivative |
+| phonons and Grüneisen parameters | `--phonons`, `--gruneisen` | `phonons`, `gruneisen` | differences of forces and of the dynamical matrix |
+| Born charges (both sources) | `--born-charges` | `born_charges` | differences of the charge model's dipole and of the Berry phase |
+| piezoelectric tensor | `--piezo` | `piezoelectric_tensor` | differences of the Berry phase |
+
+A polarizability, an excitation energy or a magnetic response at one structure
+needs no derivative of the shifts. Those calculations take the shifts and the
+density head as parts of the functional; section 11.5 lists them.
+
+Refused by name, because the code holds the shifts fixed and the result would
+be wrong: the gradient and Hessian of an excited state, the geometry
+derivatives of the magnetizability and of the optical rotation, vibronic
+couplings, the Raman tensor of a cell, and divide-and-conquer.
+
+Accepted, with `WARNING [nn-xtb]`: results that no test has compared with an
+independent calculation. They run through the same code as the compared ones,
+but their values are likely to be wrong until such a test exists. The list is
+`src/nn/unverified.rs`:
+
+- circular dichroism, magnetic circular dichroism, optical activity, the
+  Cotton-Mouton effect, the hypermagnetizability and the magnetoelectric response;
+- hyperpolarizabilities at a frequency, and the first one of a crystal;
+- the dielectric function at a finite wave vector, the static dielectric tensor
+  with the ions, the infrared response of a crystal, electrostriction and the
+  higher piezoelectric tensors;
+- hyperfine and g tensors, spin susceptibilities and spin-spin couplings;
+- two-component, spin-orbit and mixed-reference spin-flip calculations;
+  core-level spectra; diffuse functions with two-electron integrals
+  (`--ionic-*`, `--extended-*`); electron-phonon coupling; the
+  non-analytic correction of phonons; transport and band topology; a periodic
+  drive;
+- in a solvent or an electric field: third and fourth derivatives,
+  hyperpolarizabilities, excitations, the response at a frequency and the
+  magnetic response. Energies, forces, Hessians, IR and Raman tensors and
+  static polarizabilities are compared there.
+
+`--diffuse` with a model ([diffuse response](diffuse-response.md)) prints a
+warning of its own to the same effect.
+
+The differences behind the comparisons are Richardson-extrapolated. In a cell
+the image cutoffs give the energy small steps, for plain g-xTB as well, so the
+tests compare the network's part there: the value with moving shifts minus
+that with fixed shifts, against the same subtraction of the differences.
+
+The network's envelope has a triple root at its cutoff (5 Å in every built-in
+size), so energies, forces and Hessians are continuous when an atom enters it,
+and third derivatives jump. Third and fourth derivatives, and what is built on
+them, are those of the side the structure is on when a distance lies within the
+range of the displacements of that cutoff.
+
+<a id="115-linear-response"></a>
+
+#### 11.5 Linear response with a model
+
+These take `--nn` on the command line, `nn_model=` in Python and
+`GxTB(nn_model=...)` in ASE, for closed and open shells and for models with and
+without a density head:
+
+- polarizabilities: static, at a frequency, damped, in a magnetic field; first
+  and second hyperpolarizabilities;
+- excitation energies in the Tamm–Dancoff approximation and in full (Casida),
+  and the stability of the SCF solution. The Hessian of a density head enters
+  the coupling matrix, its derivative in the spin moments for the spin-flipping
+  channel as well;
+- the magnetizability, nuclear shieldings and the spin susceptibility;
+- the dielectric tensor, the Berry-phase polarization and the periodic first
+  hyperpolarizability of an insulator;
+- the whole dipole spectrum from one Krylov space and the quantum metric of a
+  crystal's occupied bands ([numerics](molecular-response-numerics.md)).
+
+The two routes to one number are compared in `tests/nn_linear_response.rs`:
+static polarizabilities with the sum over the excitations and with energies in
+finite fields, the lowest excitation of a two-orbital system with its closed
+form, and the magnetizability with energies in finite magnetic fields. `tests/nn_response_values.rs`
+compares the static hyperpolarizabilities with dipole moments in finite fields,
+the nuclear shieldings with densities in finite magnetic fields, and the
+dielectric tensor of a molecule in a box with its polarizability. Results
+without such a comparison carry a warning (§11.4).
+
+---
+
+<a id="113-cells-forces-and-stress"></a>
+
+#### 11.3 Cells: forces and stress
+
+`gxtb-rs --nn model.gxnn` on a periodic structure gives the energy, the forces,
+the stress (`--stress`) and relaxations at a fixed cell (`--opt`)
+and of the cell (`--cell-opt`). In Python they are
+`gxtb_native.periodic_single_point(..., nn_model=)` and
+`optimize_periodic(..., nn_model=)`; the ASE calculator `GxTB(nn_model=...)`
+has energy, forces and stress in a cell, so ASE's optimizers with a cell
+filter, molecular dynamics, `ase.phonons` and strain–stress elastic constants
+work on the NN-xTB energy.
+
+Every derivative is that of the energy the same run reports. The shifts
+`x(R, h)` move with the atoms and with the cell `h`:
+
+```text
+dE/dR   = ∂E/∂R|_x + Σ_k (∂E/∂x_k)(dx_k/dR)
+V σ_ab  = ∂E/∂ε_ab|_x + Σ_k (∂E/∂x_k) Σ_edges (∂x_k/∂Δ)_a Δ_b
+```
+
+The network's part comes from one reverse sweep: an edge vector
+`Δ = r_j + T − r_i` strains with the cell, so the same per-edge cotangents
+give the forces and the strain response. The stress at fixed `x` is the
+analytic periodic stress assembled from the shifted parameters.
+
+`∂E/∂x` comes from the converged state for the eleven Fock-level classes. The
+other four (`qvszp_exponent_scale`, `cn_covalent_radius`, `eeqbc_chi`,
+`acp_projector_exponent`) move the basis; their slopes are the first-order
+coefficients of the frozen functional on the same state, as in a molecule. An
+open-shell cell takes the first derivatives of the frozen functional along the
+network's path instead. Energy, forces and stress therefore need one SCF in
+every case. A class whose heads are silent (all-zero last maps,
+`NnModel::class_is_rigid`) has an exactly zero chain and is skipped.
+
+A k-point grid is the Born–von-Kármán supercell; the force is evaluated on
+that supercell at Γ, which is the same energy. The global heads are inactive
+under a cell (§1.2).
+
+Drivers that displace or strain the structure (`--elastic`, `--phonons`,
+`--eos`, `--born-charges`, `--piezo` and their relatives) predict the shifts
+again at each structure (§11.4).
+
+Gates (`tests/nn_periodic_force.rs`, a dense triclinic water cell, a random
+network whose largest `tanh` argument is 0.7 in every class). Forces: each
+component against a fourth-order difference of the NN-consistent energy, bar
+2e-7 Eh/bohr. Stress: the strain response of the shifts, `Σ E_x dx/dε`,
+against the difference of the NN energy minus the same difference at fixed
+shifts, bar 1e-10 Eh/bohr³. The fixed-shift tensor itself is plain g-xTB's and
+is compared with bar 6e-8: in this cell it differs from its own energy
+difference by 2e-8 to 5e-8 with no model at all. Both run with the four
+basis-moving classes silent and with every class active. The k-point grid is
+compared with its supercell.
 
 <a id="open-shell-force-derivatives"></a>
 
@@ -2770,7 +3302,7 @@ The release uses **308 completed updates** (log step
 Selection records identify the artifact by update count and SHA-256.
 
 [The release evaluation](#v044-bundled-nn-xtb-inference) owns the dataset tables, installation
-commands and verified distribution evidence. [The model card](#the-044-046-checkpoint-no-longer-bundled)
+commands and verified distribution evidence. [The model card](#the-044-046-checkpoint-not-the-bundled-model)
 owns the exact model identity and inference-only state policy.
 The checkpoint is experimental and opt-in. Complete original validation/test
 splits remain retained; validation comparisons do not establish independent
@@ -2873,11 +3405,12 @@ model evaluation evidence are recorded on the release page.
 
 ## v0.4.4: bundled NN-xTB inference
 
-> **Historical (0.4.4-0.4.6).** Since 0.4.7 no NN-xTB weights are bundled:
-> `--nn bundled` and `nn_model="bundled"` fail with directions, and
-> `load_bundled_model` / `load_bundled_model_with_metadata` were removed.
+> **Historical (0.4.4-0.4.6).** This is not the model that `bundled` names
+> today; see [the bundled model](#the-bundled-model). The functions
+> `load_bundled_model` / `load_bundled_model_with_metadata` were removed in
+> 0.4.7; use `load_model("bundled")`.
 > The checkpoint described here can still be used by path; see
-> [the 0.4.4-0.4.6 checkpoint](#the-044-046-checkpoint-no-longer-bundled).
+> [the 0.4.4-0.4.6 checkpoint](#the-044-046-checkpoint-not-the-bundled-model).
 
 The maintainers selected the latest frozen checkpoint with **308 completed optimizer
 updates** (zero-based log step 307). It has four MACE layers, 256 channels
@@ -2885,7 +3418,7 @@ and readout width 128. Training was stopped separately; subsequent rolling
 checkpoints are not distributed. WTMAD-2 degradation was explicitly accepted.
 This is an opt-in experimental model, not a claim of general improvement.
 
-[Model identity and SHA-256](#the-044-046-checkpoint-no-longer-bundled),
+[Model identity and SHA-256](#the-044-046-checkpoint-not-the-bundled-model),
 [data methods, selection and licenses](#nn-xtb-data-sources-and-selection),
 [objective and optimizer](#nn-xtb-training) and
 [known numerical issues](guide.md#known-numerical-test-failures) accompany the release.
@@ -3058,12 +3591,12 @@ files are absent from this checkout.
 The previous log-step-300 holdout is a different checkpoint and is not used
 as the release result.
 
-## The 0.4.4-0.4.6 checkpoint (no longer bundled)
+## The 0.4.4-0.4.6 checkpoint (not the bundled model)
 
-No NN-xTB weights ship with gxtb-rs since 0.4.7: the 250 MB checkpoint
-described below was removed to keep the distribution small, and the
-`bundled` selector now fails with directions. Any GXNN checkpoint is still
-selected by path (`gxtb-rs --nn model.gxnn`, Python `nn_model="model.gxnn"`,
+The 250 MB checkpoint described below was removed in 0.4.7 to keep the
+distribution small. The `bundled` selector names
+[another, much smaller model](#the-bundled-model) since 0.6.0. Any GXNN
+checkpoint is selected by path (`gxtb-rs --nn model.gxnn`, Python `nn_model="model.gxnn"`,
 ASE `GxTB(nn_model="model.gxnn")`, Rust `gxtb_rs::nn::load_model`). To use
 this checkpoint, take `data/models/` from a 0.4.4-0.4.6 source archive and
 assemble its four parts into one file:

@@ -247,6 +247,11 @@ pub struct EnChargesResult {
     pub charge_derivatives: Vec<Vec<[f64; 3]>>,
 }
 
+// EEQ 2019 coefficients for Z = 1-86 (doi:10.1063/1.5090222). The four arrays are
+// bit-identical to the tables in xtb 6.7.1 (src/disp/encharges.f90,
+// LGPL-3.0-or-later) and multicharge 0.6.0 (src/multicharge/param/eeq2019.f90,
+// Apache-2.0). Array names and the form of the CN term match xtb. The import
+// route was not recorded; see PARAMETER_NOTICES.md.
 const D4_EN_MAX_ELEMENT: u8 = 86;
 
 const D4_EN_CHI: [f64; 86] = [

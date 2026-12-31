@@ -48,8 +48,11 @@
 /// small edge weights and their derivatives accurate immediately inside the cutoff.
 pub(super) fn cutoff_polynomial<T>(x: T) -> T
 where
-    T: Copy + std::ops::Mul<Output = T> + std::ops::Mul<f64, Output = T>
-        + std::ops::Add<f64, Output = T> + std::ops::Sub<f64, Output = T>
+    T: Copy
+        + std::ops::Mul<Output = T>
+        + std::ops::Mul<f64, Output = T>
+        + std::ops::Add<f64, Output = T>
+        + std::ops::Sub<f64, Output = T>
         + std::ops::Neg<Output = T>,
 {
     let gap = -(x - 1.0);
@@ -71,6 +74,16 @@ impl BesselBasis {
     /// A basis of `n_basis` functions on the ball of radius `cutoff` (bohr).
     pub fn new(n_basis: usize, cutoff: f64) -> Self {
         Self { n_basis, cutoff }
+    }
+
+    /// The factor `u(r)` on a whole edge message, and `u'(r)`. The recorded
+    /// v003 predictions predate it (`UNGATED_MESSAGES`).
+    pub(super) fn message_gate(&self, r: f64) -> (f64, f64) {
+        #[cfg(test)]
+        if UNGATED_MESSAGES.with(|flag| flag.get()) {
+            return (1.0, 0.0);
+        }
+        (self.envelope(r), self.envelope_derivative(r))
     }
 
     /// `u(r/rc)`, the smooth cutoff envelope.
@@ -102,8 +115,8 @@ impl BesselBasis {
         gradients: &mut [[f64; 3]],
     ) {
         super::spherical::spherical_harmonics_with_gradient(delta, lmax, values, gradients);
-        let gate = self.envelope(distance);
-        let slope = self.envelope_derivative(distance) / distance;
+        let (gate, slope) = self.message_gate(distance);
+        let slope = slope / distance;
         for (value, gradient) in values.iter_mut().zip(gradients) {
             for (component, displacement) in gradient.iter_mut().zip(delta) {
                 *component = gate * *component + *value * slope * displacement;
@@ -123,7 +136,7 @@ impl BesselBasis {
         let norm = (2.0 / self.cutoff).sqrt();
         // r → 0 is a removable singularity: sin(kr)/r → k. Atoms never coincide
         // in a real structure, but a training set can contain a near-duplicate,
-        // and returning inf there would poison a whole batch's gradients rather
+        // and returning inf there would carry through to a whole batch's gradients rather
         // than produce a visible error.
         let safe_r = r.max(1.0e-12);
         for (index, slot) in out.iter_mut().enumerate() {
@@ -162,6 +175,26 @@ impl BesselBasis {
             *d_slot = norm * (d_envelope * bare + envelope * d_bare);
         }
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test switch: the edge messages of the first MACE version, whose biased
+    /// radial map was not multiplied by the cutoff envelope.
+    static UNGATED_MESSAGES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Test helper: run `f` on one worker thread with [`UNGATED_MESSAGES`] set.
+#[cfg(test)]
+pub(crate) fn with_ungated_messages<R: Send>(f: impl FnOnce() -> R + Send) -> R {
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .expect("a pool of one thread")
+        .install(|| {
+            UNGATED_MESSAGES.with(|flag| flag.set(true));
+            f()
+        })
 }
 
 #[cfg(test)]
@@ -276,7 +309,7 @@ mod tests {
     ///
     /// `sin(kr)/r` has a removable singularity at the origin. Real structures
     /// never place two atoms at the same point, but training sets contain
-    /// mistakes, and an `inf` here would poison a whole batch's gradients
+    /// mistakes, and an `inf` here would carry through to a whole batch's gradients
     /// instead of producing something visible.
     #[test]
     fn a_coincident_pair_stays_finite() {

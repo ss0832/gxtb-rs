@@ -616,7 +616,7 @@ fn the_degeneracy_floor_of_every_structure_is_measured() {
     // The gate: every structure that produced a spectrum meets the design notes'
     // 0.05 cm⁻¹ target. A structure that cannot is a FINDING to record with
     // its reason (SCF tolerance, BvK torus, CG residual), not a threshold to
-    // widen — so this assert names every offender rather than the worst one.
+    // widen — so this assert names every such row rather than the worst one.
     let offenders: Vec<&(String, f64, f64)> = measured
         .iter()
         .filter(|(_, intra, _)| *intra > DEGENERACY_TARGET_CM)

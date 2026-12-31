@@ -18,8 +18,8 @@
 //! A nuclear dipole repeated in every cell is a lattice-periodic
 //! perturbation in the converse method of
 //! [Thonhauser et al.](https://doi.org/10.1063/1.3216028).
-//! A uniform magnetic field uses magnetic translations and needs a
-//! separate uniform-field response for direct shielding and GZ-X susceptibility.
+//! A uniform magnetic field uses magnetic translations. Its response gives
+//! the magnetic susceptibility and the direct shielding.
 
 use crate::error::{GxtbError, Result};
 use crate::integrals::{GeneratedSccPotential, GeneratedScfState};
@@ -27,24 +27,41 @@ use crate::magnetic::giao::{MomentOrigin, SecondMoment, angular_momentum_matrice
 use crate::matrix::Matrix;
 use crate::response::perturbation::Provenance;
 
+mod circular;
 mod converse;
+mod fourth;
 mod gaussian_moment;
 mod nuclear_dipole;
 pub mod nuclear_dipole_bloch;
+pub(in crate::magnetic) use circular::cell_circular_dichroism;
+pub(in crate::magnetic) use fourth::cell_hypermagnetizability;
+pub use fourth::{PeriodicHypermagnetizability, periodic_hypermagnetizability};
 pub use nuclear_dipole::{
     NuclearDipoleImage, PeriodicNuclearDensityResponse, periodic_nuclear_dipole_operators,
     periodic_nuclear_dipole_response,
 };
+mod optical_activity;
+pub(in crate::magnetic) use optical_activity::cell_rotatory_strengths;
 mod orbital_derivative;
 mod orbital_reference;
 mod projected_direct;
 pub(crate) mod spinor_orbital;
-pub use spinor_orbital::SpinorOrbitalMagnetization;
+mod star;
+mod susceptibility_gradient;
+pub(in crate::magnetic) use susceptibility_gradient::cell_magnetizability_gradient;
+mod uniform_field;
 pub use orbital_derivative::{
     PeriodicMagneticBlochMoment, PeriodicMagneticBlochPoint, PeriodicMagneticBlochVariation,
     projected_orbital_moment_at_k,
 };
 pub use projected_direct::{ProjectedDirectNmr, projected_direct_nmr_shieldings};
+pub use spinor_orbital::SpinorOrbitalMagnetization;
+pub(in crate::magnetic) use uniform_field::cell_magnetizability;
+pub use uniform_field::{
+    PeriodicShielding, PeriodicSusceptibility, UniformFieldOptions, direct_nmr_shieldings,
+    direct_nmr_shieldings_with_options, periodic_susceptibility,
+    periodic_susceptibility_with_options,
+};
 
 /// How an orbital magnetization was obtained.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -139,11 +156,13 @@ pub fn orbital_magnetization(
         }
         OrbitalMagnetizationRoute::ModernTheory => {
             if second_moment != SecondMoment::Projected {
-                return Err(GxtbError::NotImplemented {
-                    feature: "the exact second moment of the parameterized periodic Fock operator"
+                return Err(GxtbError::InvalidInput(
+                    "the modern-theory orbital magnetization has no exact second moment: the \
+                     parameterized Fock operator is defined on the AO space only, so the part \
+                     of a momentum derivative outside that space has no energy. Use \
+                     SecondMoment::Projected"
                         .into(),
-                    stage: "PBC orbital magnetization (design §8.4)".into(),
-                });
+                ));
             }
             Ok(OrbitalMagnetization {
                 m: orbital_reference::orbital_magnetization_of_reference(state)?,
@@ -206,88 +225,13 @@ pub struct ConverseNmr {
     pub provenance: Provenance,
 }
 
-/// The DIRECT periodic shielding result (THEORY §16.6).
-///
-/// Deliberately NOT [`ConverseNmr`]: that type's `sigma_ppm` is defined as
-/// `−V ∂M/∂m_N` and its `cell_volume` exists because the converse method IS a
-/// `1/V` statement. Here `σ = ∂²E/∂B∂m_N` carries no `−V` factor, and the
-/// volume means something else — the size of the periodic MOMENT ARRAY whose
-/// `1/V` finite-size error THEORY (16.33) makes a required gate.
-#[derive(Clone, Debug, PartialEq)]
-pub struct PeriodicShielding {
-    /// `σ_{N,αβ} = ∂²E/∂B_α∂m_{N,β}` in ppm, per nucleus, ORBITAL channel only
-    /// (the Fermi-contact and spin-dipolar channels are outside this object —
-    /// THEORY OPEN 16.6(d)).
-    pub sigma_ppm: Vec<[[f64; 3]; 3]>,
-    /// Cell volume (bohr³) the value belongs to. Reported because the periodic
-    /// array of nuclear moments makes `σ` a `1/V` quantity that no `k`-mesh
-    /// refines: a value without its volume cannot be extrapolated.
-    pub cell_volume: f64,
-    /// Whether every `U^{(B_α)}` solve converged.
-    pub converged: bool,
-    /// Warnings, propagated verbatim.
-    pub warnings: Vec<String>,
-    /// Where the derivative came from.
-    pub provenance: Provenance,
-}
-
-/// The DIRECT periodic shielding `σ_{N,αβ} = ∂²E/∂B_α∂m_{N,β}` — DEFERRED, and
-/// the route a caller should watch instead of the converse one.
-///
-/// # Why this exists beside [`converse_nmr_shieldings`]
-///
-/// THEORY §16.6 derives the direct route in §16's covariant representation and
-/// finds it strictly cheaper. The `m_N` leg is LATTICE PERIODIC — its vector
-/// potential is the same `A_N^per = −m_N × ∇Γ_per(r − R_N)` the converse route
-/// uses — so only the `B` leg needs the covariant machinery, and by 2n+1 the
-/// assembly
-///
-/// ```text
-///   σ = E^{(α,m_β)}_frozen + ⟨R^{(m_β)}, U^{(α)}⟩_g + Tr(F^{(m_β)} P^{S,(α)})
-/// ```
-///
-/// stands on the SAME three `U^{(B_α)}` solves design §8.6's `χ` already needs.
-/// It therefore needs NEITHER the §8.4 orbital-magnetization evaluator NOR the
-/// mixed `U^{(k,m_N)}` — the two objects [`converse_nmr_shieldings`] waits
-/// for. After §8.6 this costs ONE contraction per nucleus.
-///
-/// [`periodic_nuclear_dipole_operators`] provides the periodic PSO and DSO
-/// integrals. The uniform-field response and the mixed assembly are pending.
-///
-/// Only the SECOND metric term vanishes (`S^{(m)} = 0`, because the nuclear
-/// phase rides inside `T^mag` rather than redefining the basis);
-/// `Tr(F^{(m_β)} P^{S,(α)})` survives, since the London phase makes the
-/// overlap depend on `B`. That is THEORY OPEN 16.6(b).
-///
-/// # What it is not
-///
-/// Orbital shielding only: the Fermi-contact and spin-dipolar channels are
-/// outside `σ` here (THEORY OPEN 16.6(d)). And the periodic array of nuclear
-/// moments makes the computed value a `1/V` finite-size quantity that no
-/// `k`-mesh refines (THEORY (16.33)) — the supercell scaling is a required
-/// gate, not a convergence courtesy. The absence of core shells is unchanged
-/// by PBC, so the reportable quantity is a shift between sites at one level of
-/// theory, never an absolute `σ`.
-pub fn direct_nmr_shieldings(_state: &GeneratedScfState) -> Result<PeriodicShielding> {
-    Err(GxtbError::NotImplemented {
-        feature: "the DIRECT periodic NMR shielding sigma = d2E/dB dm_N (THEORY 16.6): the \
-                  nuclear-moment leg is lattice periodic and needs nothing new, but the B leg \
-                  is the design §8.6 GZ-X response U^(B) -- the covariant Sternheimer with the \
-                  density-matrix exchange kernel -- which is not built. This route needs \
-                  NEITHER the 8.4 orbital-magnetization evaluator NOR U^(k,m_N), which is what \
-                  distinguishes it from the converse route"
-            .to_string(),
-        stage: "the direct periodic NMR route (design §8.5 direct route; prerequisite §8.6 GZ-X, THEORY §16.6)"
-            .to_string(),
-    })
-}
-
 /// Numerical controls of the periodic nuclear-moment operator and response.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ConverseNmrOptions {
     /// Maximum Gaussian pair separation retained in the nuclear operator, in bohr.
     pub real_cutoff: f64,
-    /// Maximum nonzero reciprocal vector magnitude, in inverse bohr.
+    /// Radius of the reciprocal sum in inverse bohr. It divides the work
+    /// between that sum and nearby nuclear images, not the accuracy.
     pub reciprocal_cutoff: f64,
     /// Controls of the coupled orbital response.
     pub solver: crate::response::ResponseSolverConfig,
@@ -297,7 +241,7 @@ impl Default for ConverseNmrOptions {
     fn default() -> Self {
         Self {
             real_cutoff: 18.0,
-            reciprocal_cutoff: 28.0,
+            reciprocal_cutoff: 8.0,
             solver: crate::response::ResponseSolverConfig::default(),
         }
     }
@@ -323,112 +267,6 @@ pub fn converse_nmr_shieldings_with_options(
     options: &ConverseNmrOptions,
 ) -> Result<ConverseNmr> {
     converse::projected_converse_shielding(state, options)
-}
-
-/// How far the GZ-X periodic-susceptibility programme has been VERIFIED
-/// (design §8.6's staged go/no-go).
-///
-/// the design notes are explicit that "a no-go means reporting 'the GZ-X k-space assembly
-/// is unverified' and shipping nothing". Encoding the stage as a type is what
-/// makes that reportable instead of rhetorical: a periodic `χ` may only be
-/// returned together with the stage it reached.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum GzxStage {
-    /// Nothing has been verified; no periodic χ may be reported.
-    Unverified,
-    /// 8.1 — non-interacting (`K = 0`), Peierls, orthogonal TB, gated against
-    /// the Hofstadter/Harper closed form. The magnetic supercell is `q × 1`
-    /// (times a two-site basis), NOT `q × q`, and the fixture must be a GAPPED
-    /// two-sublattice (checkerboard) model: a single band is undefined at
-    /// `∂²E/∂φ²|₀` at partial filling (de Haas–van Alphen oscillations) and
-    /// vacuous at full filling. Rational flux quantizes the step at `1/q`, so
-    /// reaching 1e-6 needs a `q` sweep with Richardson arbitration.
-    NonInteractingHofstadter,
-    /// 8.2 — the exchange kernel `K_x[δP(k)]` added to the Sternheimer
-    /// equation (GZ presumes a local xc; g-xTB's density-matrix-functional
-    /// exchange is the extension HF-GIAO needs too). Gated against the coupled
-    /// molecular χ in the large-box limit.
-    PlusExchangeKernel,
-    /// 8.3 — g-xTB Si/NaCl: gauge invariance under occupied rotations, k
-    /// convergence, and the literature order of magnitude `[experimental]`.
-    GxtbProduction,
-}
-
-impl GzxStage {
-    /// `Ok(())` only when the stage is high enough to report a number at all.
-    ///
-    /// # Errors
-    ///
-    /// [`GxtbError::NotImplemented`] naming the periodic susceptibility for anything below
-    /// [`GzxStage::GxtbProduction`] — the design §8.6 rule that an unverified
-    /// assembly ships nothing.
-    pub fn require_shippable(self) -> Result<()> {
-        if self == Self::GxtbProduction {
-            return Ok(());
-        }
-        Err(GxtbError::NotImplemented {
-            feature: format!(
-                "a periodic magnetic susceptibility whose GZ-X verification only reaches \
-                 {self:?} (design §8.6 stages the programme 8.1 -> 8.2 -> 8.3 and requires that a \
-                 no-go report 'the GZ-X k-space assembly is unverified' and ship nothing)"
-            ),
-            stage: "the periodic susceptibility (design §8.6 PBC magnetic susceptibility, GZ-X)"
-                .to_string(),
-        })
-    }
-}
-
-/// Periodic magnetic susceptibility, with its verification stage attached.
-#[derive(Clone, Debug, PartialEq)]
-pub struct PeriodicSusceptibility {
-    /// `χ_αβ` per cell, atomic units.
-    pub chi: [[f64; 3]; 3],
-    /// How far the GZ-X programme has been verified for this run.
-    pub stage_reached: GzxStage,
-    /// Which second moment the assembly used.
-    pub second_moment: SecondMoment,
-    /// Whether every Sternheimer solve converged.
-    pub converged: bool,
-    /// Warnings, propagated verbatim.
-    pub warnings: Vec<String>,
-    /// Where the derivative came from.
-    pub provenance: Provenance,
-}
-
-/// The GZ-X periodic susceptibility of a g-xTB state — DEFERRED (the periodic susceptibility),
-/// with §8.6 step 1 of its go/no-go now PASSED and §8.6 step 2 the blocker.
-///
-/// **§8.6 step 1 is certified**: the covariant k-space machinery —
-/// the exact star product of theory (16.3) with the intracell connection
-/// inside `𝒟`, on the k stack — reproduces the Hofstadter/Harper `χ_φ` to
-/// 2.3e-9 / 6.3e-9 relative on a synthetic `K = 0`, `S = 1`, point-orbital
-/// model ([`crate::magnetic::synthetic_tb::star_product_magnetizability`]).
-///
-/// **What a g-xTB number still needs (§8.6 step 2, then 8.3)**: the exchange
-/// kernel `K_x[δP(k)]` on the imaginary first-order density, which requires a
-/// COMPLEX real-space `P(T)` through the Hadamard passes while the current
-/// k-SCF assembles a real symmetric one (theory OPEN 16.5(i), design §12 (the primitive-cell Fock));
-/// the metric star terms of a NON-orthogonal basis (`𝒯_α[𝒫, S]`, the `U_oo`
-/// feed-through of OPEN 16.5(h)); the projected position `r̂ = S⁻¹X` (OPEN
-/// 16.5(a)); and `T^mag` under periodicity. The model velocity is no longer
-/// among the uncertainties: the covariant `𝒟_βH = i∂_kH + [τ_β, H]`
-/// (theory (16.16)) — equivalently `∂_kH − i(X†H − HX)` for point orbitals —
-/// is the one both the star product and the modern-theory evaluator use, and
-/// they agree on `M` to 1.6e-14; design §8.6's written `∂_kH + i(X†H − HX)` has
-/// the opposite commutator sign.
-pub fn periodic_susceptibility(_state: &GeneratedScfState) -> Result<PeriodicSusceptibility> {
-    Err(GxtbError::NotImplemented {
-        feature: "the GZ-X periodic magnetic susceptibility of a g-xTB state. §8.6 step 1 of \
-                  design §8.6's go/no-go PASSED (the covariant k-space star-product chi matches \
-                  the Hofstadter reference to 2.3e-9 on a K = 0, S = 1 point-orbital model); \
-                  §8.6 step 2 needs the exchange kernel K_x[dP(k)] on a COMPLEX real-space \
-                  density (design §12 (the primitive-cell Fock), theory OPEN 16.5(i)) and the non-orthogonal metric star \
-                  terms, and 8.3 is the g-xTB number itself, which ships only after both"
-            .to_string(),
-        stage: "the periodic susceptibility (design §8.6 PBC magnetic susceptibility, GZ-X; §8.6 step 1 passed, 8.2 blocked \
-                on design §12 (the primitive-cell Fock))"
-            .to_string(),
-    })
 }
 
 #[cfg(test)]
@@ -538,53 +376,6 @@ mod tests {
         assert!(
             matches!(error, GxtbError::InvalidInput(message) if message.contains("finite-field"))
         );
-    }
-
-    /// The two PBC entry points refuse with typed, stage-named deferrals.
-    #[test]
-    fn the_pbc_magnetic_entry_points_name_their_stages() {
-        let state = water();
-        let cases: [(GxtbError, &str); 2] = [
-            (
-                direct_nmr_shieldings(&state).unwrap_err(),
-                "the direct periodic NMR route ",
-            ),
-            (
-                periodic_susceptibility(&state).unwrap_err(),
-                "the periodic susceptibility ",
-            ),
-        ];
-        for (error, prefix) in cases {
-            let GxtbError::NotImplemented { stage, .. } = &error else {
-                panic!("expected a typed deferral, got {error:?}");
-            };
-            assert!(stage.starts_with(prefix), "unexpected stage {stage:?}");
-        }
-    }
-
-    /// The go/no-go ladder is ORDERED and only the top rung ships.
-    #[test]
-    fn only_the_top_gzx_stage_may_ship_a_number() {
-        assert!(GzxStage::Unverified < GzxStage::NonInteractingHofstadter);
-        assert!(GzxStage::NonInteractingHofstadter < GzxStage::PlusExchangeKernel);
-        assert!(GzxStage::PlusExchangeKernel < GzxStage::GxtbProduction);
-        for stage in [
-            GzxStage::Unverified,
-            GzxStage::NonInteractingHofstadter,
-            GzxStage::PlusExchangeKernel,
-        ] {
-            let error = stage.require_shippable().unwrap_err();
-            let GxtbError::NotImplemented { stage: named, .. } = &error else {
-                panic!("expected a typed deferral, got {error:?}");
-            };
-            assert!(
-                named.starts_with("the periodic susceptibility "),
-                "unexpected stage {named:?}"
-            );
-        }
-        GzxStage::GxtbProduction
-            .require_shippable()
-            .expect("the verified stage ships");
     }
 
     /// The position-operator convention is REUSED, not re-derived: the name

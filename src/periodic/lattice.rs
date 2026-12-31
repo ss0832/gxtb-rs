@@ -246,6 +246,12 @@ impl Lattice {
         self.periodicity.is_bulk()
     }
 
+    /// The lattice vector that spans the vacuum of a slab; `None` for the bulk
+    /// and for a chain.
+    pub(crate) fn slab_axis(&self) -> Option<usize> {
+        (self.periodicity.dimension() == 2).then(|| self.periodicity.vacuum_axes()[0])
+    }
+
     /// The same rows with the 3D bulk mask. The Ewald evaluators enumerate
     /// their real-space images on THIS lattice, because the reciprocal sum is
     /// over the full 3D lattice and the two halves of an Ewald split must

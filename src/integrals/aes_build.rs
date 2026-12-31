@@ -144,25 +144,20 @@ fn build_aes_moment_block_cache_periodic(
     let pairs: Vec<(usize, usize)> = (0..shells.len())
         .flat_map(|left| (left..shells.len()).map(move |right| (left, right)))
         .collect();
+    let general_route = super::image_folds::general_route_requested();
     let entries = pairs
         .into_par_iter()
         .map(|(left_index, right_index)| {
             let left = &shells[left_index];
             let right = &shells[right_index];
+            if !general_route
+                && let Some(blocks) = fold_aes_moment_blocks(left, right, &images, cutoff)?
+            {
+                return Ok(((left_index, right_index), blocks));
+            }
             // Sums are seeded from the first contributing image (the blocks
             // are SPHERICAL — their dimensions differ from the cartesian
             // function counts for d/f shells).
-            // Build the left/right-gauge moment blocks for the right shell
-            // shifted by a lattice translation.
-            let image_blocks = |t: [f64; 3]| -> Result<(Vec<Matrix>, Vec<Matrix>)> {
-                let mut shifted = right.clone();
-                for axis in 0..3 {
-                    shifted.center[axis] += t[axis];
-                }
-                let image_left = aes_moment_blocks_at_origin(left, &shifted, left.center)?;
-                let image_right = aes_moment_blocks_at_origin(left, &shifted, shifted.center)?;
-                Ok((image_left, image_right))
-            };
             let mut left_gauge_sum: Option<Vec<Matrix>> = None;
             let mut right_gauge_sum: Option<Vec<Matrix>> = None;
             // Track the nearest image so pairs whose minimum-image separation
@@ -194,7 +189,7 @@ fn build_aes_moment_block_cache_periodic(
                 {
                     continue;
                 }
-                let (image_left, image_right) = image_blocks(t)?;
+                let [image_left, image_right] = aes_image_blocks(left, right, t)?;
                 match left_gauge_sum.as_mut() {
                     Some(sum) => {
                         for (total, block) in sum.iter_mut().zip(image_left.iter()) {
@@ -218,33 +213,242 @@ fn build_aes_moment_block_cache_periodic(
                     // No image within the cutoff: the moment integrals are
                     // ~1e-14 at this range. Use the single nearest (minimum)
                     // image so the block structure and gauge stay exact.
-                    image_blocks(nearest_translation)?
+                    let [left_sum, right_sum] = aes_image_blocks(left, right, nearest_translation)?;
+                    (left_sum, right_sum)
                 }
             };
-            let blocks = if left.atom_index == right.atom_index {
-                // Both attributions target the same home atom: fold the
-                // ½(left + right) gauge average into the single block the
-                // weight-1.0 same-atom consumers read.
-                let mut averaged = Vec::with_capacity(left_sum.len());
-                for (left_block, right_block) in left_sum.iter().zip(right_sum.iter()) {
-                    let mut block = left_block.clone();
-                    block.add_assign(right_block)?;
-                    averaged.push(block.scaled(0.5));
-                }
-                AesShellPairMomentBlocks {
-                    left_gauge: averaged,
-                    right_gauge: None,
-                }
-            } else {
-                AesShellPairMomentBlocks {
-                    left_gauge: left_sum,
-                    right_gauge: Some(right_sum),
-                }
-            };
+            let blocks = gauge_pair_blocks(left, right, left_sum, right_sum)?;
             Ok(((left_index, right_index), blocks))
         })
         .collect::<Result<Vec<_>>>()?;
     Ok(entries.into_iter().collect())
+}
+
+/// The stored form of a pair's folded blocks. Shells of one atom attribute
+/// both gauges to the same home atom, so the ½(left + right) average goes into
+/// the single block their weight-1.0 consumers read.
+fn gauge_pair_blocks(
+    left: &ShellBasis,
+    right: &ShellBasis,
+    left_sum: Vec<Matrix>,
+    right_sum: Vec<Matrix>,
+) -> Result<AesShellPairMomentBlocks> {
+    if left.atom_index != right.atom_index {
+        return Ok(AesShellPairMomentBlocks {
+            left_gauge: left_sum,
+            right_gauge: Some(right_sum),
+        });
+    }
+    let mut averaged = Vec::with_capacity(left_sum.len());
+    for (left_block, right_block) in left_sum.iter().zip(right_sum.iter()) {
+        let mut block = left_block.clone();
+        block.add_assign(right_block)?;
+        averaged.push(block.scaled(0.5));
+    }
+    Ok(AesShellPairMomentBlocks {
+        left_gauge: averaged,
+        right_gauge: None,
+    })
+}
+
+/// `f` of every shell pair `left ≤ right` with the displacements its moment
+/// blocks contain, in pair order. A molecule has the home image.
+fn map_moment_pairs<T: Send>(
+    molecule: &Molecule,
+    shells: &[ShellBasis],
+    f: impl Fn([&ShellBasis; 2], &[[f64; 3]]) -> Result<T> + Sync,
+) -> Result<Vec<T>> {
+    use rayon::prelude::*;
+    let cutoff = aes_moment_image_cutoff(shells);
+    let images = match molecule.cell() {
+        Some(cell) => crate::periodic::lattice_translations_within(
+            cell,
+            cutoff,
+            crate::periodic::pair_margin(cell, molecule.atoms()),
+        )?,
+        None => crate::periodic::HOME_IMAGE.to_vec(),
+    };
+    let pairs: Vec<_> = (0..shells.len())
+        .flat_map(|left| (left..shells.len()).map(move |right| [left, right]))
+        .collect();
+    pairs
+        .into_par_iter()
+        .map(|pair| {
+            let pair = pair.map(|shell| &shells[shell]);
+            f(pair, &aes_moment_displacements(pair[0], pair[1], &images, cutoff))
+        })
+        .collect()
+}
+
+/// `P_μν + P_νμ` over the block of a pair, `P_μν` for a shell with itself.
+fn pair_density_weight([left, right]: [&ShellBasis; 2], density: &Matrix) -> Vec<f64> {
+    let same_shell = left.ao_offset == right.ao_offset;
+    let mut weight = Vec::with_capacity(left.ao_count * right.ao_count);
+    for row in left.ao_offset..left.ao_offset + left.ao_count {
+        for col in right.ao_offset..right.ao_offset + right.ao_count {
+            weight.push(if same_shell {
+                density[(row, col)]
+            } else {
+                density[(row, col)] + density[(col, row)]
+            });
+        }
+    }
+    weight
+}
+
+/// `∂E/∂` the nine moments of an atom from its potentials; the quadrupole ones
+/// act on the second moments through the traceless projection.
+pub(crate) fn moment_adjoint(dipole: [f64; 3], quadrupole: [[f64; 3]; 3]) -> [f64; 9] {
+    let mut out = [0.0; 9];
+    out[..3].copy_from_slice(&dipole);
+    for (value, (row, col)) in out[3..].iter_mut().zip(AES_QUAD_ROWCOL) {
+        *value = quadrupole_second_moment_adjoint(quadrupole, row, col);
+    }
+    out
+}
+
+/// The displacements of the images that the moment blocks of a pair contain:
+/// within the separation cap and not negligible by the overlap screen. When
+/// no image passes, the nearest one, so that a value and its derivatives read
+/// the same image.
+pub(crate) fn aes_moment_displacements(
+    left: &ShellBasis,
+    right: &ShellBasis,
+    images: &[crate::periodic::LatticeImage],
+    cutoff: f64,
+) -> Vec<[f64; 3]> {
+    let mut selected = Vec::new();
+    let mut nearest = ([0.0; 3], f64::INFINITY);
+    for (_, displacement, r2) in
+        super::image_folds::image_displacements(left.center, right.center, images)
+    {
+        if r2 < nearest.1 {
+            nearest = (displacement, r2);
+        }
+        if r2.sqrt() <= cutoff
+            && !shell_pair_overlap_negligible(left, right, r2, AES_SCREEN_LN_TOL)
+        {
+            selected.push(displacement);
+        }
+    }
+    if selected.is_empty() && nearest.1.is_finite() {
+        selected.push(nearest.0);
+    }
+    selected
+}
+
+/// The folded blocks of a pair on the image kernels.
+fn fold_aes_moment_blocks(
+    left: &ShellBasis,
+    right: &ShellBasis,
+    images: &[crate::periodic::LatticeImage],
+    cutoff: f64,
+) -> Result<Option<AesShellPairMomentBlocks>> {
+    let displacements = aes_moment_displacements(left, right, images, cutoff);
+    super::image_folds::fold_moments(left, right, displacements.into_iter())
+        .map(|[left_sum, right_sum]| gauge_pair_blocks(left, right, left_sum, right_sum))
+        .transpose()
+}
+
+/// The two gauges of one image of a shell pair, the right shell shifted by
+/// the lattice translation.
+fn aes_image_blocks(
+    left: &ShellBasis,
+    right: &ShellBasis,
+    translation: [f64; 3],
+) -> Result<[Vec<Matrix>; 2]> {
+    let mut shifted = right.clone();
+    for axis in 0..3 {
+        shifted.center[axis] += translation[axis];
+    }
+    Ok([
+        aes_moment_blocks_at_origin(left, &shifted, left.center)?,
+        aes_moment_blocks_at_origin(left, &shifted, shifted.center)?,
+    ])
+}
+
+/// The folded blocks of [`build_aes_moment_block_cache`] on a cell with a
+/// unit phase `[cos, sin]` on every image, as the real and imaginary parts of
+/// a Hermitian operator. `phase(left, right, image)` belongs to the pair of
+/// home shells `left <= right`, the right one displaced by the image; the
+/// opposite pair must carry the conjugate phase.
+pub(crate) fn build_phased_aes_moment_block_caches(
+    shells: &[ShellBasis],
+    lattice: &crate::periodic::Lattice,
+    phase: &(dyn Fn(usize, usize, [i32; 3]) -> [f64; 2] + Sync),
+) -> Result<[AesMomentBlockCache; 2]> {
+    use rayon::prelude::*;
+    let cutoff = aes_moment_image_cutoff(shells);
+    let centers: Vec<[f64; 3]> = shells.iter().map(|shell| shell.center).collect();
+    let images = crate::periodic::lattice_translations_within(
+        lattice,
+        cutoff,
+        crate::periodic::neighbors::pair_margin_positions(lattice, &centers),
+    )?;
+    let pairs: Vec<(usize, usize)> = (0..shells.len())
+        .flat_map(|left| (left..shells.len()).map(move |right| (left, right)))
+        .collect();
+    let entries = pairs
+        .into_par_iter()
+        .map(|(left_index, right_index)| {
+            let left = &shells[left_index];
+            let right = &shells[right_index];
+            let zero =
+                || vec![Matrix::zeros(left.ao_count, right.ao_count); AES_MOMENT_POWERS.len()];
+            // [real, imaginary][left gauge, right gauge]
+            let mut sums = [[zero(), zero()], [zero(), zero()]];
+            for image in &images {
+                let r2: f64 = (0..3)
+                    .map(|axis| {
+                        (left.center[axis] - right.center[axis] - image.translation[axis]).powi(2)
+                    })
+                    .sum();
+                if r2.sqrt() > cutoff
+                    || shell_pair_overlap_negligible(left, right, r2, AES_SCREEN_LN_TOL)
+                {
+                    continue;
+                }
+                let blocks = aes_image_blocks(left, right, image.translation)?;
+                for (part, weight) in sums.iter_mut().zip(phase(left_index, right_index, image.n)) {
+                    for (gauge, blocks) in part.iter_mut().zip(&blocks) {
+                        for (total, block) in gauge.iter_mut().zip(blocks) {
+                            total.add_scaled_assign(block, weight)?;
+                        }
+                    }
+                }
+            }
+            let same_atom = left.atom_index == right.atom_index;
+            let mut finished = Vec::with_capacity(2);
+            for [mut left_gauge, right_gauge] in sums {
+                finished.push(if same_atom {
+                    // The gauge average the single-block consumers read.
+                    for (total, other) in left_gauge.iter_mut().zip(&right_gauge) {
+                        total.add_assign(other)?;
+                        *total = total.scaled(0.5);
+                    }
+                    AesShellPairMomentBlocks {
+                        left_gauge,
+                        right_gauge: None,
+                    }
+                } else {
+                    AesShellPairMomentBlocks {
+                        left_gauge,
+                        right_gauge: Some(right_gauge),
+                    }
+                });
+            }
+            let imaginary = finished.pop().expect("two parts");
+            let real = finished.pop().expect("two parts");
+            Ok(((left_index, right_index), [real, imaginary]))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let mut caches = [AesMomentBlockCache::new(), AesMomentBlockCache::new()];
+    for (key, parts) in entries {
+        for (cache, part) in caches.iter_mut().zip(parts) {
+            cache.insert(key, part);
+        }
+    }
+    Ok(caches)
 }
 
 /// Precompute the AES moment-integral blocks for every shell pair once (per
@@ -265,11 +469,17 @@ pub(crate) fn build_aes_moment_block_cache(
         .collect();
     // Shell pairs are independent, so the integral builds run in parallel; the
     // per-pair results are deterministic and merged into the map afterwards.
+    let images = super::image_folds::kernel_images(None, |_| Ok(Vec::new()))?;
     let entries = pairs
         .into_par_iter()
         .map(|(left_index, right_index)| {
             let left = &shells[left_index];
             let right = &shells[right_index];
+            if let Some(images) = &images
+                && let Some(blocks) = fold_aes_moment_blocks(left, right, images, f64::INFINITY)?
+            {
+                return Ok(((left_index, right_index), blocks));
+            }
             let left_gauge = aes_moment_blocks_at_origin(left, right, left.center)?;
             let right_gauge = if left.atom_index == right.atom_index {
                 None
@@ -1034,9 +1244,34 @@ pub(crate) fn build_aes_atomic_multipoles_with_derivatives_capturing(
     // small per-item results are then merged IN ITEM ORDER, so the accumulation
     // order — and therefore the result — is deterministic and identical to the
     // former sequential loop.
-    {
+    let images = super::image_folds::kernel_images(molecule.cell(), |cell| {
+        crate::periodic::lattice_translations_within(
+            cell,
+            aes_moment_image_cutoff(shells),
+            crate::periodic::pair_margin(cell, molecule.atoms()),
+        )
+    })?;
+    #[cfg(test)]
+    let images = images.filter(|_| !FORCE_INDEPENDENT_GAUGES.with(std::cell::Cell::get));
+    let mut general_pairs: Option<Vec<(usize, usize)>> = None;
+    if let Some(images) = images {
+        general_pairs = Some(merge_folded_aes_derivatives(
+            &images,
+            shells,
+            density,
+            options,
+            basis_coordination_derivatives,
+            &mut derivatives,
+            &mut second_moment_derivatives,
+            basis_response.as_deref_mut(),
+        )?);
+    }
+    if general_pairs.as_ref().is_none_or(|pairs| !pairs.is_empty()) {
         use rayon::prelude::*;
-        let items = aes_moment_derivative_work_items(molecule, shells)?;
+        let mut items = aes_moment_derivative_work_items(molecule, shells)?;
+        if let Some(pairs) = &general_pairs {
+            items.retain(|item| pairs.contains(&(item.left_index, item.right_index)));
+        }
         // The two gauge items of a pair (weight ½ each, pushed consecutively)
         // are one unit: one shell-pair pass at the left gauge serves both.
         let mut units: Vec<std::ops::Range<usize>> = Vec::new();
@@ -1124,6 +1359,91 @@ pub(crate) fn build_aes_atomic_multipoles_with_derivatives_capturing(
     }
 
     Ok((multipoles, Some(derivatives)))
+}
+
+/// The moment derivatives, one unit per shell pair with its
+/// images already summed ([`super::image_folds::fold_moment_derivatives`]).
+/// Returns the pairs that have to take the general route.
+#[allow(clippy::too_many_arguments)]
+fn merge_folded_aes_derivatives(
+    images: &[crate::periodic::LatticeImage],
+    shells: &[ShellBasis],
+    density: &Matrix,
+    options: &GeneratedScfOptions,
+    basis_coordination_derivatives: &[Vec<[f64; 3]>],
+    derivatives: &mut [crate::formula::AesMultipoleDerivative],
+    second_moment_derivatives: &mut [Vec<[[f64; 3]; 3]>],
+    mut basis_response: Option<&mut AesBasisResponse>,
+) -> Result<Vec<(usize, usize)>> {
+    use rayon::prelude::*;
+    let cutoff = aes_moment_image_cutoff(shells);
+    let have_dq = options.initial_charge_derivatives.is_some();
+    let pairs: Vec<(usize, usize)> = (0..shells.len())
+        .flat_map(|left| (left..shells.len()).map(move |right| (left, right)))
+        .collect();
+    let mut general = Vec::new();
+    for chunk in pairs.chunks(1024) {
+        let compute_scope = profiler::profile_scope("aes_mult.deriv_compute");
+        let folded: Vec<_> = chunk
+            .par_iter()
+            .map(|&(left_index, right_index)| {
+                let (left, right) = (&shells[left_index], &shells[right_index]);
+                super::image_folds::fold_moment_derivatives(
+                    left,
+                    right,
+                    &super::image_folds::response_sets(left, right, have_dq, false),
+                    super::image_folds::Motion::centre(left.atom_index != right.atom_index),
+                    &pair_density_weight([left, right], density),
+                    aes_moment_displacements(left, right, images, cutoff).into_iter(),
+                )
+            })
+            .collect();
+        drop(compute_scope);
+        let _scope = profiler::profile_scope("aes_mult.deriv_merge");
+        for (&(left_index, right_index), folded) in chunk.iter().zip(folded) {
+            let Some(gauges) = folded else {
+                general.push((left_index, right_index));
+                continue;
+            };
+            let atoms = [shells[left_index].atom_index, shells[right_index].atom_index];
+            for (target_atom, moments) in atoms.into_iter().zip(gauges) {
+                let item = AesDerivativeWorkItem {
+                    left_index,
+                    right_index,
+                    same_shell: left_index == right_index,
+                    target_atom,
+                    // The gradients below include the gauge, which moves with
+                    // its atom.
+                    origin: shells[left_index].center,
+                    weight: 0.5,
+                    translation: [0.0; 3],
+                };
+                let gradient = |power: usize| AesMomentContractionGradient {
+                    d_center_a: moments.gradient[power],
+                    d_center_b: moments.gradient[power].map(|value| -value),
+                    d_origin: [0.0; 3],
+                };
+                let data = AesPairDerivativeData {
+                    dipole_gradients: std::array::from_fn(gradient),
+                    second_moment_gradients: std::array::from_fn(|k| gradient(3 + k)),
+                    response: moments.responses,
+                };
+                merge_aes_pair_derivative_data(
+                    shells,
+                    options,
+                    basis_coordination_derivatives,
+                    &item,
+                    &data,
+                    derivatives,
+                    second_moment_derivatives,
+                )?;
+                if let Some(response) = basis_response.as_deref_mut() {
+                    response.absorb(shells, &item, &data.response);
+                }
+            }
+        }
+    }
+    Ok(general)
 }
 
 /// Enumerate the AES multipole-derivative work items (one per shell pair ×
@@ -1303,87 +1623,31 @@ pub(crate) fn aes_moment_value_stress_periodic(
             ),
         });
     }
-    let items = aes_moment_derivative_work_items(molecule, shells)?;
-    use rayon::prelude::*;
-    // Each (shell pair, gauge/target) work item is independent (the per-item integral
-    // contraction is read-only in `shells`/`density`) — fold in parallel and reduce.
-    let partials = items
-        .par_iter()
-        .map(|item| -> Result<[[f64; 3]; 3]> {
-            let mut local = [[0.0f64; 3]; 3];
-            let left = &shells[item.left_index];
-            let right_home = &shells[item.right_index];
-            // Same-atom HOME pairs are strain-invariant (all centers coincident ⇒
-            // the d_center_a + d_center_b + d_origin sum is zero); skip them.
-            // Same-atom IMAGE pairs (translation ≠ 0) are KEPT (self-image rule).
-            if left.atom_index == right_home.atom_index && item.translation == [0.0; 3] {
-                return Ok(local);
-            }
-            let translated;
-            let right = if item.translation == [0.0; 3] {
-                right_home
-            } else {
-                let mut shifted = right_home.clone();
-                for axis in 0..3 {
-                    shifted.center[axis] += item.translation[axis];
-                }
-                translated = shifted;
-                &translated
-            };
-            let gradients = contract_aes_shell_pair_moment_gradients(
-                left,
-                right,
-                density,
-                item.same_shell,
-                item.origin,
-            )?;
-            let target = item.target_atom;
-            let signed_weight = -item.weight;
-            let r_left = left.center;
-            let r_right = right.center; // already image-shifted
-            let r_origin = item.origin;
-            // Effective potential per moment power (dipoles raw, dip_scale = 1.0;
-            // quadrupoles fold the traceless `1.5·Θ − ½ tr` transform exactly as
-            // the value/Fock via `quadrupole_second_moment_adjoint`).
-            let vquad = quadrupole_potential[target];
-            let mut effective = [0.0; 9];
-            effective[..3].copy_from_slice(&dipole_potential[target]);
-            for (k, &(row, col)) in AES_QUAD_ROWCOL.iter().enumerate() {
-                effective[3 + k] = quadrupole_second_moment_adjoint(vquad, row, col);
-            }
-            for (power, &veff) in effective.iter().enumerate() {
-                let g = &gradients[power];
-                let weighted = signed_weight * veff;
-                for a in 0..3 {
-                    let da = weighted * g.d_center_a[a];
-                    let db = weighted * g.d_center_b[a];
-                    let dorigin = weighted * g.d_origin[a];
-                    for b in 0..3 {
-                        local[a][b] += da * r_left[b] + db * r_right[b] + dorigin * r_origin[b];
-                    }
-                }
-            }
-            Ok(local)
-        })
-        .collect::<Result<Vec<[[f64; 3]; 3]>>>()?;
-    // ORDERED, not `try_reduce`: `f64` addition is not associative, so the
-    // grouping of this sum is part of its value, and a work-stealing
-    // reduction groups by thread count and load. Collecting in item order
-    // and summing serially makes the result depend only on the item
-    // enumeration. The serial tail is one add per item; the cost of this
-    // function is the integral work inside the map.
-    let virial = {
-        let mut total = [[0.0f64; 3]; 3];
-        for partial in &partials {
-            for i in 0..3 {
-                for j in 0..3 {
-                    total[i][j] += partial[i][j];
+    let legs = map_moment_pairs(molecule, shells, |pair, displacements| {
+        let weight = pair_density_weight(pair, density);
+        let Some(gauges) = super::image_folds::fold_moment_derivatives(
+            pair[0],
+            pair[1],
+            &[None; 4],
+            super::image_folds::Motion::Strain,
+            &weight,
+            displacements.iter().copied(),
+        ) else {
+            return Err(super::periodic_band::invalid_shell(pair));
+        };
+        let mut leg = [0.0; 9];
+        for (shell, moments) in pair.into_iter().zip(gauges) {
+            let atom = shell.atom_index;
+            let adjoint = moment_adjoint(dipole_potential[atom], quadrupole_potential[atom]);
+            for (strain, adjoint) in moments.strain.iter().zip(adjoint) {
+                for (sum, value) in leg.iter_mut().zip(strain) {
+                    *sum -= 0.5 * adjoint * value;
                 }
             }
         }
-        total
-    };
-    Ok(virial)
+        Ok(leg)
+    })?;
+    Ok(super::periodic_band::sum_strain_legs(&legs))
 }
 
 /// AES moment-value BASIS strain leg (leg 5 of the analytic AES stress
@@ -1425,91 +1689,37 @@ pub(crate) fn aes_moment_basis_strain_stress_periodic(
             ),
         });
     }
-    let items = aes_moment_derivative_work_items(molecule, shells)?;
-    use rayon::prelude::*;
-    let partials = items
-        .par_iter()
-        .map(|item| -> Result<[[f64; 3]; 3]> {
-            let mut local = [[0.0f64; 3]; 3];
-            let left = &shells[item.left_index];
-            let right_home = &shells[item.right_index];
-            let translated;
-            let right = if item.translation == [0.0; 3] {
-                right_home
-            } else {
-                let mut shifted = right_home.clone();
-                for axis in 0..3 {
-                    shifted.center[axis] += item.translation[axis];
-                }
-                translated = shifted;
-                &translated
-            };
-            let [left_dq, left_dcn, right_dq, right_dcn] = aes_pair_response_moments_gated(
-                left,
-                right,
-                density,
-                item.same_shell,
-                item.origin,
-                true,
-            )?;
-            if left_dq.is_none() && left_dcn.is_none() && right_dq.is_none() && right_dcn.is_none()
-            {
-                return Ok(local);
-            }
-            let target = item.target_atom;
-            let signed_weight = -item.weight;
-            let vquad = quadrupole_potential[target];
-            let mut effective = [0.0; 9];
-            effective[..3].copy_from_slice(&dipole_potential[target]);
-            for (k, &(row, col)) in AES_QUAD_ROWCOL.iter().enumerate() {
-                effective[3 + k] = quadrupole_second_moment_adjoint(vquad, row, col);
-            }
-            let left_atom = left.atom_index;
-            let right_atom = right_home.atom_index;
-            for a in 0..3 {
-                for b in 0..3 {
-                    let mut moments = [0.0; 9];
-                    let mut add = |vector: &Option<[f64; 9]>, scalar: f64| {
-                        if let Some(values) = vector
-                            && scalar != 0.0
-                        {
-                            for (slot, value) in moments.iter_mut().zip(values.iter()) {
-                                *slot += scalar * value;
-                            }
-                        }
-                    };
-                    add(&left_dq, q_strain[left_atom][a][b]);
-                    add(&left_dcn, cn_strain[left_atom][a][b]);
-                    add(&right_dq, q_strain[right_atom][a][b]);
-                    add(&right_dcn, cn_strain[right_atom][a][b]);
-                    let mut sum = 0.0;
-                    for (power, &veff) in effective.iter().enumerate() {
-                        sum += veff * moments[power];
-                    }
-                    local[a][b] += signed_weight * sum;
-                }
-            }
-            Ok(local)
-        })
-        .collect::<Result<Vec<[[f64; 3]; 3]>>>()?;
-    // ORDERED, not `try_reduce`: `f64` addition is not associative, so the
-    // grouping of this sum is part of its value, and a work-stealing
-    // reduction groups by thread count and load. Collecting in item order
-    // and summing serially makes the result depend only on the item
-    // enumeration. The serial tail is one add per item; the cost of this
-    // function is the integral work inside the map.
-    let virial = {
-        let mut total = [[0.0f64; 3]; 3];
-        for partial in &partials {
-            for i in 0..3 {
-                for j in 0..3 {
-                    total[i][j] += partial[i][j];
+    let legs = map_moment_pairs(molecule, shells, |pair, displacements| {
+        let weight = pair_density_weight(pair, density);
+        let Some(gauges) = super::image_folds::fold_moment_derivatives(
+            pair[0],
+            pair[1],
+            &super::image_folds::response_sets(pair[0], pair[1], true, false),
+            super::image_folds::Motion::None,
+            &weight,
+            displacements.iter().copied(),
+        ) else {
+            return Err(super::periodic_band::invalid_shell(pair));
+        };
+        let mut leg = [0.0; 4];
+        for (shell, moments) in pair.into_iter().zip(gauges) {
+            let atom = shell.atom_index;
+            let adjoint = moment_adjoint(dipole_potential[atom], quadrupole_potential[atom]);
+            for (sum, response) in leg.iter_mut().zip(moments.responses) {
+                for (value, adjoint) in response.iter().flatten().zip(adjoint) {
+                    *sum -= 0.5 * adjoint * value;
                 }
             }
         }
-        total
-    };
-    Ok(virial)
+        Ok((pair.map(|shell| shell.atom_index), leg))
+    })?;
+    Ok(super::periodic_band::sum_chain_legs(
+        &legs,
+        super::image_folds::StrainChains {
+            charge: Some(q_strain),
+            coordination: cn_strain,
+        },
+    ))
 }
 
 /// The AES energy's derivative with respect to each atom's q-vSZP basis

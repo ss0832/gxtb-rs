@@ -393,7 +393,7 @@ impl IntegrabilityCoverage {
 ///
 /// A direction probe is skipped: its first index is a linear combination, so
 /// the transposed slot it would have to be compared against is not one of the
-/// stored columns unless the caller happened to supply it, and pretending
+/// stored columns unless the caller happened to supply it, and stating
 /// otherwise would compare two different objects.
 ///
 /// # Only UNORDERED pairs of DISTINCT coordinates are counted

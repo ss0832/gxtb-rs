@@ -18,8 +18,7 @@ use gxtb_rs::response::dynamic_hyperpolarizability::{
     dynamic_second_hyperpolarizability,
 };
 use gxtb_rs::response::dynamic_polarizability::{
-    DynamicPolarizabilityOptions, PolarizabilityRegime, dynamic_polarizability,
-    dynamic_polarizability_with_damping,
+    PolarizabilityRegime, dynamic_polarizability,
 };
 use gxtb_rs::response::hyperpolarizability::field_difference_hyperpolarizability;
 use gxtb_rs::response::perturbation::{PerturbationId, Provenance};
@@ -307,22 +306,6 @@ fn post_scf_cpcmx_static_optical_follows_the_additive_free_energy() {
     let alpha_dynamic = dynamic_polarizability(&mut post_state, &options, &solver, &[0.0]).unwrap();
     assert_eq!(alpha_dynamic[0].tensor, alpha.tensor);
     assert_eq!(alpha_dynamic[0].regime, PolarizabilityRegime::Isothermal);
-    for error in [
-        dynamic_polarizability(&mut post_state, &options, &solver, &[FREQUENCY]).unwrap_err(),
-        dynamic_polarizability_with_damping(
-            &mut post_state,
-            &options,
-            &solver,
-            &[0.0],
-            &DynamicPolarizabilityOptions::default(),
-            0.01,
-        )
-        .unwrap_err(),
-    ] {
-        assert!(matches!(error, gxtb_rs::GxtbError::NotImplemented { .. }));
-        assert!(error.to_string().contains("additive restoring free energy"));
-    }
-
     let oracle = [0.0001, 0.00005, 0.000025, 0.0000125].map(|h| {
         let mut samples = HashMap::new();
         let mut alpha = [[0.0; 3]; 3];
@@ -634,32 +617,21 @@ fn full_self_consistent_cpcmx_static_and_dynamic_optics_match_reconverged_fields
         let mut post_scf = options.clone();
         let restoring_options = post_scf.solvation.as_mut().unwrap().cpcmx.as_mut().unwrap();
         std::sync::Arc::make_mut(restoring_options).mode = CpcmxMode::PostScf;
-        for error in [
-            dynamic_first_hyperpolarizability(
-                &calculator,
-                &molecule,
-                &post_scf,
-                &BetaFrequencies::electro_optic(FREQUENCY),
-                &DynamicBetaOptions::default(),
-            )
-            .unwrap_err(),
-            dynamic_second_hyperpolarizability(
-                &calculator,
-                &molecule,
-                &post_scf,
-                &GammaFrequencies::dc_kerr(FREQUENCY),
-                &DynamicGammaOptions::default(),
-            )
-            .unwrap_err(),
-            field_difference_hyperpolarizability(&calculator, &molecule, &post_scf, 0.0001)
-                .unwrap_err(),
-        ] {
-            assert!(matches!(error, gxtb_rs::GxtbError::NotImplemented { .. }));
-            assert!(
-                error
-                    .to_string()
-                    .contains("additive restoring free energy on the conductor density")
-            );
+        let beta = analytic_hyperpolarizability(&calculator, &molecule, &post_scf).unwrap();
+        let flat = |tensor: &[[[f64; 3]; 3]; 3]| tensor.as_flattened().as_flattened().to_vec();
+        let beta = flat(&beta.tensor);
+        let errors = [4.0e-4, 2.0e-4, 1.0e-4, 5.0e-5].map(|step| {
+            let difference =
+                field_difference_hyperpolarizability(&calculator, &molecule, &post_scf, step)
+                    .unwrap();
+            maximum(beta.iter().zip(flat(&difference.tensor)).map(|(a, b)| a - b))
+        });
+        let size = maximum(beta.iter().copied());
+        println!("{label}: post-SCF beta by fields: errors {errors:?} of {size:.3e}");
+        // Central differences approach the analytic tensor as h².
+        for pair in errors.windows(2) {
+            assert!((pair[0] / pair[1] - 4.0).abs() < 0.3, "{pair:?}");
         }
+        assert!((4.0 * errors[3] - errors[2]).abs() < 1.0e-5 * size);
     }
 }

@@ -5,7 +5,7 @@
 //! <https://doi.org/10.1016/0029-5582(61)90364-9>.
 
 use super::{
-    ExtendedTdOptions,
+    ExtendedTdOptions, Storage,
     functional::{Functional, Ground, selection},
     gaussians, invalid,
     nuclear::{
@@ -495,7 +495,7 @@ pub fn extended_excited_gradient(
     coordinates: Option<&[usize]>,
 ) -> Result<ExtendedExcitedGradient> {
     let requested = validated_coordinates(molecule, coordinates)?;
-    let mut reference = prepare(calculator, molecule, scf, options, false)?;
+    let mut reference = prepare(calculator, molecule, scf, options, Storage::ExcitedGradient)?;
     let g = ground_gradient(calculator, molecule, &reference, requested.clone())?;
     let channels = if reference.model.restricted {
         &reference.counts[..1]

@@ -23,11 +23,14 @@ and wrong in the code shows up here as a clean 27.2x or 6.7x failure.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import numpy as np
 import pytest
 
 ase = pytest.importorskip("ase")
 
+from _ase_native import in_atomic_units  # noqa: E402
 from ase import Atoms  # noqa: E402
 from ase.units import Hartree  # noqa: E402
 
@@ -262,11 +265,10 @@ def water_slab_atoms():
     """A water monolayer, periodic in x/y with the vacuum along z.
 
     The molecule lies IN the xy-plane, so the slab normal is a mirror plane
-    of it and the cell dipole along the normal vanishes by symmetry: the run
-    passes the depolarization gate that refuses a POLAR slab. The 10x10 bohr
+    of it and the cell dipole along the normal vanishes by symmetry. The 10x10 bohr
     in-plane cell and 24 bohr of vacuum put the replica-interaction bound at
     3.2e-7 Eh per cell, under the 1e-6 default tolerance, while the z images
-    the mask removes are still worth ~3e-6 Eh -- so the mask both passes the
+    the mask removes are still worth ~3e-6 Eh -- so the slab both passes the
     gate and demonstrably changes the physics (asserted below).
     """
     return Atoms(
@@ -592,10 +594,9 @@ def test_reduced_periodicity_parity(water_slab_atoms):
        monolayers 24 bohr apart, and its energy differs by ~3e-6 Eh -- so the
        mask is not decorative, it removes real interactions.
     3. **The refusals are reachable from Python**, not just from Rust: a
-       charged slab (before the SCF) and a POLAR slab (after it, with the
-       missing Yeh-Berkowitz term quoted) both raise instead of returning a
-       plausible number, and a DERIVED periodic helper refuses a mixed mask
-       rather than silently computing the vacuum-padded bulk.
+       charged slab (before the SCF) raises instead of returning a plausible
+       number, and a DERIVED periodic helper refuses a mixed mask rather than
+       silently computing the vacuum-padded bulk.
     """
     atoms = water_slab_atoms.copy()
     atoms.calc = GxTB()
@@ -627,14 +628,7 @@ def test_reduced_periodicity_parity(water_slab_atoms):
         gxtb_native.periodic_single_point(
             numbers, positions, cell, charge=1, pbc=[True, True, False]
         )
-    # (3b) a POLAR slab: the same monolayer stood up so its dipole points
-    # along the vacuum axis. Refused after the SCF, quoting the term.
-    polar = positions[:, [0, 2, 1]]
-    with pytest.raises(Exception, match="POLAR"):
-        gxtb_native.periodic_single_point(
-            numbers, polar, cell, pbc=[True, True, False]
-        )
-    # (3c) a DERIVED periodic helper refuses the mixed mask.
+    # (3b) a DERIVED periodic helper refuses the mixed mask.
     with pytest.raises(NotImplementedError, match="all True"):
         GxTB().get_elastic_constants(water_slab_atoms)
 
@@ -642,6 +636,53 @@ def test_reduced_periodicity_parity(water_slab_atoms):
 # --------------------------------------------------------------------------
 # Second derivatives and spectra
 # --------------------------------------------------------------------------
+
+
+def test_polar_slab_parity(water_slab_atoms):
+    """A slab with a dipole across it, from both surfaces.
+
+    Neither the energy nor the step of the potential depends on the vacuum;
+    the step changes sign with the slab and is zero for the flat layer.
+    """
+    flat = water_slab_atoms
+    numbers, positions, cell = _periodic(flat)
+    polar = positions[:, [0, 2, 1]]
+    mask = [True, True, False]
+    results = []
+    for height, side in ((24.0, 1.0), (40.0, 1.0), (40.0, -1.0)):
+        rows = np.array(cell, dtype=float)
+        rows[2] = [0.0, 0.0, height]
+        results.append(
+            gxtb_native.periodic_single_point(
+                numbers, polar * [1.0, side, side], rows, forces=True, pbc=mask
+            )
+        )
+    thin, thick, turned = results
+    assert abs(thin["energy"] - thick["energy"]) < 2.0e-7
+    assert abs(turned["energy"] - thick["energy"]) < 1.0e-9
+    assert abs(thick["vacuum_potential_step"]) > 1.0e-2
+    assert abs(thin["vacuum_potential_step"] - thick["vacuum_potential_step"]) < 1.0e-6
+    assert abs(turned["vacuum_potential_step"] + thick["vacuum_potential_step"]) < 1.0e-8
+
+    atoms = Atoms(
+        numbers=numbers,
+        positions=polar * Bohr,
+        cell=np.diag([cell[0][0], cell[1][1], 40.0]) * Bohr,
+        pbc=mask,
+    )
+    atoms.calc = GxTB()
+    assert_surface_parity([atoms.get_potential_energy()], [thick["energy"] * Hartree])
+    assert_surface_parity(
+        atoms.get_forces(), np.asarray(thick["forces"]) * (Hartree / Bohr)
+    )
+    assert_surface_parity(
+        [atoms.calc.vacuum_potential_step], [thick["vacuum_potential_step"] * Hartree]
+    )
+
+    level = gxtb_native.periodic_single_point(numbers, positions, cell, pbc=mask)
+    assert abs(level["vacuum_potential_step"]) < 1.0e-9
+    bulk = gxtb_native.periodic_single_point(numbers, positions, cell)
+    assert bulk["vacuum_potential_step"] is None
 
 
 def test_hessian_parity(water_atoms):
@@ -665,6 +706,21 @@ def test_nn_hessian_surface_parity(water_atoms):
     analytical = np.asarray(native["hessian"])
     assert np.max(np.abs(analytical - np.asarray(bare["hessian"]))) > 1e-8
     assert_surface_parity(ase_result["hessian"], analytical * (Hartree / Bohr**2))
+
+
+def test_nn_spectra_surface_parity(water_atoms):
+    from pathlib import Path
+
+    model = str(Path(__file__).resolve().parents[2] / "tests/fixtures/nn/mace-v003.gxnn")
+    numbers, positions = _molecular(water_atoms)
+    native = gxtb_native.vibrational_spectra(numbers, positions, raman=True, nn_model=model)
+    ase_result = GxTB(nn_model=model).get_vibrational_spectra(water_atoms, raman=True)
+    bare = gxtb_native.vibrational_spectra(numbers, positions, raman=True)
+    for key in ("frequencies_cm", "ir_intensities", "raman_activities"):
+        values = np.asarray(native[key], dtype=float)
+        assert np.all(np.isfinite(values[-3:])), key
+        assert np.max(np.abs(values - np.asarray(bare[key], dtype=float))[-3:]) > 1e-6, key
+        assert_surface_parity(ase_result[key], values, floor=1.0)
 
 
 def test_frequencies_parity(water_atoms):
@@ -2153,6 +2209,18 @@ def test_conceptual_dft_parity(water_atoms):
     assert ase_result["route"] == native["route"]
     assert ase_result["hardness"] == (np.asarray(native["hardness"]) * (Hartree))
     assert ase_result["chemical_potential"] == (np.asarray(native["chemical_potential"]) * (Hartree))
+    # The Koopmans energies are in eV like the descriptors that are built from
+    # them, and the softness is the reciprocal of a hardness in eV.
+    frontier = gxtb_native.conceptual_dft(numbers, positions, route="finite-difference")
+    in_ev = calc.get_conceptual_dft(atoms=atoms, route="finite-difference")
+    for energy in ("electronegativity", "electrophilicity", "ionisation_potential", "electron_affinity"):
+        assert in_ev[energy] == frontier[energy] * Hartree, energy
+    gap = in_ev["ionisation_potential"] - in_ev["electron_affinity"]
+    assert abs(gap / in_ev["hardness"] - round(gap / in_ev["hardness"])) < 1e-12
+    for inverse in ("softness", "local_softness_plus", "local_softness_minus", "local_softness_zero"):
+        np.testing.assert_allclose(
+            in_ev[inverse], np.asarray(frontier[inverse]) / Hartree, rtol=1e-14
+        )
     assert_surface_parity(ase_result["f_plus"], native["f_plus"])
     assert_surface_parity(ase_result["f_minus"], native["f_minus"])
     # The sum rule is MEASURED, never imposed: read it rather than assume it.
@@ -2181,8 +2249,18 @@ def test_spin_conceptual_dft_parity(methyl_atoms):
     )
     assert ase_result["route"] == native["route"]
     assert ase_result["spin_chemical_potential"] == (np.asarray(native["spin_chemical_potential"]) * (Hartree))
-    assert ase_result["spin_hardness"] == native["spin_hardness"]
-    assert ase_result["charge_spin_coupling"] == native["charge_spin_coupling"]
+    for energy in (
+        "chemical_potential", "chemical_potential_alpha", "chemical_potential_beta", "hardness",
+        "spin_hardness", "charge_spin_coupling", "charge_spin_coupling_transpose",
+        "independent_particle_hardness", "independent_particle_spin_hardness",
+    ):
+        if native[energy] is not None:
+            assert ase_result[energy] == native[energy] * Hartree, energy
+    for inverse in ("spin_softness", "local_spin_softness"):
+        if native[inverse] is not None:
+            np.testing.assert_allclose(
+                ase_result[inverse], np.asarray(native[inverse]) / Hartree, rtol=1e-14
+            )
     assert_surface_parity(ase_result["spin_fukui"], native["spin_fukui"])
     assert_surface_parity(
         ase_result["magnetization_fukui"], native["magnetization_fukui"]
@@ -2438,6 +2516,7 @@ PARITY_COVERED = {
     "extended-energy-gradient": "test_ionic_virtual_orbitals.py::test_augmented_h2_gradient_interfaces",
     "extended-energy-hessian": "test_ionic_virtual_orbitals.py::test_augmented_h2_hessian_interfaces",
     "ionic-spin-orbit-excitations": "test_ionic_virtual_orbitals.py::test_fr_ionic_spin_orbit_interfaces",
+    "ionic-two-component-excitations": "test_time_odd_and_ionic_surfaces.py::test_two_component_interfaces",
     "ionic-mcd-curie": "test_mcd_curie.py::test_degenerate_curie_spectrum_native_and_ase_match_pyo3",
     "molecular-mcd-curie": "test_molecular_mcd_curie.py::test_molecular_curie_native_ase_and_cli_match_pyo3",
     "xanes-refusal": "test_xanes_refusal_parity",
@@ -2468,6 +2547,8 @@ PARITY_COVERED = {
     "periodicity-mask": "test_reduced_periodicity_parity",
     "hessian": "test_hessian_parity",
     "nn-hessian": "test_nn_hessian_surface_parity",
+    "nn-periodic": "test_nn_periodic.py::test_native_and_ase_share_one_nn_surface_in_a_cell",
+    "nn-spectra": "test_nn_spectra_surface_parity",
     "vcd": "test_circular_dichroism.py::test_vcd_raw_native_ase_parity",
     "floquet-spectrum": "test_floquet.py::test_public_water_observables_and_ase_units",
     "floquet-dynamics": "test_floquet_drives.py::test_pulse_with_dc_and_incommensurate_tones",
@@ -2510,6 +2591,7 @@ PARITY_COVERED = {
     "born-charges": "test_born_charges_parity",
     "born-charges-dfpt": "test_born_charges_dfpt_parity",
     "dielectric-tensor": "test_dielectric_tensor_parity",
+    "quantum-metric": "test_quantum_metric_parity",
     "periodic-beta": "test_periodic_hyperpolarizability_parity",
     "periodic-raman": "test_periodic_raman_parity",
     "dielectric-q": "test_dielectric_at_q_parity",
@@ -2534,6 +2616,7 @@ PARITY_COVERED = {
     "spin-spin-couplings": "test_spin_spin_couplings_parity",
     "nmr-shielding": "test_nmr_shieldings_parity",
     "dynamic-polarizability": "test_dynamic_polarizability_parity",
+    "lanczos-spectrum": "test_lanczos_spectrum_parity",
     "orbitals-save": "test_orbitals_save_parity",
     # surface wiring.
     "periodic-dc": "test_periodic_dc_parity",
@@ -2566,6 +2649,7 @@ PARITY_COVERED = {
     "roa": "test_roa_parity",
     #: the Wired rows the merged trunk carried without a claim.
     "magnetizability": "test_magnetizability_parity",
+    "magnetizability-gradient": "test_magnetizability_gradient_parity",
     "stability": "test_stability_parity",
     "unrestricted": "test_unrestricted_parity",
     "td-hessian": "test_td_hessian_parity",
@@ -2581,12 +2665,14 @@ PARITY_COVERED = {
     #: MRSF-g-xTB (theory §31) on the CH2 triplet.
     "roks": "test_roks_parity",
     "roks-hessian": "test_roks_hessian_parity",
+    "periodic-roks": "test_restricted_open_surfaces.py::test_roks_on_a_kpoint_mesh",
     "gks": "test_molecular_gks.py::test_molecular_gks_surfaces",
     "gks-gradient": "test_molecular_gks.py::test_molecular_gks_surfaces",
     "gks-hessian": "test_molecular_gks.py::test_molecular_gks_surfaces",
     "gks-spin-weights": "test_molecular_gks.py::test_real_noncollinear_spin_weights",
     "gks-soc": "test_molecular_gks.py::test_thermal_soc_molecular_gks_surfaces",
     "periodic-gks": "test_molecular_gks.py::test_periodic_gks_bloch_surface_parity",
+    "gks-stress": "test_restricted_open_surfaces.py::test_gks_stress_dipole_and_stability",
     "periodic-gks-orbital-magnetization": (
         "test_molecular_gks.py::test_projected_spinor_orbital_magnetization_surfaces"
     ),
@@ -2993,7 +3079,17 @@ def lih_chain_atoms():
 #: library agreeing proves the wrappers agree, not that either reproduces the
 #: library. A third number, produced by a different surface on the same
 #: geometry, is what closes that.
-RUST_PIEZO_CLAMPED_XX = 4.4888791256911199e-4
+def _rust_piezo_clamped_xx() -> float:
+    """Read the value from the checked-in golden file itself: a copied
+    constant drifted from it by 2.3e-5 relative once the golden was
+    regenerated, and the gate then failed on the copy, not on the code."""
+    golden = Path(__file__).resolve().parents[2] / "tests/cli_golden/piezo/piezo.txt"
+    lines = golden.read_text(encoding="utf-8").splitlines()
+    row = lines[lines.index("# block clamped e / e*bohr^-2") + 1]
+    return float(row.split()[0])
+
+
+RUST_PIEZO_CLAMPED_XX = _rust_piezo_clamped_xx()
 
 #: The Voigt columns the Rust fixture probes. A chain with vacuum has its
 #: vacuum vectors TILTED by a shear, which makes the determined ``P_x`` row
@@ -3324,6 +3420,73 @@ def test_dynamic_polarizability_parity(water_atoms):
     # ω₁ is a property of the REFERENCE, so it is the same at every frequency.
     assert native[0]["lowest_excitation"] == native[1]["lowest_excitation"]
     assert max(omegas) < native[0]["lowest_excitation"]
+
+
+def test_lanczos_spectrum_parity(water_atoms):
+    """One Krylov space on both surfaces, and the solve per frequency."""
+    atoms = water_atoms.copy()
+    calc = GxTB()
+    numbers, positions = _molecular(atoms)
+    omegas = [0.0, 0.2, 0.45, 1.1]
+    width = 0.03
+    native = gxtb_native.lanczos_spectrum(
+        numbers, positions, omegas, width=width, tolerance=1.0e-9
+    )
+    assert native["converged"] is True
+    assert native["vectors"] < native["dimension"] or native["max_residual"] < 1.0e-9
+    ase_result = calc.get_lanczos_spectrum(
+        [omega * Hartree for omega in omegas],
+        width=width * Hartree,
+        atoms=atoms,
+        tolerance=1.0e-9,
+    )
+    for key, unit in (
+        ("tensor", Bohr**3),
+        ("tensor_imaginary", Bohr**3),
+        ("cross_section", Bohr**2),
+        ("poles", Hartree),
+    ):
+        np.testing.assert_allclose(ase_result[key], native[key] * unit, rtol=1.0e-9, atol=1.0e-9)
+    solved = gxtb_native.dynamic_polarizability(numbers, positions, omegas, damping=width)
+    for index, entry in enumerate(solved):
+        np.testing.assert_allclose(native["tensor"][index], entry["tensor"], atol=1.0e-5)
+        np.testing.assert_allclose(
+            native["tensor_imaginary"][index], entry["tensor_imaginary"], atol=1.0e-5
+        )
+
+
+def test_quantum_metric_parity():
+    """The metric on both surfaces and the sum rule that it fixes."""
+    atoms = Atoms(
+        "FH",
+        positions=[[0.0, 0.03, 0.01], [0.75, 0.25, 0.5]],
+        cell=[[3.0, 0, 0], [0.1, 4.2, 0], [0, 0.1, 4.0]],
+        pbc=True,
+    )
+    calc = GxTB()
+    grid = [2, 1, 1]
+    cell = np.asarray(atoms.cell) / Bohr
+    energies = np.linspace(0.005, 6.0, 1200)
+    native = gxtb_native.quantum_metric(
+        atoms.numbers, atoms.positions / Bohr, cell, grid, omegas=energies, width=0.02
+    )
+    ase_result = calc.get_quantum_metric(
+        replication=grid, energies=energies * Hartree, width=0.02 * Hartree, atoms=atoms
+    )
+    for key, unit in (("metric", Bohr**2), ("k_metric", Bohr**2), ("conductivity", 1.0)):
+        np.testing.assert_allclose(ase_result[key], native[key] * unit, rtol=1.0e-9, atol=1.0e-12)
+    assert ase_result["electrons"] == native["electrons"] == 8
+    np.testing.assert_allclose(native["k_metric"].mean(axis=0), native["metric"], atol=1.0e-12)
+    np.testing.assert_allclose(
+        native["conductivity_moment"], np.pi * native["metric"] / native["volume"], rtol=1.0e-12
+    )
+    # int Re sigma/w dw over the sampled range, the width small beside the gap.
+    integrand = native["conductivity"] / energies[:, None, None]
+    step = energies[1] - energies[0]
+    integral = step * (integrand.sum(axis=0) - 0.5 * (integrand[0] + integrand[-1]))
+    np.testing.assert_allclose(
+        np.trace(integral), np.trace(native["conductivity_moment"]), rtol=3.0e-2
+    )
 
 
 def test_orbitals_save_parity(water_atoms, tmp_path):
@@ -3844,6 +4007,28 @@ def test_magnetizability_parity(water_atoms):
     assert np.abs(np.asarray(native["chi"], dtype=float)).max() > 1e-6
 
 
+@pytest.mark.filterwarnings("ignore:.*MODEL:UserWarning", "ignore:^London phase:UserWarning")
+def test_magnetizability_gradient_parity(water_atoms):
+    atoms = water_atoms.copy()
+    numbers, positions = _molecular(atoms)
+    ase_result = GxTB().get_magnetizability_gradient(atoms)
+    native = gxtb_native.magnetizability_gradient(numbers, positions)
+    assert np.asarray(native["derivative"]).shape == (3, 3, 3, 3)
+    assert_surface_parity(ase_result["derivative"], native["derivative"])
+    assert_surface_parity(ase_result["isotropic"], native["isotropic"])
+    assert ase_result["reference"] == native["reference"]
+    assert native["converged"] is True
+    # The oxygen row against a central difference of the tensor.
+    step = 5e-3
+    shifted = []
+    for sign in (1, -1):
+        moved = np.array(positions)
+        moved[0, 1] += sign * step
+        shifted.append(np.asarray(gxtb_native.magnetizability(numbers, moved)["chi"]))
+    difference = (shifted[0] - shifted[1]) / (2 * step)
+    np.testing.assert_allclose(np.asarray(native["derivative"])[0, 1], difference, atol=1e-8)
+
+
 @pytest.mark.filterwarnings(r"ignore:^MODEL \[chi\]:UserWarning")
 def test_magnetizability_uses_the_molecular_electric_field():
     positions = np.array([[0.03, 0.05, 0.10], [1.45, 1.10, -0.20], [-1.52, 1.04, 0.17]])
@@ -3865,7 +4050,9 @@ def test_stability_parity(water_atoms):
     native = gxtb_native.stability(numbers, positions)
     assert ase_result["stable"] == native["stable"]
     assert len(native["channels"]) >= 1
-    _assert_nested_parity(ase_result["channels"], native["channels"], "channels")
+    # Curvatures are in eV on the ASE surface.
+    converted = in_atomic_units(ase_result, native)
+    _assert_nested_parity(converted["channels"], native["channels"], "channels")
 
 
 def test_unrestricted_parity(water_atoms):
@@ -3999,15 +4186,10 @@ def test_standard_hessian_uses_the_selected_roks_reference(methylene_atoms):
 
 def test_roks_hessian_rejects_incompatible_surface_options(methylene_atoms):
     calc = GxTB(uhf=2, roks=True)
-    with pytest.raises(NotImplementedError, match="ROKS harmonic frequencies"):
-        calc.get_frequencies(methylene_atoms)
-    with pytest.raises(NotImplementedError, match="ROKS IR and Raman spectra"):
-        calc.get_vibrational_spectra(methylene_atoms)
+    with pytest.raises(NotImplementedError, match="ROKS Raman activities"):
+        calc.get_vibrational_spectra(methylene_atoms, raman=True)
     calc = GxTB(uhf=2, roks=True, hessian_method="numerical")
     with pytest.raises(NotImplementedError, match="requires hessian_method='analytic'"):
-        calc.get_hessian(methylene_atoms)
-    calc = GxTB(uhf=2, roks=True, efield=[0.001, 0.0, 0.0])
-    with pytest.raises(ValueError, match="field-free ROKS reference"):
         calc.get_hessian(methylene_atoms)
     calc = GxTB(uhf=2, roks=True, response_tolerance=1e-8)
     with pytest.raises(ValueError, match="own orbital-response solver settings"):
@@ -4205,7 +4387,7 @@ def test_christoffel_parity(hydrogen_atoms, strain):
     assert native["source"]["applied_strain"] == strain
     assert np.shape(native["source"]["base_stress"]) == (3, 3)
     assert ase_result["source"] == native["source"]
-    _assert_nested_parity(ase_result, native, "christoffel")
+    _assert_nested_parity(in_atomic_units(ase_result, native), native, "christoffel")
 
 
 @slow
@@ -4218,7 +4400,7 @@ def test_crystal_ir_parity(hydrogen_atoms):
     native = gxtb_native.crystal_ir(
         numbers, positions, cell, 2.5, 4.0, replication=[1, 1, 1]
     )
-    _assert_nested_parity(ase_result, native, "crystal_ir")
+    _assert_nested_parity(in_atomic_units(ase_result, native), native, "crystal_ir")
 
 
 @slow
@@ -4232,7 +4414,7 @@ def test_electron_phonon_parity():
     native = gxtb_native.electron_phonon(
         numbers, positions, cell, 0.01, 5e-5, 0.1, replication=[6, 1, 1], etemp=2000.0
     )
-    _assert_nested_parity(ase_result, native, "electron_phonon")
+    _assert_nested_parity(in_atomic_units(ase_result, native), native, "electron_phonon")
 
 
 @slow
@@ -4241,7 +4423,7 @@ def test_electrostriction_parity(hydrogen_atoms):
     numbers, positions, cell = _periodic(atoms)
     ase_result = GxTB().get_electrostriction(atoms, replication=(1, 1, 1))
     native = gxtb_native.electrostriction(numbers, positions, cell, replication=[1, 1, 1])
-    _assert_nested_parity(ase_result, native, "electrostriction")
+    _assert_nested_parity(in_atomic_units(ase_result, native), native, "electrostriction")
 
 
 @slow
@@ -4250,7 +4432,7 @@ def test_piezo_higher_parity(hydrogen_atoms):
     numbers, positions, cell = _periodic(atoms)
     ase_result = GxTB().get_piezo_higher(atoms, replication=(1, 1, 1))
     native = gxtb_native.piezo_higher(numbers, positions, cell, replication=[1, 1, 1])
-    _assert_nested_parity(ase_result, native, "piezo_higher")
+    _assert_nested_parity(in_atomic_units(ase_result, native), native, "piezo_higher")
 
 
 @slow
@@ -4269,7 +4451,7 @@ def test_quasi_harmonic_parity(hydrogen_atoms):
         numbers, positions, cell, replication=[1, 1, 1], scales=scales,
         temperatures=[0.0, 300.0],
     )
-    _assert_nested_parity(ase_result, native, "quasi_harmonic")
+    _assert_nested_parity(in_atomic_units(ase_result, native), native, "quasi_harmonic")
     assert len(native["volume_diagnostics"]) == len(scales)
     accepted = [d for d in native["volume_diagnostics"] if d["refusal"] is None]
     assert [d["volume"] for d in accepted] == [p["volume"] for p in native["volumes"]]

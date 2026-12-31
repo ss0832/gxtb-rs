@@ -335,7 +335,7 @@ fn density_deviation(analysis: &OrbitalAnalysis, production: &Matrix) -> Result<
     let mut worst = 0.0f64;
     for a in 0..nao {
         for b in 0..nao {
-            // `total_cmp`, not `f64::max`: a NaN entry must poison the
+            // `total_cmp`, not `f64::max`: a NaN entry must carry through to the
             // measurement instead of being swallowed (`f64::max` returns the
             // other argument when one side is NaN).
             let deviation = (density[(a, b)] - production[(a, b)]).abs();

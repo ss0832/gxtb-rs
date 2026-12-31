@@ -49,7 +49,7 @@
 //!
 //! The Hessian is analytic, so this is a FIRST difference of an exact second
 //! derivative — `O(δ²)` truncation on a quantity computed to machine
-//! precision, not the cancellation disaster of triple energy differencing.
+//! precision, not the cancellation of triple energy differencing.
 //! It is the reference the analytic route is gated against
 //! (`tests/analytic_anharmonic.rs`), and the production route where the
 //! analytic one does not apply (see [`analytic_force_field_applies`]) —
@@ -579,10 +579,11 @@ pub fn analytic_force_field_applies(
     if let Some(field) = active_electric_field(scf_options) {
         check_field_aligned_reference(molecule, field)?;
     }
-    if scf_options.nn_shifts.is_some() {
+    if scf_options.nn_shifts.is_some() && scf_options.nn_path().is_none() {
         return Err(GxtbError::InvalidInput(
-            "the analytic anharmonic force field under --nn would omit the d(shift)/dR chain \
-             (the remaining force-adjoint classes, design §11); the mode-differenced route stays consistent there"
+            "NN shifts held as constants have no force field of their own: the analytic and the \
+             mode-differenced routes would both omit d(shift)/dR; use shifts that follow the \
+             geometry (NnParameterShifts::following)"
                 .to_string(),
         ));
     }
@@ -877,6 +878,16 @@ fn mode_differenced_with_solver(
     solver: &crate::response::solver_config::ResponseSolverConfig,
     include_resonances: bool,
 ) -> Result<PreparedForceField> {
+    crate::response::solvent_smoothness::warn_higher_derivatives(
+        scf_options,
+        crate::response::solvent_smoothness::NuclearOrder::Third,
+    );
+    if options.include_quartic {
+        crate::response::solvent_smoothness::warn_higher_derivatives(
+            scf_options,
+            crate::response::solvent_smoothness::NuclearOrder::Fourth,
+        );
+    }
     check_supported(molecule)?;
     check_mode_step(options)?;
     // A tighter SCF than the default: the third derivative differences two

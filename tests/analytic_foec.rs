@@ -8,7 +8,7 @@
 //! The fixture is the one every strain route in this crate is priced on
 //! (`src/elastic/third_order.rs::tests::nacl`, the ideal rock-salt Γ cell at
 //! `a = 5.6 Å`), so the analytic and stencil routes are compared on the same
-//! crystal at the same physics and a disagreement cannot be blamed on the
+//! crystal at the same physics and a disagreement cannot be attributed to the
 //! input.
 //!
 //! # Why a SUBSET, in the style of `tests/analytic_toec.rs`

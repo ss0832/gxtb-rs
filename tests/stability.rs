@@ -5,7 +5,7 @@
 //! The falsifier is the pair of assertions that a genuinely unstable
 //! reference is REPORTED unstable and a stable one stable, on the same code
 //! path, with both signs RESOLVABLE (a gate that would pass on an
-//! identically-zero spectrum is worthless). The energy-level falsifier — that
+//! identically-zero spectrum shows nothing). The energy-level falsifier — that
 //! rotating along the eigenvector actually lowers the production energy — is
 //! the in-crate `response::stability::tests::stability_matches_the_rotated_energy`,
 //! which needs the `pub(crate)` energy assembly.
@@ -504,10 +504,10 @@ fn the_solver_metric_reproduces_the_davidson_eigenvalue() {
     }
 }
 
-/// The UHF → GHF channel is a TYPED refusal naming its stage, never a silent
-/// "stable" (design §17.2).
+/// The spin-flip rotations of a closed shell are those of its two restricted
+/// external channels, and the error says so.
 #[test]
-fn the_generalized_channel_is_a_typed_deferral() {
+fn the_generalized_channel_needs_an_unrestricted_reference() {
     let calculator = calculator();
     let scf = scf_options();
     let mut generated = calculator
@@ -519,20 +519,13 @@ fn the_generalized_channel_is_a_typed_deferral() {
         StabilityChannel::ExternalGeneralized,
         &options(),
     )
-    .expect_err("the GHF channel must refuse");
+    .expect_err("a closed shell has no separate GHF channel");
     match error {
-        gxtb_rs::GxtbError::NotImplemented { feature, stage } => {
-            assert!(
-                stage.contains("noncollinear g-xTB"),
-                "stage is not a the design notes code: {stage}"
-            );
-            assert!(stage.contains("9.3"), "stage does not name §9.3: {stage}");
-            assert!(
-                feature.contains("spin-flip") || feature.contains("spin flip"),
-                "the refusal does not say what is missing: {feature}"
-            );
-        }
-        other => panic!("expected NotImplemented, got {other}"),
+        gxtb_rs::GxtbError::InvalidInput(message) => assert!(
+            message.contains("ExternalSpin") && message.contains("ExternalComplex"),
+            "the error does not name the channels to request: {message}"
+        ),
+        other => panic!("expected InvalidInput, got {other}"),
     }
 }
 
@@ -934,7 +927,14 @@ fn an_open_shell_reference_is_analysed_in_its_own_channel() {
         analysis.unrestricted,
         "the reference is not marked open shell"
     );
-    assert_eq!(analysis.reports.len(), 1);
+    assert_eq!(
+        analysis
+            .reports
+            .iter()
+            .map(|report| report.channel)
+            .collect::<Vec<_>>(),
+        StabilityChannel::unrestricted_channels()
+    );
     let report = &analysis.reports[0];
     assert_eq!(report.channel, StabilityChannel::UnrestrictedInternal);
     eprintln!("STAB H2O+ (UHF doublet) {}", report.summary());

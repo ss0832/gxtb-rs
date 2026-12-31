@@ -1,0 +1,49 @@
+# License, source and advisory policy for the Rust dependency tree.
+# Run with `cargo deny check` (https://github.com/EmbarkStudios/cargo-deny).
+#
+# gxtb-rs is distributed under GPL-3.0-or-later and statically links its Rust
+# dependencies, so every dependency license must be GPL-3.0 compatible.
+# This file covers crates only. The full notices are in THIRD_PARTY_NOTICES.md,
+# and parameter tables and translated code are covered by PARAMETER_NOTICES.md.
+
+[graph]
+# Check every target and feature, as THIRD_PARTY_NOTICES.md does.
+all-features = true
+
+[licenses]
+version = 2
+confidence-threshold = 0.9
+# Only licenses the current tree needs. For a crate offered under a choice
+# (for example "Unlicense OR MIT"), one allowed option is enough, so Zlib,
+# Unlicense and LGPL do not need to be listed. Before adding a license, check
+# that it is compatible with GPL-3.0-or-later and regenerate the notices with
+# tools/scripts/gen_third_party_notices.sh.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception", # target-lexicon (through pyo3)
+    "BSD-2-Clause",                   # numpy, atomic-wait
+    "Unicode-3.0",                    # unicode-ident (through proc macros)
+]
+unused-allowed-license = "deny"
+# The GPL is accepted for this package itself, never for a dependency
+# without a review.
+exceptions = [
+    { crate = "gxtb-rs", allow = ["GPL-3.0-or-later"] },
+]
+
+[bans]
+# faer pulls in several versions of its helper crates, so duplicates warn only.
+multiple-versions = "warn"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
+
+[advisories]
+version = 2
+yanked = "deny"
+ignore = []

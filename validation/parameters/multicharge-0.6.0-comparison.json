@@ -1,0 +1,146 @@
+{
+  "note": "Numerical comparison only. The historical import route is not established by it.",
+  "public_commit": "576f499b49eb57f8c2dc1ba6f7017800f1e332d9",
+  "public_files_sha256": {
+    "src/multicharge/param/eeq2019.f90": "0c2c3cf1c57ec2175fed4a15980ced496d56bbb34ce7667110fea798fbfdcfeb",
+    "src/multicharge/param/eeqbc2025.f90": "b10fe96bf23ebe335a36b697ce1195d26e3e464dc844538e618e5e03208bf1e8"
+  },
+  "public_license": "Apache-2.0",
+  "public_repository": "https://github.com/grimme-lab/multicharge",
+  "public_tables_without_local_counterpart": [
+    "eeqbc_kqeta"
+  ],
+  "public_version": "0.6.0",
+  "tables": [
+    {
+      "compared_count": 86,
+      "equal_count": 86,
+      "identical": true,
+      "local_file": "src/formula/charge.rs",
+      "local_symbol": "D4_EN_CHI",
+      "max_absolute_difference": 0.0,
+      "public_file": "src/multicharge/param/eeq2019.f90",
+      "public_symbol": "eeq_chi"
+    },
+    {
+      "compared_count": 86,
+      "equal_count": 86,
+      "identical": true,
+      "local_file": "src/formula/charge.rs",
+      "local_symbol": "D4_EN_GAM",
+      "max_absolute_difference": 0.0,
+      "public_file": "src/multicharge/param/eeq2019.f90",
+      "public_symbol": "eeq_eta"
+    },
+    {
+      "compared_count": 86,
+      "equal_count": 86,
+      "identical": true,
+      "local_file": "src/formula/charge.rs",
+      "local_symbol": "D4_EN_KCN",
+      "max_absolute_difference": 0.0,
+      "public_file": "src/multicharge/param/eeq2019.f90",
+      "public_symbol": "eeq_kcnchi"
+    },
+    {
+      "compared_count": 86,
+      "equal_count": 86,
+      "identical": true,
+      "local_file": "src/formula/charge.rs",
+      "local_symbol": "D4_EN_ALP",
+      "max_absolute_difference": 0.0,
+      "public_file": "src/multicharge/param/eeq2019.f90",
+      "public_symbol": "eeq_rad"
+    },
+    {
+      "compared_count": 103,
+      "equal_count": 103,
+      "identical": true,
+      "local_file": "data/parameters/charge.tsv",
+      "local_symbol": "eeqbc_avg_cn",
+      "max_absolute_difference": 0.0,
+      "public_file": "src/multicharge/param/eeqbc2025.f90",
+      "public_symbol": "eeqbc_avg_cn"
+    },
+    {
+      "compared_count": 103,
+      "equal_count": 103,
+      "identical": true,
+      "local_file": "data/parameters/element.tsv",
+      "local_symbol": "pa_cn_average",
+      "max_absolute_difference": 0.0,
+      "public_file": "src/multicharge/param/eeqbc2025.f90",
+      "public_symbol": "eeqbc_avg_cn"
+    },
+    {
+      "compared_count": 103,
+      "equal_count": 0,
+      "identical": false,
+      "local_file": "data/parameters/charge.tsv",
+      "local_symbol": "eeqbc_chi",
+      "max_absolute_difference": 2.7408221454,
+      "public_file": "src/multicharge/param/eeqbc2025.f90",
+      "public_symbol": "eeqbc_chi"
+    },
+    {
+      "compared_count": 103,
+      "equal_count": 0,
+      "identical": false,
+      "local_file": "data/parameters/charge.tsv",
+      "local_symbol": "eeqbc_eta",
+      "max_absolute_difference": 13.367169970800001,
+      "public_file": "src/multicharge/param/eeqbc2025.f90",
+      "public_symbol": "eeqbc_eta"
+    },
+    {
+      "compared_count": 103,
+      "equal_count": 0,
+      "identical": false,
+      "local_file": "data/parameters/charge.tsv",
+      "local_symbol": "eeqbc_rad",
+      "max_absolute_difference": 3.3484924369,
+      "public_file": "src/multicharge/param/eeqbc2025.f90",
+      "public_symbol": "eeqbc_rad"
+    },
+    {
+      "compared_count": 103,
+      "equal_count": 0,
+      "identical": false,
+      "local_file": "data/parameters/charge.tsv",
+      "local_symbol": "eeqbc_kcnchi",
+      "max_absolute_difference": 11.448417878899999,
+      "public_file": "src/multicharge/param/eeqbc2025.f90",
+      "public_symbol": "eeqbc_kcnchi"
+    },
+    {
+      "compared_count": 103,
+      "equal_count": 0,
+      "identical": false,
+      "local_file": "data/parameters/charge.tsv",
+      "local_symbol": "eeqbc_kqchi",
+      "max_absolute_difference": 3.5069628485999997,
+      "public_file": "src/multicharge/param/eeqbc2025.f90",
+      "public_symbol": "eeqbc_kqchi"
+    },
+    {
+      "compared_count": 103,
+      "equal_count": 0,
+      "identical": false,
+      "local_file": "data/parameters/charge.tsv",
+      "local_symbol": "eeqbc_cap",
+      "max_absolute_difference": 7.3997674256999995,
+      "public_file": "src/multicharge/param/eeqbc2025.f90",
+      "public_symbol": "eeqbc_cap"
+    },
+    {
+      "compared_count": 103,
+      "equal_count": 0,
+      "identical": false,
+      "local_file": "data/parameters/charge.tsv",
+      "local_symbol": "eeqbc_cov_radii",
+      "max_absolute_difference": 1.2723846675,
+      "public_file": "src/multicharge/param/eeqbc2025.f90",
+      "public_symbol": "eeqbc_cov_radii"
+    }
+  ]
+}

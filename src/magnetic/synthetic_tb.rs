@@ -743,7 +743,7 @@ fn mesh_points(lattice: &Lattice, mesh: [usize; 3]) -> Result<Vec<[f64; 3]>> {
         ));
     }
     let reciprocal = lattice.reciprocal();
-    let mut points = Vec::with_capacity(mesh[0] * mesh[1] * mesh[2]);
+    let mut points = crate::periodic::kpoints::reserve_points(crate::periodic::kpoints::grid_points(mesh)?)?;
     for n0 in 0..mesh[0] {
         for n1 in 0..mesh[1] {
             for n2 in 0..mesh[2] {
@@ -800,7 +800,7 @@ fn eigen_gauge(
     }
     // First-order perturbation theory for the UNOCCUPIED components of ∂_αC:
     //   ⟨m|S ∂_α C_n⟩ = ⟨m|∂_αH − ε_n ∂_αS|n⟩ / (ε_n − ε_m).
-    // The occupied block is left at zero: Q_k kills it, and stating that here
+    // The occupied block is left at zero: Q_k removes it, and stating that here
     // is honest where silently choosing parallel transport would not be.
     let mut derivative = [
         Mat::<c64>::zeros(n, occupied_bands),
@@ -1911,8 +1911,110 @@ pub(super) fn star_resolvent_traces(
     (trace(&g1), trace(&g2))
 }
 
-/// The magnetizability and orbital magnetization of a non-interacting,
-/// orthogonal, point-orbital model from the covariant k-space star-product
+fn star_product_warnings(intracell_connection: bool) -> Vec<String> {
+    if intracell_connection {
+        return Vec::new();
+    }
+    vec![
+        "FALSIFIER: the intracell connection (tau_mu - tau_nu) was DROPPED from the covariant \
+         derivative, which is the response of a model with every orbital at the cell origin, not \
+         of this one"
+            .to_string(),
+    ]
+}
+
+/// [`star_product_magnetizability`] of a model with an overlap matrix.
+///
+/// The resolvent of the pencil `zS − H` has `z`-dependent derivative slots
+/// that do not decay on an open contour, so this uses the closed contour of
+/// [`crate::magnetic::commensurate::MagneticCell::frozen_peierls_response`].
+#[allow(clippy::too_many_arguments)]
+fn generalized_star_product(
+    model: &TightBindingModel,
+    sites: &[[f64; 3]],
+    mesh: [usize; 3],
+    points: &[[f64; 3]],
+    occupied_bands: usize,
+    chemical_potential: f64,
+    nodes: usize,
+    intracell_connection: bool,
+) -> Result<StarProductMagnetizability> {
+    use crate::magnetic::commensurate::{FrozenPeierlsOptions, MagneticCell};
+
+    let lattice = model.lattice();
+    let vectors = lattice.vectors();
+    if vectors[0][2] != 0.0 || vectors[1][2] != 0.0 {
+        return Err(GxtbError::InvalidInput(
+            "the star-product field is along z, so the first two lattice vectors of a model with \
+             an overlap matrix must lie in the xy plane"
+                .to_string(),
+        ));
+    }
+    let mut cells = Vec::with_capacity(model.translations.len());
+    for translation in &model.translations {
+        let cell: [f64; 3] = std::array::from_fn(|axis| {
+            crate::molecule::dot(*translation, lattice.reciprocal()[axis]) / std::f64::consts::TAU
+        });
+        if cell
+            .iter()
+            .any(|value| (value - value.round()).abs() > 1.0e-9)
+        {
+            return Err(GxtbError::InvalidInput(format!(
+                "the block translation {translation:?} is not a lattice translation"
+            )));
+        }
+        cells.push(cell.map(|value| value.round() as i64));
+    }
+    let centres = if intracell_connection {
+        sites.to_vec()
+    } else {
+        vec![[0.0; 3]; sites.len()]
+    };
+    let response = MagneticCell::new(
+        lattice.clone(),
+        centres,
+        cells,
+        model.hamiltonian.clone(),
+        model.overlap.clone(),
+        (0, 1),
+    )?
+    .frozen_peierls_response(FrozenPeierlsOptions {
+        mesh,
+        occupied_bands,
+        chemical_potential: Some(chemical_potential),
+        contour_nodes: nodes,
+        contour_tolerance: 1.0e-9,
+    })?;
+    let mut minimum_gap = f64::INFINITY;
+    for k in points {
+        let energies = band_energies(model, *k)?;
+        minimum_gap = minimum_gap.min(energies[occupied_bands] - energies[occupied_bands - 1]);
+    }
+    let area = model.cell_volume();
+    let [omega_first, omega_second] = response.grand_potential_coefficients;
+    let [particle_number_first, particle_number_second] = response.particle_coefficients;
+    Ok(StarProductMagnetizability {
+        chi_phi: -2.0 * std::f64::consts::PI * std::f64::consts::PI * omega_second
+            / (area * area * sites.len() as f64),
+        chi_zz_per_cell: response.magnetizability,
+        magnetization_z: response.magnetization,
+        omega_first,
+        omega_second,
+        particle_number_first,
+        particle_number_second,
+        imaginary_residual: response.imaginary_residual,
+        minimum_gap,
+        k_points: points.len(),
+        quadrature_nodes: 2 * nodes,
+        intracell_connection,
+        converged: response.contour_converged,
+        warnings: star_product_warnings(intracell_connection),
+        provenance: Provenance::Analytic,
+    })
+}
+
+/// The magnetizability and orbital magnetization of a non-interacting
+/// point-orbital model from the covariant k-space star-product
 /// expansion — §8.6 step 1's k-space side (theory (16.3)–(16.6), §16.4).
 ///
 /// # What is assembled
@@ -1951,16 +2053,19 @@ pub(super) fn star_resolvent_traces(
 /// case, NOT a line-by-line transcription of (16.17)–(16.18) (whose general
 /// terms stay OPEN 16.5(g)/(h)): the Hofstadter comparison certifies (16.3)–
 /// (16.6) and the covariant `𝒟` on the k stack — §8.6 step 1 — and nothing about
-/// the exchange kernel (8.2), the metric star terms of a non-orthogonal basis,
-/// the projected position, or g-xTB (8.3).
+/// the exchange kernel or g-xTB; those are gated on
+/// [`crate::magnetic::periodic::periodic_susceptibility`].
+///
+/// A model with an overlap matrix uses the pencil `zS − H` and a closed
+/// contour; `contour_scale` applies to the orthogonal case only. The field
+/// enters through the phases of the site positions, so the position blocks
+/// of the model are not used in either case.
 ///
 /// # Errors
 ///
-/// [`GxtbError::NotImplemented`] (the periodic susceptibility) for a model outside §8.6 step 1 —
-/// `S(T) ≠ δ_{T0}·1` or `X(T) ≠ δ_{T0}·diag(τ)` with `τ = sites`: the metric
-/// star terms and the projected position of a non-orthogonal basis are stage
-/// 8.2+. [`GxtbError::InvalidInput`] for an empty mesh, fewer than 16 nodes, a
-/// non-positive contour scale, or `μ` outside the gap anywhere on the mesh.
+/// [`GxtbError::InvalidInput`] for an empty mesh, fewer than 16 nodes, a
+/// non-positive contour scale, `μ` outside the gap anywhere on the mesh, or an
+/// overlap matrix on a lattice whose first two vectors leave the `xy` plane.
 pub fn star_product_magnetizability(
     model: &TightBindingModel,
     sites: &[[f64; 3]],
@@ -1979,38 +2084,15 @@ pub fn star_product_magnetizability(
             actual: format!("{} sites", sites.len()),
         });
     }
-    // §8.6 step 1 only: orthogonal point orbitals.
-    for (index, translation) in model.translations.iter().enumerate() {
-        let home = translation.iter().all(|v| *v == 0.0);
-        for row in 0..n {
-            for col in 0..n {
-                let expected_s = if home && row == col { 1.0 } else { 0.0 };
-                let s = model.overlap[index][(row, col)];
-                let mut outside = (s.re - expected_s).abs() > 1.0e-14 || s.im.abs() > 1.0e-14;
-                for axis in 0..3 {
-                    let expected_x = if home && row == col {
-                        sites[row][axis]
-                    } else {
-                        0.0
-                    };
-                    let x = model.position[index][axis][(row, col)];
-                    outside |= (x.re - expected_x).abs() > 1.0e-14 || x.im.abs() > 1.0e-14;
-                }
-                if outside {
-                    return Err(GxtbError::NotImplemented {
-                        feature: "the star-product magnetizability of a model whose overlap is \
-                                  not the identity or whose position operator is not the \
-                                  point-orbital diag(tau): the metric star terms and the \
-                                  projected position r = S^-1 X of a non-orthogonal basis are \
-                                  §8.6 step 2 onward of the GZ-X programme"
-                            .to_string(),
-                        stage: "the periodic susceptibility (design §8.6 PBC magnetic susceptibility, GZ-X §8.6 step 2)"
-                            .to_string(),
-                    });
-                }
-            }
-        }
-    }
+    let orthogonal = model.translations.iter().enumerate().all(|(index, cell)| {
+        let home = cell.iter().all(|v| *v == 0.0);
+        (0..n).all(|row| {
+            (0..n).all(|col| {
+                let expected = if home && row == col { 1.0 } else { 0.0 };
+                (model.overlap[index][(row, col)] - expected).norm() <= 1.0e-14
+            })
+        })
+    });
     if quadrature_nodes < 16 {
         return Err(GxtbError::InvalidInput(format!(
             "the contour quadrature needs at least 16 nodes; got {quadrature_nodes}"
@@ -2027,6 +2109,18 @@ pub fn star_product_magnetizability(
         )));
     }
     let points = mesh_points(model.lattice(), mesh)?;
+    if !orthogonal {
+        return generalized_star_product(
+            model,
+            sites,
+            mesh,
+            &points,
+            occupied_bands,
+            chemical_potential,
+            quadrature_nodes,
+            intracell_connection,
+        );
+    }
     let (nodes, weights) = gauss_legendre(quadrature_nodes);
     let mut omega = [c64::new(0.0, 0.0); 2];
     let mut particles = [c64::new(0.0, 0.0); 2];
@@ -2082,15 +2176,7 @@ pub fn star_product_magnetizability(
     let c = SPEED_OF_LIGHT_AU;
     let chi_phi = -2.0 * std::f64::consts::PI * std::f64::consts::PI * omega[1].re
         / (area * area * sites_per_cell);
-    let mut warnings = Vec::new();
-    if !intracell_connection {
-        warnings.push(
-            "FALSIFIER: the intracell connection (tau_mu - tau_nu) was DROPPED from the \
-             covariant derivative, which is the response of a model with every orbital at the \
-             cell origin, not of this one"
-                .to_string(),
-        );
-    }
+    let warnings = star_product_warnings(intracell_connection);
     Ok(StarProductMagnetizability {
         chi_phi,
         chi_zz_per_cell: -omega[1].re / (2.0 * c * c),
@@ -2442,42 +2528,105 @@ mod tests {
         );
     }
 
-    /// The k-space star-product route is §8.6 step 1 ONLY: a non-orthogonal
-    /// overlap is a typed stage-8.2 deferral, never a number computed with the
-    /// metric star terms silently missing.
+    /// A model with overlap against the band energy of the same crystal at
+    /// finite commensurate flux, where metric and Hamiltonian carry phases.
     #[test]
-    fn a_non_orthogonal_model_is_a_stage_8_2_deferral_for_the_star_route() {
-        let lattice = checkerboard_fixture();
-        let orthogonal = lattice.zero_field_model().expect("model");
-        let mut overlap = orthogonal.overlap.clone();
-        overlap[0][(0, 1)] = c64::new(0.05, 0.0);
-        overlap[0][(1, 0)] = c64::new(0.05, 0.0);
-        let bent = TightBindingModel::new(
-            orthogonal.lattice.clone(),
-            orthogonal.translations.clone(),
-            orthogonal.hamiltonian.clone(),
-            overlap,
-            orthogonal.position.clone(),
-        )
-        .expect("non-orthogonal model");
-        let error = star_product_magnetizability(
-            &bent,
-            &lattice.site_positions(),
-            [8, 8, 1],
-            1,
-            0.0,
-            32,
-            1.0,
-            true,
-        )
-        .unwrap_err();
-        let GxtbError::NotImplemented { stage, .. } = &error else {
-            panic!("expected a typed deferral, got {error:?}");
+    fn the_star_product_of_a_model_with_overlap_matches_finite_flux() {
+        use crate::magnetic::commensurate::{
+            CommensurateFlux, FluxRequest, MagneticCell, MagneticSupercell,
         };
-        assert!(
-            stage.starts_with("the periodic susceptibility "),
-            "unexpected stage {stage:?}"
+        let lattice = checkerboard_fixture();
+        let bare = lattice.zero_field_model().expect("model");
+        // An overlap proportional to the hopping of each bond.
+        let overlap: Vec<Mat<c64>> = bare
+            .hamiltonian
+            .iter()
+            .zip(&bare.overlap)
+            .map(|(h, s)| {
+                Mat::from_fn(2, 2, |i, j| {
+                    if s[(i, j)] == c64::new(1.0, 0.0) {
+                        s[(i, j)]
+                    } else {
+                        h[(i, j)] * -0.06
+                    }
+                })
+            })
+            .collect();
+        let model = TightBindingModel::new(
+            bare.lattice.clone(),
+            bare.translations.clone(),
+            bare.hamiltonian.clone(),
+            overlap,
+            bare.position.clone(),
+        )
+        .expect("model with overlap");
+        let sites = lattice.site_positions();
+        let mu = in_gap_chemical_potential(&model, [24, 24, 1], 1).expect("gap");
+        let star = star_product_magnetizability(&model, &sites, [24, 24, 1], 1, mu, 256, 1.0, true)
+            .expect("star product");
+        println!(
+            "contour converged {}, N₂ {:.2e}, imaginary {:.2e}",
+            star.converged, star.particle_number_second, star.imaginary_residual
         );
+        assert!(star.converged && star.particle_number_second.abs() < 1e-9);
+
+        let cells = lattice.integer_blocks().0;
+        let magnetic = MagneticCell::new(
+            model.lattice.clone(),
+            sites,
+            cells,
+            model.hamiltonian.clone(),
+            model.overlap.clone(),
+            (0, 1),
+        )
+        .expect("magnetic cell");
+        let energy = |q: usize| {
+            let area = magnetic.cell_area();
+            let flux = if q == 0 {
+                CommensurateFlux::zero(area)
+            } else {
+                FluxRequest::Fraction {
+                    numerator: 1,
+                    denominator: q,
+                }
+                .resolve(area, q, 1e-12)
+                .expect("flux")
+            };
+            let supercell = MagneticSupercell::new(&magnetic, flux);
+            let columns = q.max(1);
+            let mesh = [if q == 0 { 48 } else { 48 / columns }, 48];
+            let mut total = 0.0;
+            for a in 0..mesh[0] {
+                for b in 0..mesh[1] {
+                    let k = [a as f64 / mesh[0] as f64, b as f64 / mesh[1] as f64, 0.0];
+                    let bands = supercell.solve_at(k).expect("bands").values;
+                    total += bands[..columns].iter().sum::<f64>();
+                }
+            }
+            total / (mesh[0] * mesh[1] * columns) as f64
+        };
+        let zero = energy(0);
+        // `−2ΔE/φ²` at three fluxes, extrapolated in `φ²`.
+        let raw = [8usize, 12, 16].map(|q| -2.0 * (energy(q) - zero) * (q * q) as f64);
+        let x = [8.0f64, 12.0, 16.0].map(|q| 1.0 / (q * q));
+        let mut extrapolated = 0.0;
+        for i in 0..3 {
+            let mut weight = 1.0;
+            for j in 0..3 {
+                if i != j {
+                    weight *= x[j] / (x[j] - x[i]);
+                }
+            }
+            extrapolated += weight * raw[i];
+        }
+        let per_site = extrapolated / 2.0;
+        let error = (star.chi_phi - per_site).abs();
+        println!(
+            "checkerboard with overlap: star {:.10e}, flux {per_site:.10e} from {raw:?}, \
+             error {error:.2e}",
+            star.chi_phi
+        );
+        assert!(error < 1e-4 * star.chi_phi.abs());
     }
 
     /// A model whose indirect gap is closed while its DIRECT gap is wide open

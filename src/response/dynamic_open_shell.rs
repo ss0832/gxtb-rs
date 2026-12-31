@@ -68,12 +68,12 @@ use crate::response::dynamic_hyperpolarizability::{
     odd_pairing_correction, symmetric_split,
 };
 use crate::response::dynamic_polarizability::UnrestrictedPaired;
-use crate::response::fourth_kernel::restricted_h_trilinear;
+use crate::response::fourth_kernel::unrestricted_h_trilinear;
 use crate::response::perturbation::Provenance;
 use crate::response::polarizability::field_coupling_operators;
 use crate::response::second_order::{
     FirstOrderLeg, FrozenPairUnrestricted, SignedFirstOrder, SignedPairUnrestricted,
-    second_order_pair_response_unrestricted_at_frequency, signed_second_order_multiplier,
+    second_order_pair_response_unrestricted_time_odd, signed_second_order_multiplier,
     time_even_unrestricted,
 };
 use crate::response::solver::ResponseReport;
@@ -171,6 +171,7 @@ fn leg_at(legs: &[SpinLegs], id: usize, spin: usize) -> &FirstOrderLeg {
 ///
 /// # Errors
 /// Any solver or kernel failure.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn field_legs_open_shell(
     generated: &mut GeneratedScfState,
     options_scf: &GeneratedScfOptions,
@@ -180,18 +181,43 @@ pub(crate) fn field_legs_open_shell(
     config: &ResponseSolverConfig,
     report: &mut ResponseReport,
 ) -> Result<SpinLegs> {
+    field_legs_open_shell_with(
+        generated,
+        options_scf,
+        paired,
+        field_operators,
+        omega,
+        config,
+        report,
+        None,
+    )
+}
+
+/// [`field_legs_open_shell`] with an optional time-odd exchange operator.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn field_legs_open_shell_with(
+    generated: &mut GeneratedScfState,
+    options_scf: &GeneratedScfOptions,
+    paired: &UnrestrictedPaired,
+    field_operators: &[Matrix; 3],
+    omega: f64,
+    config: &ResponseSolverConfig,
+    report: &mut ResponseReport,
+    odd: Option<&crate::response::time_odd_exchange::TimeOddExchange>,
+) -> Result<SpinLegs> {
     let mut u_alpha: Vec<Matrix> = Vec::with_capacity(3);
     let mut u_beta: Vec<Matrix> = Vec::with_capacity(3);
     let mut dp_alpha: Vec<Matrix> = Vec::with_capacity(3);
     let mut dp_beta: Vec<Matrix> = Vec::with_capacity(3);
     for (axis, operator) in field_operators.iter().enumerate() {
-        let (solution, [z_alpha, z_beta]) = paired.solve(
+        let (solution, [z_alpha, z_beta]) = paired.solve_with(
             generated,
             options_scf,
             operator,
             omega,
             &format!("F{axis}(w={omega:.6}) open shell"),
             config,
+            odd,
         )?;
         report.absorb(&solution);
         let dp = paired.system.amplitudes_to_ao_densities(&SpinPair {
@@ -224,6 +250,7 @@ fn signed_open_shell_legs(
     legs: &[SpinLegs],
     slot_group: &[usize],
     slot_frequency: &[f64],
+    odd: Option<&crate::response::time_odd_exchange::TimeOddExchange>,
 ) -> Result<Vec<Vec<[SignedFirstOrder; 2]>>> {
     slot_group
         .iter()
@@ -231,6 +258,31 @@ fn signed_open_shell_legs(
         .map(|(&group, &omega)| {
             (0..3)
                 .map(|axis| {
+                    if let Some(odd) = odd {
+                        let even = [
+                            legs[group][0][axis].rotation.clone(),
+                            legs[group][1][axis].rotation.clone(),
+                        ];
+                        let mut halves = odd.odd_half(omega, &even)?;
+                        let beta_half = halves.pop().ok_or_else(|| {
+                            GxtbError::InvalidInput(
+                                "time-odd exchange: missing beta channel".into(),
+                            )
+                        })?;
+                        let alpha_half = halves.pop().ok_or_else(|| {
+                            GxtbError::InvalidInput(
+                                "time-odd exchange: missing alpha channel".into(),
+                            )
+                        })?;
+                        let [even_alpha, even_beta] = even;
+                        let make = |even: Matrix, odd: Matrix| SignedFirstOrder {
+                            parity: crate::response::perturbation::OperatorParity::Hermitian,
+                            omega,
+                            even,
+                            odd,
+                        };
+                        return Ok([make(even_alpha, alpha_half), make(even_beta, beta_half)]);
+                    }
                     time_even_unrestricted(
                         propagators,
                         [
@@ -267,10 +319,20 @@ pub(crate) fn beta_tensor_open_shell(
     let field_operators = field_coupling_operators(&mut generated.scc_potential, &density_total)?;
     let paired = UnrestrictedPaired::from_state(generated)?;
     let propagators = [&paired.system.alpha, &paired.system.beta];
+    let odd = if options.time_odd_exchange {
+        Some(
+            crate::response::time_odd_exchange::TimeOddExchange::unrestricted(
+                generated,
+                &paired.system,
+            )?,
+        )
+    } else {
+        None
+    };
     let mut report = ResponseReport::new();
     let mut legs: Vec<SpinLegs> = Vec::with_capacity(plan.groups.len());
     for omega in &plan.groups {
-        legs.push(field_legs_open_shell(
+        legs.push(field_legs_open_shell_with(
             generated,
             options_scf,
             &paired,
@@ -278,6 +340,7 @@ pub(crate) fn beta_tensor_open_shell(
             *omega,
             &options.solver,
             &mut report,
+            odd.as_ref(),
         )?);
     }
     let solve_count = 3 * plan.groups.len();
@@ -305,8 +368,13 @@ pub(crate) fn beta_tensor_open_shell(
                 .to_string(),
         ));
     }
-    let signed =
-        signed_open_shell_legs(propagators, &legs, &plan.slot_group, &plan.slot_frequency)?;
+    let signed = signed_open_shell_legs(
+        propagators,
+        &legs,
+        &plan.slot_group,
+        &plan.slot_frequency,
+        odd.as_ref(),
+    )?;
     let [group_a, group_b, group_c] = plan.slot_group;
     let base = SpinDensities {
         alpha: &paired.base[0],
@@ -315,6 +383,33 @@ pub(crate) fn beta_tensor_open_shell(
     let mut tensor = [[[0.0_f64; 3]; 3]; 3];
     let mut spin_even = [[[[0.0_f64; 3]; 3]; 3]; 2];
     let mut spin_odd = [[[[0.0_f64; 3]; 3]; 3]; 2];
+    // The odd-sector objects of every slot leg per spin, and the total
+    // first-order shell charges of every slot leg (time-odd exchange only).
+    let odd_objects = match &odd {
+        None => None,
+        Some(odd) => {
+            let mut per_slot = Vec::with_capacity(3);
+            let mut charges = Vec::with_capacity(3);
+            for slot in 0..3 {
+                let mut per_axis = Vec::with_capacity(3);
+                let mut charge_axis = Vec::with_capacity(3);
+                for axis in 0..3 {
+                    let spins = &signed[slot][axis];
+                    per_axis.push([
+                        odd.leg(0, &spins[0].even, &spins[0].odd)?,
+                        odd.leg(1, &spins[1].even, &spins[1].odd)?,
+                    ]);
+                    let group = plan.slot_group[slot];
+                    let mut total = legs[group][0][axis].density.clone();
+                    total.add_assign(&legs[group][1][axis].density)?;
+                    charge_axis.push(odd.shell_charge_response(&generated.scc_potential, &total)?);
+                }
+                per_slot.push(per_axis);
+                charges.push(charge_axis);
+            }
+            Some((per_slot, charges))
+        }
+    };
     for b in 0..3 {
         for c in 0..3 {
             let (g_alpha, g_beta) = unrestricted_g_bilinear(
@@ -394,6 +489,34 @@ pub(crate) fn beta_tensor_open_shell(
                     }
                     spin_odd[spin][a][b][c] = -odd;
                 }
+                // The time-odd exchange per spin channel.
+                if let (Some(kernel), Some((odd_legs, charges))) = (&odd, &odd_objects) {
+                    let potential = &generated.scc_potential;
+                    let base_charges = &generated.shell_charges;
+                    for spin in 0..2 {
+                        let slot_odd = [
+                            &odd_legs[0][a][spin],
+                            &odd_legs[1][b][spin],
+                            &odd_legs[2][c][spin],
+                        ];
+                        let mut derivative = |slot: usize, density: &Matrix| -> Result<Matrix> {
+                            kernel.kernel_charge_derivative(
+                                potential,
+                                base_charges,
+                                &charges[slot][axes[slot]],
+                                density,
+                            )
+                        };
+                        let value = crate::response::time_odd_exchange::beta_correction(
+                            kernel,
+                            spin,
+                            slot_odd,
+                            &mut derivative,
+                        )?;
+                        spin_odd[spin][a][b][c] -= value;
+                        e3 += value;
+                    }
+                }
                 tensor[a][b][c] = -e3;
             }
         }
@@ -433,12 +556,22 @@ pub(crate) fn gamma_tensor_open_shell(
     let field_operators = field_coupling_operators(&mut generated.scc_potential, &density_total)?;
     let paired = UnrestrictedPaired::from_state(generated)?;
     let propagators = [&paired.system.alpha, &paired.system.beta];
+    let odd = if options.time_odd_exchange {
+        Some(
+            crate::response::time_odd_exchange::TimeOddExchange::unrestricted(
+                generated,
+                &paired.system,
+            )?,
+        )
+    } else {
+        None
+    };
 
     // ---- the legs, one coupled two-spin solve per (|w| group, axis) --------
     let mut report = ResponseReport::new();
     let mut legs: Vec<SpinLegs> = Vec::with_capacity(plan.groups.len());
     for omega in &plan.groups {
-        legs.push(field_legs_open_shell(
+        legs.push(field_legs_open_shell_with(
             generated,
             options_scf,
             &paired,
@@ -446,14 +579,50 @@ pub(crate) fn gamma_tensor_open_shell(
             *omega,
             &options.solver,
             &mut report,
+            odd.as_ref(),
         )?);
     }
     let mut solve_count = 3 * plan.groups.len();
     let mut converged = report.converged;
     let mut max_residual = report.max_residual;
     let mut warnings = report.warnings;
-    let signed =
-        signed_open_shell_legs(propagators, &legs, &plan.slot_group, &plan.slot_frequency)?;
+    let signed = signed_open_shell_legs(
+        propagators,
+        &legs,
+        &plan.slot_group,
+        &plan.slot_frequency,
+        odd.as_ref(),
+    )?;
+
+    // The time-odd objects of every slot leg per spin, and the TOTAL
+    // first-order charges of every slot leg (time-odd exchange only).
+    type OddLegs = Vec<Vec<[crate::response::time_odd_exchange::OddLeg; 2]>>;
+    let (odd_legs, leg_charges): (OddLegs, Vec<Vec<Vec<f64>>>) = match &odd {
+        None => (Vec::new(), Vec::new()),
+        Some(kernel) => {
+            let mut per_slot = Vec::with_capacity(4);
+            let mut charges = Vec::with_capacity(4);
+            for slot in 0..4 {
+                let mut per_axis = Vec::with_capacity(3);
+                let mut charge_axis = Vec::with_capacity(3);
+                for axis in 0..3 {
+                    let spins = &signed[slot][axis];
+                    per_axis.push([
+                        kernel.leg(0, &spins[0].even, &spins[0].odd)?,
+                        kernel.leg(1, &spins[1].even, &spins[1].odd)?,
+                    ]);
+                    let group = plan.slot_group[slot];
+                    let mut total = legs[group][0][axis].density.clone();
+                    total.add_assign(&legs[group][1][axis].density)?;
+                    charge_axis
+                        .push(kernel.shell_charge_response(&generated.scc_potential, &total)?);
+                }
+                per_slot.push(per_axis);
+                charges.push(charge_axis);
+            }
+            (per_slot, charges)
+        }
+    };
 
     // ---- the pairs of the three pairings, one coupled solve each ----------
     // Keyed exactly as the closed shell keys them (theory 24.10.5): the two
@@ -481,7 +650,66 @@ pub(crate) fn gamma_tensor_open_shell(
                 let legs_a = [&legs[gi][0][ai], &legs[gi][1][ai]];
                 let legs_b = [&legs[gj][0][aj], &legs[gj][1][aj]];
                 let (signed_a, signed_b) = (&signed[slot_i][ai], &signed[slot_j][aj]);
-                let response = second_order_pair_response_unrestricted_at_frequency(
+                let odd_pairs = match &odd {
+                    None => None,
+                    Some(kernel) => {
+                        let potential = &generated.scc_potential;
+                        let base = &generated.shell_charges;
+                        let mut symmetric: Option<Matrix> = None;
+                        let mut derivatives = Vec::with_capacity(2);
+                        for spin in 0..2 {
+                            let (oa, ob) =
+                                (&odd_legs[slot_i][ai][spin], &odd_legs[slot_j][aj][spin]);
+                            let cross = kernel.symmetric_cross_fock(
+                                spin,
+                                potential,
+                                base,
+                                &oa.density,
+                                &ob.density,
+                            )?;
+                            match &mut symmetric {
+                                None => symmetric = Some(cross),
+                                Some(total) => total.add_assign(&cross)?,
+                            }
+                            let mut derivative = kernel.kernel_charge_derivative(
+                                potential,
+                                base,
+                                &leg_charges[slot_i][ai],
+                                &ob.density,
+                            )?;
+                            derivative.add_assign(&kernel.kernel_charge_derivative(
+                                potential,
+                                base,
+                                &leg_charges[slot_j][aj],
+                                &oa.density,
+                            )?)?;
+                            derivatives.push(derivative);
+                        }
+                        let symmetric = symmetric.ok_or_else(|| missing("odd cross Fock"))?;
+                        let [d_alpha, d_beta]: [Matrix; 2] = derivatives
+                            .try_into()
+                            .map_err(|_| missing("two spin odd derivatives"))?;
+                        Some([
+                            crate::response::time_odd_exchange::OddPair {
+                                odd: kernel,
+                                channel: 0,
+                                leg_a: &odd_legs[slot_i][ai][0],
+                                leg_b: &odd_legs[slot_j][aj][0],
+                                symmetric_fock_ao: symmetric.clone(),
+                                kernel_derivative_ao: d_alpha,
+                            },
+                            crate::response::time_odd_exchange::OddPair {
+                                odd: kernel,
+                                channel: 1,
+                                leg_a: &odd_legs[slot_i][ai][1],
+                                leg_b: &odd_legs[slot_j][aj][1],
+                                symmetric_fock_ao: symmetric,
+                                kernel_derivative_ao: d_beta,
+                            },
+                        ])
+                    }
+                };
+                let response = second_order_pair_response_unrestricted_time_odd(
                     generated,
                     options_scf,
                     &options.solver,
@@ -497,6 +725,7 @@ pub(crate) fn gamma_tensor_open_shell(
                         sc_t: [&paired.sc_t[0], &paired.sc_t[1]],
                         scale: [&paired.scale[0], &paired.scale[1]],
                     }),
+                    odd_pairs.as_ref().map(|pairs| [&pairs[0], &pairs[1]]),
                 )?;
                 solve_count += 1;
                 converged &= response.even.report.converged;
@@ -545,13 +774,34 @@ pub(crate) fn gamma_tensor_open_shell(
                     }
                     let mut fock_ao = response.even.fock_ab_bilinear_ao[spin].clone();
                     fock_ao.add_assign(&kernels[spin])?;
-                    let fock_mo = propagator.fock_to_mo(&fock_ao)?;
+                    let mut fock_mo = propagator.fock_to_mo(&fock_ao)?;
                     let multiplier_mo = if dynamic {
+                        // With the time-odd exchange the multiplier takes the
+                        // FULL Focks (as in the closed shell).
+                        let (full_a, full_b);
+                        let (leg_a_full, leg_b_full) = match &odd_pairs {
+                            None => (legs_a[spin], legs_b[spin]),
+                            Some(pairs) => {
+                                let pair = &pairs[spin];
+                                fock_mo
+                                    .add_assign(&propagator.fock_to_mo(&pair.symmetric_fock_ao)?)?;
+                                fock_mo.add_assign(
+                                    &pair.second_order_fock_mo(&response.odd_rotation[spin])?,
+                                )?;
+                                let mut a = legs_a[spin].clone();
+                                a.fock_mo.add_assign(&pair.leg_a.fock_mo)?;
+                                let mut b = legs_b[spin].clone();
+                                b.fock_mo.add_assign(&pair.leg_b.fock_mo)?;
+                                full_a = a;
+                                full_b = b;
+                                (&full_a, &full_b)
+                            }
+                        };
                         let ket = signed_second_order_multiplier(
                             propagator,
-                            legs_a[spin],
+                            leg_a_full,
                             &signed_a[spin],
-                            legs_b[spin],
+                            leg_b_full,
                             &signed_b[spin],
                             &rotation,
                             &response.odd_rotation[spin],
@@ -697,7 +947,54 @@ pub(crate) fn gamma_tensor_open_shell(
         );
     }
 
+    // ---- the time-odd objects of the variations and UU blocks -------------
+    type OddVariations = Vec<([crate::response::time_odd_exchange::OddLeg; 2], Vec<f64>)>;
+    let mut odd_variations: OddVariations = Vec::new();
+    let mut odd_uu_cache: HashMap<
+        (usize, usize, usize, usize),
+        [crate::response::time_odd_exchange::OddUuBlock; 2],
+    > = HashMap::new();
+    let mut uu_charge_cache: HashMap<UuKey, Vec<f64>> = HashMap::new();
+    if let Some(kernel) = &odd {
+        for (variations, odd_half) in variation_store.iter().zip(&odd_store) {
+            let mut per_spin = Vec::with_capacity(2);
+            for spin in 0..2 {
+                let n = propagators[spin].num_orbitals();
+                let zero = Matrix::zeros(n, n);
+                let d = odd_half.as_ref().map_or(&zero, |o| &o[spin].rotation);
+                per_spin.push(kernel.leg(spin, &variations[spin].rotation, d)?);
+            }
+            let mut total = variations[0].density.clone();
+            total.add_assign(&variations[1].density)?;
+            let charges = kernel.shell_charge_response(&generated.scc_potential, &total)?;
+            let [a, b]: [crate::response::time_odd_exchange::OddLeg; 2] = per_spin
+                .try_into()
+                .map_err(|_| missing("two spin odd variations"))?;
+            odd_variations.push(([a, b], charges));
+        }
+        for ((i, j), _) in SLOT_PAIRS.iter() {
+            for axis_i in 0..3 {
+                for axis_j in 0..3 {
+                    let blocks = [
+                        kernel.uu_block(0, &odd_legs[*i][axis_i][0], &odd_legs[*j][axis_j][0])?,
+                        kernel.uu_block(1, &odd_legs[*i][axis_i][1], &odd_legs[*j][axis_j][1])?,
+                    ];
+                    odd_uu_cache.insert((*i, *j, axis_i, axis_j), blocks);
+                    let key = plan.uu_key(*i, *j, axis_i, axis_j);
+                    if let Entry::Vacant(entry) = uu_charge_cache.entry(key) {
+                        let mut total = uu_blocks[&key][0].density.clone();
+                        total.add_assign(&uu_blocks[&key][1].density)?;
+                        entry.insert(
+                            kernel.shell_charge_response(&generated.scc_potential, &total)?,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     // ---- the component loop -------------------------------------------------
+    let time_odd_kernel = odd.as_ref();
     let state = &generated.electronic_state;
     let potential = &generated.scc_potential;
     let base = SpinDensities {
@@ -710,7 +1007,7 @@ pub(crate) fn gamma_tensor_open_shell(
         iterations: 0,
     };
     let mut g_cache: HashMap<(usize, usize), [Matrix; 2]> = HashMap::new();
-    let mut h_cache: HashMap<(usize, usize, usize), Matrix> = HashMap::new();
+    let mut h_cache: HashMap<(usize, usize, usize), [Matrix; 2]> = HashMap::new();
     let mut static_pairings = plan
         .slot_frequency
         .iter()
@@ -758,24 +1055,22 @@ pub(crate) fn gamma_tensor_open_shell(
                         )?;
                         g_cache.insert(key, [g_alpha, g_beta]);
                     }
-                    // h = h[P^1_tot, P^2_tot, P^3_tot], spin-free, in SLOT
+                    // h_σ[P^1, P^2, P^3] in SLOT
                     // order (the quartic engine does not sort it).
                     let h_key = (leg_id[1], leg_id[2], leg_id[3]);
-                    let h_block: &Matrix = match h_cache.entry(h_key) {
+                    let h_blocks: &[Matrix; 2] = match h_cache.entry(h_key) {
                         Entry::Occupied(slot) => slot.into_mut(),
                         Entry::Vacant(slot) => {
-                            let total = |id: usize| -> Result<Matrix> {
-                                let mut out = leg_at(&legs, id, 0).density.clone();
-                                out.add_assign(&leg_at(&legs, id, 1).density)?;
-                                Ok(out)
+                            let spin_densities = |id: usize| SpinDensities {
+                                alpha: &leg_at(&legs, id, 0).density,
+                                beta: &leg_at(&legs, id, 1).density,
                             };
-                            slot.insert(restricted_h_trilinear(
+                            slot.insert(unrestricted_h_trilinear(
                                 state,
                                 potential,
                                 options_scf,
-                                &total(h_key.0)?,
-                                &total(h_key.1)?,
-                                &total(h_key.2)?,
+                                base,
+                                [h_key.0, h_key.1, h_key.2].map(spin_densities),
                             )?)
                         }
                     };
@@ -827,7 +1122,7 @@ pub(crate) fn gamma_tensor_open_shell(
                                      prepared for {h_key:?}"
                                 )));
                             }
-                            Ok(h_block.clone())
+                            Ok(h_blocks[spin].clone())
                         };
                         if let Some(pairings) = &mut static_pairings {
                             pairings[alpha][beta][gamma][delta] +=
@@ -871,6 +1166,40 @@ pub(crate) fn gamma_tensor_open_shell(
                                 &signed_k.odd,
                                 component_legs[l],
                                 &signed_l.odd,
+                            )?;
+                        }
+                    }
+                    // The time-odd exchange per spin channel.
+                    if let Some(kernel) = time_odd_kernel {
+                        let charges: [&[f64]; 4] =
+                            std::array::from_fn(|slot| leg_charges[slot][axes[slot]].as_slice());
+                        let uu_q: [&[f64]; 6] = std::array::from_fn(|p| {
+                            let ((i, j), _) = SLOT_PAIRS[p];
+                            uu_charge_cache[&plan.uu_key(i, j, axes[i], axes[j])].as_slice()
+                        });
+                        for spin in 0..2 {
+                            let legs_odd: [&crate::response::time_odd_exchange::OddLeg; 4] =
+                                std::array::from_fn(|slot| &odd_legs[slot][axes[slot]][spin]);
+                            let uu_odd: [&crate::response::time_odd_exchange::OddUuBlock; 6] =
+                                std::array::from_fn(|p| {
+                                    let ((i, j), _) = SLOT_PAIRS[p];
+                                    &odd_uu_cache[&(i, j, axes[i], axes[j])][spin]
+                                });
+                            let variations: [(&crate::response::time_odd_exchange::OddLeg, &[f64]);
+                                3] = std::array::from_fn(|p| {
+                                let (legs, q) = &odd_variations[pair_of[p]];
+                                (&legs[spin], q.as_slice())
+                            });
+                            odd[spin] += crate::response::time_odd_exchange::gamma_correction(
+                                kernel,
+                                spin,
+                                potential,
+                                &generated.shell_charges,
+                                legs_odd,
+                                charges,
+                                uu_odd,
+                                uu_q,
+                                variations,
                             )?;
                         }
                     }
@@ -943,6 +1272,7 @@ mod tests {
     use crate::response::second_hyperpolarizability::{
         analytic_second_hyperpolarizability_applies, analytic_second_hyperpolarizability_scope,
     };
+    use crate::response::second_order::second_order_pair_response_unrestricted_at_frequency;
     use crate::response::second_order::signed_first_order_unrestricted;
 
     fn calculator() -> GxtbCalculator {

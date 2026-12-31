@@ -280,7 +280,7 @@ mod tests {
             }
         }
         // And the input must be UNCHANGED: a differencing routine that leaves a
-        // perturbation behind poisons every subsequent evaluation.
+        // perturbation behind enters every subsequent evaluation.
         for entry in implemented_classes() {
             let after = shifts.raw(entry.id).expect("class");
             assert!(

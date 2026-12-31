@@ -1,11 +1,11 @@
 
 elastic constants (clamped-ion) / Eh*bohr^-3 — ANALYTIC 2n+1 route: Voigt order xx yy zz yz xz xy (engineering shear), C_IJ = (1/V) d^2E/deps_I deps_J from the six strain CPHF solves, no finite difference in the value (--elastic-fd runs the stress-difference cross gate)
-    -2.39614e-3   -2.94551e-5   -2.70324e-5  -5.00883e-23  -7.98262e-22  -7.44480e-21
-    -2.94551e-5   -2.01400e-3   -2.54776e-5   2.35962e-21   4.91510e-23  -9.80423e-21
-    -2.70324e-5   -2.54776e-5   -1.68587e-3   2.40587e-21   4.72968e-21   2.15221e-22
-   -5.02222e-23   2.35951e-21   2.40578e-21    5.29895e-5  -8.21158e-23   5.95282e-23
-   -7.83102e-22   6.16398e-23   4.73989e-21  -8.21158e-23    5.87792e-5  -5.05736e-22
-   -7.45853e-21  -9.81554e-21   2.05970e-22   5.95282e-23  -5.05736e-22    5.88587e-5
+    -2.39614e-3   -2.94552e-5   -2.70323e-5  -4.38927e-23  -7.78618e-22  -7.34568e-21
+    -2.94552e-5   -2.01400e-3   -2.54776e-5   2.36054e-21   6.64740e-23  -9.80161e-21
+    -2.70323e-5   -2.54776e-5   -1.68587e-3   2.40783e-21   4.75488e-21   2.67765e-22
+   -4.38927e-23   2.36054e-21   2.40783e-21    5.29895e-5  -8.11206e-23   6.20238e-23
+   -7.78618e-22   6.64740e-23   4.75488e-21  -8.11206e-23    5.87792e-5  -5.02985e-22
+   -7.34568e-21  -9.80161e-21   2.67765e-22   6.20238e-23  -5.02985e-22    5.88587e-5
 elastic constants (clamped-ion) / GPa:
      -70.497     -0.867     -0.795     -0.000     -0.000     -0.000
       -0.867    -59.254     -0.750      0.000      0.000     -0.000
@@ -13,8 +13,8 @@ elastic constants (clamped-ion) / GPa:
       -0.000      0.000      0.000      1.559     -0.000      0.000
       -0.000      0.000      0.000     -0.000      1.729     -0.000
       -0.000     -0.000      0.000      0.000     -0.000      1.732
-bulk modulus (Voigt) = -6.955486e-4 Eh*bohr^-3 (-20.464 GPa)
-interchange asymmetry max |C_IJ - C_JI| = 8.809e-20 Eh*bohr^-3 (measured on the unsymmetrised 2n+1 assembly)
+bulk modulus (Voigt) = -6.955492e-4 Eh*bohr^-3 (-20.464 GPa)
+interchange asymmetry max |C_IJ - C_JI| = 6.776e-21 Eh*bohr^-3 (measured on the unsymmetrised 2n+1 assembly)
 diagnostic: Cauchy C12 - C44 = -2.426 GPa (central two-body only); Zener 2*C44/(C11-C12) = -0.045
 gxtb-rs explicit energy report
 unit.energy = Eh
@@ -42,13 +42,13 @@ fock_mfx = -1.105717663281
 onsite_ofx = 0.000000000000
 onsite_vsh = 0.000000000000
 d4srev = 0.000000000000
-dispersion = 0.000002878845
+dispersion = 0.000002889173
 external_field = 0.000000000000
-total = -2.911795945550
+total = -2.911795935222
 
 dipole_au = (not a property of a cell: Sum q_A r_A is the position operator, which under PBC is i d/dk. The macroscopic polarization is --berry-polarization, modulo its quantum; the per-atom response is --born-charges. A slab's vacuum-axis dipole and the tin-foil term it feeds are in the stack report under --scf-verbose)
 
 gradient
-   1   1.3736024735e-23   1.0927881861e-23   4.6811637205e-24
+   1     0.0000000000e0     0.0000000000e0     0.0000000000e0
 
-homo = -0.82536935 Eh (-22.4594 eV)
+homo = -0.82536937 Eh (-22.4594 eV)

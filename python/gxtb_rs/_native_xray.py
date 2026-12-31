@@ -26,10 +26,15 @@ def exafs(numbers, positions, absorber, s02, mean_free_path, **kwargs):
     own analytic Hessian at 'temperature' -- the mean-square RELATIVE
     displacement projected on each bond, over the Eckart-projected genuine
     modes. It is never defaulted to zero, because sigma^2 = 0 is the physical
-    claim of a rigid lattice at T = 0. A periodic cell must supply it (Periodic EXAFS Debye-Waller factors: the correct sigma^2 there is a Brillouin-zone integral).
+    claim of a rigid lattice at T = 0. In a crystal sigma^2 is a sum over the
+    phonons of the commensurate q grid 'qgrid' = (n1, n2, n3), from one
+    analytic supercell Hessian; a periodic cell takes 'qgrid' or
+    'sigma_squared'. Converge sigma^2 in the grid.
 
     'hessian' carries convergence and provenance for Debye-Waller factors
-    differentiated from the analytic Hessian. It is None with supplied values.
+    differentiated from the analytic molecular Hessian. It is None with
+    supplied values and for a cell, whose phonon verdict is in 'converged'
+    and 'warnings'.
 
     'r' is the transform coordinate, NOT a bond length: the scattering phase
     shifts every peak below the true half-path distance and this
@@ -38,6 +43,8 @@ def exafs(numbers, positions, absorber, s02, mean_free_path, **kwargs):
     cell = kwargs.pop("cell", None)
     if cell is not None:
         kwargs["cell"] = np.ascontiguousarray(cell, dtype=np.float64)
+    if kwargs.get("qgrid") is not None:
+        kwargs["qgrid"] = [int(n) for n in kwargs["qgrid"]]
     params = kwargs.pop("params", None)
     result = gxtb_rs.exafs(
         np.ascontiguousarray(numbers, dtype=np.int64),

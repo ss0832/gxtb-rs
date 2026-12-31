@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // This file is part of gxtb-rs.
-//! Full RPA (Casida) excitations. Under the frozen default convention
-//! (`THEORY.md` §2: zero antisymmetric exchange) `(A−B) = Δε` is DIAGONAL, so
-//! the non-Hermitian Casida problem reduces exactly to Casida's Hermitian
-//! form ([Casida, 1995](https://doi.org/10.1142/9789812830586_0005)):
+//! Full RPA (Casida) excitations.
+//!
+//! By default the exchange of an antisymmetric transition density is zero
+//! (`THEORY.md` §2), so `(A−B) = Δε` is DIAGONAL and the non-Hermitian Casida
+//! problem reduces exactly to Casida's Hermitian form
+//! ([Casida, 1995](https://doi.org/10.1142/9789812830586_0005)):
 //!
 //! ```text
 //!   Ω = Δ^½ (A+B) Δ^½,   Ω Z = ω² Z,
@@ -12,10 +14,20 @@
 //!                                   ⇒ ⟨X+Y|X−Y⟩ = 1)
 //! ```
 //!
+//! With `include_antisym_exchange` the operator `G = A−B = Δε + 2K_a` is not
+//! diagonal and has no square root without its dense matrix. The same roots
+//! follow from the product form
+//!
+//! ```text
+//!   (A+B) G u = ω² u,   uᵀGu = 1,
+//!   X−Y = √ω · u,   X+Y = ω^{−½} · G u,
+//! ```
+//!
+//! which is symmetric in the metric `G` of a stable reference.
+//!
 //! Nonpositive squared frequencies and positive squared frequencies whose
 //! sign is unresolved are reported as errors. Normalization requires a
-//! resolved positive frequency. The `include_antisym_exchange`
-//! research flag is TDA-only.
+//! resolved positive frequency.
 
 use crate::calculator::ElectronicState;
 use crate::error::{GxtbError, Result};
@@ -26,10 +38,11 @@ use crate::matrix::Matrix;
 
 use super::davidson::{DavidsonOptions, davidson_lowest};
 use super::kernel::{
-    apply_singlet_kernel, apply_triplet_kernel, project_occ_virt, split_symmetric_antisymmetric,
-    transition_density_from_amplitudes,
+    AntisymmetricExchange, apply_singlet_kernel, apply_triplet_kernel, project_occ_virt,
+    split_symmetric_antisymmetric, transition_density_from_amplitudes,
 };
-use super::tda::OvSpace;
+use super::metric_davidson::{MetricControls, MetricProblem};
+use super::tda::{OvSpace, add_antisymmetric_exchange};
 use super::{TdSpin, TdaEngineOptions};
 
 /// One converged RPA root in the flat ov layout.
@@ -49,18 +62,8 @@ pub(crate) struct RpaSolution {
     pub matvec_count: usize,
 }
 
-/// Generic Hermitian-Casida driver over a flat ov space with orbital-energy
-/// gaps `gaps` and the TDA coupling closure `coupling(flat) → P_ov[𝒦[D]]`.
-fn casida_hermitian_driver<F>(
-    gaps: &[f64],
-    coupling: &mut F,
-    engine: &TdaEngineOptions,
-) -> Result<RpaSolution>
-where
-    F: FnMut(&[f64]) -> Result<Vec<f64>>,
-{
-    let dim = gaps.len();
-    if dim == 0 {
+fn check_gaps(gaps: &[f64]) -> Result<()> {
+    if gaps.is_empty() {
         return Err(GxtbError::InvalidInput(
             "RPA: empty occupied-virtual excitation space".to_string(),
         ));
@@ -72,6 +75,21 @@ where
             )));
         }
     }
+    Ok(())
+}
+
+/// Generic Hermitian-Casida driver over a flat ov space with orbital-energy
+/// gaps `gaps` and the TDA coupling closure `coupling(flat) → P_ov[𝒦[D]]`.
+fn casida_hermitian_driver<F>(
+    gaps: &[f64],
+    coupling: &mut F,
+    engine: &TdaEngineOptions,
+) -> Result<RpaSolution>
+where
+    F: FnMut(&[f64]) -> Result<Vec<f64>>,
+{
+    let dim = gaps.len();
+    check_gaps(gaps)?;
     let sqrt_gaps: Vec<f64> = gaps.iter().map(|g| g.sqrt()).collect();
     let n_states = engine.n_states.min(dim);
     let block = (n_states + engine.block_buffer).min(dim);
@@ -190,6 +208,135 @@ where
     })
 }
 
+/// The roots of `(A+B) G u = ω² u` for a nondiagonal `G = A−B`: `even` applies
+/// `A+B` and `odd` applies `G`. The residual of a root is
+/// `‖Δ^½((A+B)Gu − ω²u)‖`, the residual of the Hermitian form when `G = Δ`.
+pub(crate) fn product_driver<E, O>(
+    gaps: &[f64],
+    even: E,
+    odd: O,
+    engine: &TdaEngineOptions,
+) -> Result<RpaSolution>
+where
+    E: FnMut(&[f64]) -> Result<Vec<f64>>,
+    O: FnMut(&[f64]) -> Result<Vec<f64>>,
+{
+    check_gaps(gaps)?;
+    let squares: Vec<f64> = gaps.iter().map(|gap| gap * gap).collect();
+    let solution = MetricProblem {
+        what: "RPA",
+        diagonal: &squares,
+        weight: gaps,
+        even,
+        metric: Some(odd),
+    }
+    .solve(MetricControls {
+        n_states: engine.n_states,
+        buffer: engine.block_buffer,
+        tolerance: engine.tolerance,
+        max_iterations: engine.max_iterations,
+        max_subspace: engine.max_subspace,
+    })?;
+    let mut max_residual = 0.0_f64;
+    let mut roots = Vec::with_capacity(solution.roots.len());
+    for root in solution.roots {
+        let (squared, residual) = (root.value, root.residual);
+        max_residual = max_residual.max(residual);
+        if !squared.is_finite() || !residual.is_finite() {
+            return Err(GxtbError::InvalidInput(
+                "RPA returned a nonfinite squared frequency".into(),
+            ));
+        }
+        if squared <= 0.0 {
+            return Err(GxtbError::InvalidInput(format!(
+                "RPA instability: ω² = {squared:.6e} ≤ 0 (the reference is unstable against this \
+                 excitation; TDA remains well-defined)"
+            )));
+        }
+        let scale = root
+            .vector
+            .vector
+            .iter()
+            .zip(gaps)
+            .fold(0.0_f64, |norm, (value, gap)| {
+                norm.hypot(gap.sqrt() * gap * gap * value)
+            });
+        let uncertainty = residual + 8.0 * f64::EPSILON * scale.max(squared);
+        if squared <= uncertainty {
+            return Err(GxtbError::InvalidInput(format!(
+                "RPA: unresolved positive ω² = {squared:.6e} Eh² (residual and cancellation bound \
+                 {uncertainty:.3e} Eh²)"
+            )));
+        }
+        let omega = squared.sqrt();
+        roots.push(RpaRoot {
+            omega,
+            xpy: root.vector.metric.iter().map(|v| v / omega.sqrt()).collect(),
+            xmy: root.vector.vector.iter().map(|v| v * omega.sqrt()).collect(),
+        });
+    }
+    // The iterations stop at the tolerance or fail. A complete diagonalization
+    // has the residual of rounding, which grows with the highest `ω²`; it is
+    // returned with the states.
+    Ok(RpaSolution {
+        roots,
+        iterations: solution.iterations,
+        max_residual,
+        matvec_count: solution.applications,
+    })
+}
+
+/// `P_ov 𝒦[D(V)]` of a closed shell: `(A + B) V = Δε·V + 2 P_ov 𝒦[D(V)]`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn coupling_restricted(
+    state: &ElectronicState,
+    potential: &mut GeneratedSccPotential,
+    options: &GeneratedScfOptions,
+    propagator: &OccVirtResponsePropagator,
+    space: &OvSpace,
+    spin: TdSpin,
+    flat: &[f64],
+) -> Result<Vec<f64>> {
+    let amplitudes = space.unflatten(flat, propagator.num_orbitals());
+    let density = transition_density_from_amplitudes(propagator, &amplitudes)?;
+    let kernel_ao = match spin {
+        TdSpin::Singlet => apply_singlet_kernel(state, potential, options, &density)?,
+        TdSpin::Triplet => apply_triplet_kernel(state, potential, &density)?,
+    };
+    Ok(space.flatten(&project_occ_virt(propagator, &kernel_ao)?))
+}
+
+/// [`coupling_restricted`] over the combined `α ⊕ β` space.
+pub(crate) fn coupling_unrestricted(
+    state: &ElectronicState,
+    potential: &mut GeneratedSccPotential,
+    options: &GeneratedScfOptions,
+    system: &UcphfSystem,
+    base: [&Matrix; 2],
+    spaces: [&OvSpace; 2],
+    flat: &[f64],
+) -> Result<Vec<f64>> {
+    let (alpha_flat, beta_flat) = flat.split_at(spaces[0].dim());
+    let x_alpha = spaces[0].unflatten(alpha_flat, system.alpha.num_orbitals());
+    let x_beta = spaces[1].unflatten(beta_flat, system.beta.num_orbitals());
+    let d_alpha = transition_density_from_amplitudes(&system.alpha, &x_alpha)?;
+    let d_beta = transition_density_from_amplitudes(&system.beta, &x_beta)?;
+    let (d_alpha_sym, _) = split_symmetric_antisymmetric(&d_alpha);
+    let (d_beta_sym, _) = split_symmetric_antisymmetric(&d_beta);
+    let (k_alpha, k_beta) = crate::hessian::cpscf_uhf::ucphf_analytic_kernel_apply(
+        state,
+        potential,
+        options,
+        base[0],
+        base[1],
+        &d_alpha_sym,
+        &d_beta_sym,
+    )?;
+    let mut out = spaces[0].flatten(&project_occ_virt(&system.alpha, &k_alpha)?);
+    out.extend(spaces[1].flatten(&project_occ_virt(&system.beta, &k_beta)?));
+    Ok(out)
+}
+
 /// Closed-shell RPA (singlet or triplet channel).
 pub(crate) fn rpa_excitations_engine(
     state: &ElectronicState,
@@ -199,23 +346,46 @@ pub(crate) fn rpa_excitations_engine(
     spin: TdSpin,
     engine: &TdaEngineOptions,
 ) -> Result<(RpaSolution, OvSpace)> {
-    if engine.include_antisym_exchange {
-        return Err(GxtbError::InvalidInput(
-            "RPA supports only the default (zero antisymmetric exchange) convention; \
-             include_antisym_exchange is TDA-only"
-                .to_string(),
-        ));
-    }
     let space = OvSpace::from_propagator(propagator);
-    let norb = propagator.num_orbitals();
-    let mut coupling = |flat: &[f64]| -> Result<Vec<f64>> {
-        let amplitudes = space.unflatten(flat, norb);
-        let density = transition_density_from_amplitudes(propagator, &amplitudes)?;
-        let kernel_ao = match spin {
-            TdSpin::Singlet => apply_singlet_kernel(state, potential, options, &density, false)?,
-            TdSpin::Triplet => apply_triplet_kernel(state, potential, &density, false)?,
+    if engine.include_antisym_exchange
+        && let Some(exchange) = AntisymmetricExchange::new(state, potential, options)?
+    {
+        // Both operators read the potential; the symmetric kernel needs it
+        // mutably.
+        let potential = std::cell::RefCell::new(potential);
+        let even = |flat: &[f64]| -> Result<Vec<f64>> {
+            let mut image = coupling_restricted(
+                state,
+                &mut potential.borrow_mut(),
+                options,
+                propagator,
+                &space,
+                spin,
+                flat,
+            )?;
+            for ((value, x), gap) in image.iter_mut().zip(flat).zip(&space.gaps) {
+                *value = 2.0 * *value + gap * x;
+            }
+            Ok(image)
         };
-        Ok(space.flatten(&project_occ_virt(propagator, &kernel_ao)?))
+        let odd = |flat: &[f64]| -> Result<Vec<f64>> {
+            let mut image: Vec<f64> = flat.iter().zip(&space.gaps).map(|(x, g)| x * g).collect();
+            add_antisymmetric_exchange(
+                &exchange,
+                &potential.borrow(),
+                propagator,
+                &space,
+                flat,
+                2.0,
+                &mut image,
+            )?;
+            Ok(image)
+        };
+        let solution = product_driver(&space.gaps, even, odd, engine)?;
+        return Ok((solution, space));
+    }
+    let mut coupling = |flat: &[f64]| {
+        coupling_restricted(state, potential, options, propagator, &space, spin, flat)
     };
     let solution = casida_hermitian_driver(&space.gaps, &mut coupling, engine)?;
     Ok((solution, space))
@@ -232,36 +402,57 @@ pub(crate) fn rpa_excitations_engine_uhf(
     base_beta: &Matrix,
     engine: &TdaEngineOptions,
 ) -> Result<(RpaSolution, OvSpace, OvSpace)> {
-    if engine.include_antisym_exchange {
-        return Err(GxtbError::InvalidInput(
-            "RPA supports only the default (zero antisymmetric exchange) convention".to_string(),
-        ));
-    }
     let alpha_space = OvSpace::from_propagator(&system.alpha);
     let beta_space = OvSpace::from_propagator(&system.beta);
     let mut gaps = alpha_space.gaps.clone();
     gaps.extend_from_slice(&beta_space.gaps);
-    let alpha_dim = alpha_space.dim();
-    let mut coupling = |flat: &[f64]| -> Result<Vec<f64>> {
-        let (alpha_flat, beta_flat) = flat.split_at(alpha_dim);
-        let x_alpha = alpha_space.unflatten(alpha_flat, system.alpha.num_orbitals());
-        let x_beta = beta_space.unflatten(beta_flat, system.beta.num_orbitals());
-        let d_alpha = transition_density_from_amplitudes(&system.alpha, &x_alpha)?;
-        let d_beta = transition_density_from_amplitudes(&system.beta, &x_beta)?;
-        let (d_alpha_sym, _) = split_symmetric_antisymmetric(&d_alpha);
-        let (d_beta_sym, _) = split_symmetric_antisymmetric(&d_beta);
-        let (k_alpha, k_beta) = crate::hessian::cpscf_uhf::ucphf_analytic_kernel_apply(
+    if engine.include_antisym_exchange
+        && let Some(exchange) = AntisymmetricExchange::new(state, potential, options)?
+    {
+        let potential = std::cell::RefCell::new(potential);
+        let even = |flat: &[f64]| -> Result<Vec<f64>> {
+            let mut image = coupling_unrestricted(
+                state,
+                &mut potential.borrow_mut(),
+                options,
+                system,
+                [base_alpha, base_beta],
+                [&alpha_space, &beta_space],
+                flat,
+            )?;
+            for ((value, x), gap) in image.iter_mut().zip(flat).zip(&gaps) {
+                *value = 2.0 * *value + gap * x;
+            }
+            Ok(image)
+        };
+        let odd = |flat: &[f64]| -> Result<Vec<f64>> {
+            let mut image: Vec<f64> = flat.iter().zip(&gaps).map(|(x, g)| x * g).collect();
+            let potential = potential.borrow();
+            let (alpha_flat, beta_flat) = flat.split_at(alpha_space.dim());
+            let (alpha, beta) = image.split_at_mut(alpha_space.dim());
+            for (propagator, space, flat, image) in [
+                (&system.alpha, &alpha_space, alpha_flat, alpha),
+                (&system.beta, &beta_space, beta_flat, beta),
+            ] {
+                add_antisymmetric_exchange(
+                    &exchange, &potential, propagator, space, flat, 2.0, image,
+                )?;
+            }
+            Ok(image)
+        };
+        let solution = product_driver(&gaps, even, odd, engine)?;
+        return Ok((solution, alpha_space, beta_space));
+    }
+    let mut coupling = |flat: &[f64]| {
+        coupling_unrestricted(
             state,
             potential,
             options,
-            base_alpha,
-            base_beta,
-            &d_alpha_sym,
-            &d_beta_sym,
-        )?;
-        let mut out = alpha_space.flatten(&project_occ_virt(&system.alpha, &k_alpha)?);
-        out.extend(beta_space.flatten(&project_occ_virt(&system.beta, &k_beta)?));
-        Ok(out)
+            system,
+            [base_alpha, base_beta],
+            [&alpha_space, &beta_space],
+            flat,
+        )
     };
     let solution = casida_hermitian_driver(&gaps, &mut coupling, engine)?;
     Ok((solution, alpha_space, beta_space))
@@ -270,10 +461,141 @@ pub(crate) fn rpa_excitations_engine_uhf(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::response::metric_davidson::dot;
+    use crate::scf::generalized_symmetric_eigen;
     use crate::calculator::GxtbCalculator;
     use crate::molecule::{Atom, Molecule};
     use crate::parameters::ParameterStore;
-    use crate::scf::generalized_symmetric_eigen;
+
+    /// A symmetric positive definite matrix with a controlled spectrum.
+    fn dressed(gaps: &[f64], seed: u64, strength: f64, blocks: usize) -> Matrix {
+        let dim = gaps.len();
+        let mut state = seed;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state as f64 / u64::MAX as f64) - 0.5
+        };
+        let mut matrix = Matrix::zeros(dim, dim);
+        for row in 0..dim {
+            for column in row..dim {
+                let value = strength * next();
+                if row % blocks == column % blocks {
+                    matrix[(row, column)] = value;
+                    matrix[(column, row)] = value;
+                }
+            }
+            matrix[(row, row)] += gaps[row];
+        }
+        matrix
+    }
+
+    /// The pairs `X ± Y` satisfy both equations and the metric condition.
+    #[test]
+    fn the_product_form_solves_the_paired_equations() {
+        let dim = 60;
+        let gaps: Vec<f64> = (0..dim).map(|k| 0.3 + 0.02 * k as f64).collect();
+        let plus = dressed(&gaps, 11, 0.02, 1);
+        let minus = dressed(&gaps, 29, 0.02, 1);
+        for max_subspace in [1, dim] {
+            let engine = TdaEngineOptions {
+                n_states: 4,
+                tolerance: 1.0e-10,
+                max_iterations: 200,
+                max_subspace,
+                block_buffer: 3,
+                include_antisym_exchange: true,
+            };
+            let solution =
+                product_driver(&gaps, |v| plus.mul_vec(v), |v| minus.mul_vec(v), &engine).unwrap();
+            for root in &solution.roots {
+                let sum = plus.mul_vec(&root.xpy).unwrap();
+                let difference = minus.mul_vec(&root.xmy).unwrap();
+                for k in 0..dim {
+                    assert!((sum[k] - root.omega * root.xmy[k]).abs() < 1.0e-9);
+                    assert!((difference[k] - root.omega * root.xpy[k]).abs() < 1.0e-9);
+                }
+                assert!((dot(&root.xpy, &root.xmy) - 1.0).abs() < 1.0e-10);
+            }
+        }
+    }
+
+    /// With a diagonal `A − B` the product form is the Hermitian one.
+    #[test]
+    fn the_product_form_reduces_to_the_hermitian_form() {
+        let dim = 60;
+        let gaps: Vec<f64> = (0..dim).map(|k| 0.2 + 0.013 * k as f64).collect();
+        let plus = dressed(&gaps, 5, 0.03, 1);
+        let mut engine = TdaEngineOptions {
+            n_states: 5,
+            tolerance: 1.0e-9,
+            max_iterations: 200,
+            max_subspace: 40,
+            block_buffer: 3,
+            include_antisym_exchange: false,
+        };
+        let hermitian = casida_hermitian_driver(
+            &gaps,
+            &mut |v: &[f64]| {
+                let mut image = plus.mul_vec(v)?;
+                for ((image, v), gap) in image.iter_mut().zip(v).zip(&gaps) {
+                    *image = 0.5 * (*image - gap * v);
+                }
+                Ok(image)
+            },
+            &engine,
+        )
+        .unwrap();
+        for max_subspace in [40, dim] {
+            engine.max_subspace = max_subspace;
+            let product = product_driver(
+                &gaps,
+                |v| plus.mul_vec(v),
+                |v| Ok(v.iter().zip(&gaps).map(|(v, gap)| v * gap).collect()),
+                &engine,
+            )
+            .unwrap();
+            for (a, b) in product.roots.iter().zip(&hermitian.roots) {
+                assert!((a.omega - b.omega).abs() < 1.0e-12);
+                let sign = dot(&a.xpy, &b.xmy).signum();
+                for (x, y) in a.xpy.iter().zip(&b.xpy).chain(a.xmy.iter().zip(&b.xmy)) {
+                    assert!((x - sign * y).abs() < 1.0e-6);
+                }
+            }
+        }
+    }
+
+    /// An even operator that is not positive has its own message.
+    #[test]
+    fn the_product_form_names_an_unstable_even_operator() {
+        let dim = 50;
+        let gaps: Vec<f64> = (0..dim).map(|k| 0.2 + 0.01 * k as f64).collect();
+        for max_subspace in [1, dim] {
+            for (lowest, message) in [(-0.1, "RPA instability: ω²"), (0.0, "RPA")] {
+                let mut values = gaps.clone();
+                values[1] = lowest;
+                let engine = TdaEngineOptions {
+                    n_states: 3,
+                    tolerance: 1.0e-9,
+                    max_iterations: 100,
+                    max_subspace,
+                    block_buffer: 3,
+                    include_antisym_exchange: true,
+                };
+                let error = product_driver(
+                    &gaps,
+                    |v| Ok(v.iter().zip(&values).map(|(v, value)| v * value).collect()),
+                    |v| Ok(v.iter().zip(&gaps).map(|(v, gap)| v * gap).collect()),
+                    &engine,
+                )
+                .err()
+                .expect("an unstable reference")
+                .to_string();
+                assert!(error.contains(message), "{lowest}: {error}");
+            }
+        }
+    }
 
     #[test]
     fn casida_finds_the_lowest_frequency_outside_the_orbital_gap_guess() {
@@ -506,11 +828,10 @@ mod tests {
                             &mut generated.scc_potential,
                             &options,
                             &density,
-                            false,
                         )
                         .expect("kernel"),
                         TdSpin::Triplet => {
-                            apply_triplet_kernel(state, &generated.scc_potential, &density, false)
+                            apply_triplet_kernel(state, &generated.scc_potential, &density)
                                 .expect("kernel")
                         }
                     }

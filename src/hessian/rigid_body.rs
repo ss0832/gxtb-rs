@@ -79,7 +79,7 @@
 //! `O(1)` (nonlinear: nothing dropped) or `O(1/√ε) ≈ 10⁸` (linear molecule,
 //! single atom), so ANY cut spanning `[10⁻¹⁴, 10⁻²]·I_max` returns the same
 //! rank. A rank decision whose gap is small is a degenerate fixture, and
-//! [`harmonic_modes`] says so in its warnings instead of pretending.
+//! [`harmonic_modes`] says so in its warnings instead of claiming otherwise.
 //!
 //! # Periodic cells have no rotational subspace
 //!
@@ -364,7 +364,7 @@ pub fn translation_sum_rule_residual(hessian: &Matrix, atoms: usize) -> f64 {
                 for other in 0..atoms {
                     sum += hessian[(row, 3 * other + beta)];
                 }
-                // total_cmp, not f64::max: a NaN entry must POISON the
+                // total_cmp, not f64::max: a NaN entry must carry through to the
                 // measurement instead of being swallowed.
                 if sum.abs().total_cmp(&worst).is_gt() {
                     worst = sum.abs();

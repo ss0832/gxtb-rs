@@ -72,7 +72,7 @@
 //!
 //! so `⟨0|μ̂|n⟩ = −d` and `⟨n|m̂|0⟩ = −(1/2c)(−i ℓ) = +i ℓ/(2c)` — the magnetic
 //! transition moment is purely IMAGINARY, and [`EcdState::magnetic_dipole`]
-//! stores its imaginary part `ℓ/(2c)` rather than pretending it is real.
+//! stores its imaginary part `ℓ/(2c)` rather than stating that it is real.
 //!
 //! # The two gauges
 //!
@@ -151,13 +151,9 @@
 //!
 //! # What is refused, by name
 //!
-//! - **Periodic input**: a typed [`crate::error::GxtbError::NotImplemented`]
-//!   naming PBC orbital magnetization. Under PBC the position operator is `i ∂/∂k`, so both
-//!   the length-gauge electric moment and the `(r − O)` weight of `L̂` need the
-//!   covariant construction of design §8.4 — the crate's periodic TD already
-//!   zeroes the length-gauge dipole for this reason, and a rotatory strength
-//!   built on a zeroed moment would be a silent zero, exactly what the
-//!   [`crate::magnetic`] honesty rule forbids.
+//! - **Periodic input** to the moment layer: [`crate::error::GxtbError::InvalidInput`].
+//!   It contracts `r` and `(r − O) × p` about one origin, and a crystal has
+//!   none. [`td_ecd_giao_with_options`] serves a periodic insulator.
 //! - **Triplet excitations**: `R_n ≡ 0` by SPIN selection, not by deferral —
 //!   `r̂` and `L̂` are spin-free, so `⟨0|r̂|³n⟩ = ⟨0|L̂|³n⟩ = 0`. It is reported
 //!   as a message, and the zeros are the correct answer.
@@ -330,7 +326,7 @@ pub fn td_ecd(
     if molecule.cell().is_some() {
         return Err(periodic_refusal());
     }
-    let mut options = scf_options.clone();
+    let mut options = crate::nn::path::fitted(scf_options, molecule)?;
     options.include_derivative_buffers = false;
     let mut generated = calculator.generate_scf_state(molecule, options.clone())?;
     td_ecd_from_state(&mut generated, &options, td, ecd)
@@ -353,7 +349,7 @@ pub fn td_ecd_from_state(
     Ok((td_result, spectrum))
 }
 
-/// One pole of the London-basis RPA length-gauge ECD spectrum.
+/// One pole of the London-basis length-gauge ECD spectrum.
 #[derive(Clone, Debug)]
 pub struct GiaoEcdState {
     /// Vertical excitation energy in hartree.
@@ -370,13 +366,36 @@ pub struct GiaoEcdState {
     pub rotatory_length_giao: f64,
     /// Rotatory strength in 10^-40 esu^2 cm^2.
     pub rotatory_length_giao_cgs: f64,
+    /// Coefficient of the negative energy derivative of the line shape, in
+    /// (e bohr)^2 hartree. A crystal has it where a wave vector splits a
+    /// degenerate level to first order; it is zero in a molecule.
+    pub rotatory_derivative: f64,
 }
 
-/// Length-gauge London ECD with the residual of the original RPA equations.
+impl GiaoEcdState {
+    pub(in crate::magnetic) fn new(omega: f64, electric_dipole: [f64; 3], magnetic_vertex: [f64; 3]) -> Self {
+        let rotatory = dot(&electric_dipole, &magnetic_vertex);
+        Self {
+            omega,
+            omega_ev: omega * HARTREE_TO_EV,
+            oscillator_strength: (2.0 / 3.0) * omega * dot(&electric_dipole, &electric_dipole),
+            electric_dipole,
+            magnetic_vertex,
+            rotatory_length_giao: rotatory,
+            rotatory_length_giao_cgs: rotatory * ROTATORY_AU_TO_CGS_1E40,
+            rotatory_derivative: 0.0,
+        }
+    }
+}
+
+/// Length-gauge London ECD with the residual of the original pole equations.
 #[derive(Clone, Debug)]
 pub struct GiaoEcdSpectrum {
-    /// The restricted singlet or collinear spin-conserving reference.
+    /// The restricted singlet or triplet, or the collinear spin-conserving
+    /// excitation sector.
     pub reference: &'static str,
+    /// The variational RPA or its Tamm-Dancoff part.
+    pub method: TdMethod,
     /// The phase model of the Gaussian magnetic perturbation.
     pub phase_model: &'static str,
     pub states: Vec<GiaoEcdState>,
@@ -393,34 +412,47 @@ pub(crate) fn validate_giao_request(molecule: &Molecule, td: &TdOptions) -> Resu
                 .into(),
         ));
     }
-    if molecule.cell().is_some()
-        || td.method != TdMethod::Rpa
-        || td.spin != TdSpin::Singlet
+    if td.spin == TdSpin::Triplet && molecule.spin_multiplicity() > 1 {
+        return Err(unrestricted_triplet_refusal());
+    }
+    Ok(())
+}
+
+fn unrestricted_triplet_refusal() -> GxtbError {
+    GxtbError::InvalidInput(
+        "London-orbital ECD: spin selection applies to closed-shell references; an unrestricted \
+         reference returns spin-conserving excitations (leave spin at the singlet default)"
+            .into(),
+    )
+}
+
+/// Every matrix of a crystal is written in the bonds of orbital pairs, which
+/// only the pair-midpoint phase allows.
+pub(crate) fn validate_giao_phase(
+    molecule: &Molecule,
+    phase: crate::magnetic::field::LondonPhaseModel,
+) -> Result<()> {
+    if molecule.cell().is_some() && phase != crate::magnetic::field::LondonPhaseModel::PairMidpoint
     {
-        return Err(GxtbError::NotImplemented {
-            feature: "London-orbital ECD requires molecular spin-conserving RPA".into(),
-            stage: "London-orbital ECD for other reference or excitation sectors".into(),
-        });
+        return Err(GxtbError::InvalidInput(
+            "London-orbital ECD of a crystal uses the pair-midpoint phase; the full-operator \
+             phase is a molecular model"
+                .into(),
+        ));
     }
     Ok(())
 }
 
 fn validate_giao_options(options: &GeneratedScfOptions) -> Result<()> {
-    if options.magnetic_field.is_some()
-        || options.electric_field.is_some_and(|f| f != [0.0; 3])
-        || options.solvation.is_some()
-        || options.scf.dc.is_some()
-        || options.resolved_electronic_kt() != 0.0
-    {
-        return Err(GxtbError::NotImplemented {
-            feature: "London-orbital ECD needs a field-free, integer-occupation gas-phase reference".into(),
-            stage: "London-orbital ECD for other reference or excitation sectors".into(),
-        });
+    if options.magnetic_field.is_some() || options.scf.dc.is_some() {
+        return Err(GxtbError::InvalidInput(
+            "London-orbital ECD needs global molecular orbitals at zero magnetic field".into(),
+        ));
     }
     Ok(())
 }
 
-/// Solve the molecular pair-midpoint London RPA with standard parameters.
+/// Solve the pair-midpoint London ECD with standard parameters.
 pub fn td_ecd_giao(molecule: &Molecule, td: &TdOptions) -> Result<GiaoEcdSpectrum> {
     validate_giao_request(molecule, td)?;
     let calculator =
@@ -428,7 +460,8 @@ pub fn td_ecd_giao(molecule: &Molecule, td: &TdOptions) -> Result<GiaoEcdSpectru
     td_ecd_giao_with_options(&calculator, molecule, &GeneratedScfOptions::default(), td)
 }
 
-/// Solve the molecular London RPA with explicit SCF settings.
+/// Solve the London ECD with explicit SCF settings. A periodic insulator gives
+/// its vertical excitations on the SCF mesh, per primitive cell.
 pub fn td_ecd_giao_with_options(
     calculator: &GxtbCalculator,
     molecule: &Molecule,
@@ -436,7 +469,11 @@ pub fn td_ecd_giao_with_options(
     td: &TdOptions,
 ) -> Result<GiaoEcdSpectrum> {
     td_ecd_giao_with_phase(
-        calculator, molecule, scf, td, crate::magnetic::field::LondonPhaseModel::PairMidpoint,
+        calculator,
+        molecule,
+        scf,
+        td,
+        crate::magnetic::field::LondonPhaseModel::PairMidpoint,
     )
 }
 
@@ -446,11 +483,14 @@ pub(crate) fn apply_london_ecd_reference_mixer(
     options: &mut GeneratedScfOptions,
 ) {
     if molecule.spin_multiplicity() > 1 || options.force_unrestricted {
-        options.scf.mixer.get_or_insert(crate::accel::MixerKind::Cdiis);
+        options
+            .scf
+            .mixer
+            .get_or_insert(crate::accel::MixerKind::Cdiis);
     }
 }
 
-/// Solve molecular length-gauge ECD with the requested London phase model.
+/// Solve length-gauge ECD with the requested London phase model.
 pub fn td_ecd_giao_with_phase(
     calculator: &GxtbCalculator,
     molecule: &Molecule,
@@ -459,6 +499,7 @@ pub fn td_ecd_giao_with_phase(
     phase: crate::magnetic::field::LondonPhaseModel,
 ) -> Result<GiaoEcdSpectrum> {
     validate_giao_request(molecule, td)?;
+    validate_giao_phase(molecule, phase)?;
     validate_giao_options(scf)?;
     let mut options = scf.clone();
     options.include_derivative_buffers = false;
@@ -467,23 +508,31 @@ pub fn td_ecd_giao_with_phase(
     td_ecd_giao_from_state_with_phase(&mut state, td, phase)
 }
 
-/// London ECD on an existing restricted or collinear molecular SCF reference.
+/// London ECD on an existing restricted or collinear SCF reference.
 pub fn td_ecd_giao_from_state(
     state: &mut GeneratedScfState,
     td: &TdOptions,
 ) -> Result<GiaoEcdSpectrum> {
-    td_ecd_giao_from_state_with_phase(state, td, crate::magnetic::field::LondonPhaseModel::PairMidpoint)
+    td_ecd_giao_from_state_with_phase(
+        state,
+        td,
+        crate::magnetic::field::LondonPhaseModel::PairMidpoint,
+    )
 }
 
-/// Resolve the requested London representation using an existing molecular state.
+/// Resolve the requested London representation using an existing state.
 pub fn td_ecd_giao_from_state_with_phase(
     state: &mut GeneratedScfState,
     td: &TdOptions,
     phase: crate::magnetic::field::LondonPhaseModel,
 ) -> Result<GiaoEcdSpectrum> {
     validate_giao_request(&state.scc_potential.molecule, td)?;
+    validate_giao_phase(&state.scc_potential.molecule, phase)?;
     validate_giao_options(&state.scc_options)?;
     crate::calculator::require_converged_probe(state, "London-orbital ECD")?;
+    if state.unrestricted_scf.is_some() && td.spin == TdSpin::Triplet {
+        return Err(unrestricted_triplet_refusal());
+    }
     if state.unrestricted_scf.is_none()
         && state
             .electronic_state
@@ -493,6 +542,9 @@ pub fn td_ecd_giao_from_state_with_phase(
         return Err(GxtbError::InvalidInput(
             "London-orbital ECD requires paired electrons in a restricted reference".into(),
         ));
+    }
+    if state.scc_potential.molecule.cell().is_some() {
+        return crate::magnetic::periodic::cell_rotatory_strengths(state, td);
     }
     london_rpa::spectrum(state, td, phase)
 }
@@ -528,13 +580,14 @@ pub fn rotatory_strengths(
 
 fn validate_moment_layout(td: &TdResult, dimension: usize) -> Result<()> {
     for (index, state) in td.states.iter().enumerate() {
-        let actual = state.amplitudes.len();
-        if actual != dimension {
-            return Err(GxtbError::DimensionMismatch {
-                context: format!("ECD transition amplitudes for root {}", index + 1),
-                expected: format!("{dimension} occupied–virtual entries"),
-                actual: format!("{actual} entries"),
-            });
+        for actual in [state.amplitudes.len(), state.velocity_amplitudes.len()] {
+            if actual != dimension {
+                return Err(GxtbError::DimensionMismatch {
+                    context: format!("ECD transition amplitudes for root {}", index + 1),
+                    expected: format!("{dimension} occupied–virtual entries"),
+                    actual: format!("{actual} entries"),
+                });
+            }
         }
     }
     Ok(())
@@ -571,14 +624,13 @@ fn spectrum_from_contractions(
 
     let mut states = Vec::with_capacity(td.states.len());
     for td_state in &td.states {
-        let velocity_amplitudes = velocity_amplitudes(td_state, td.method, &contractions.gaps);
         let mut w = [0.0; 3];
         let mut l = [0.0; 3];
         if spin_allowed {
             for axis in 0..3 {
                 let mut acc_v = 0.0;
                 let mut acc_l = 0.0;
-                for (k, amplitude) in velocity_amplitudes.iter().enumerate() {
+                for (k, amplitude) in td_state.velocity_amplitudes.iter().enumerate() {
                     acc_v += amplitude * contractions.velocity[axis][k];
                     acc_l += amplitude * contractions.angular[axis][k];
                 }
@@ -676,27 +728,8 @@ fn spectrum_from_contractions(
     })
 }
 
-/// The velocity-type (anti-Hermitian) amplitude vector of one TD state: `X`
-/// for TDA, `X − Y` for RPA (`TdState::amplitudes` stores `X + Y`, and
-/// `(A − B)` is diagonal by convention, so `X − Y = ω·Δε⁻¹·(X + Y)`
-/// elementwise).
-fn velocity_amplitudes(
-    td_state: &crate::response::TdState,
-    method: TdMethod,
-    gaps: &[f64],
-) -> Vec<f64> {
-    match method {
-        TdMethod::Tda => td_state.amplitudes.clone(),
-        TdMethod::Rpa => td_state
-            .amplitudes
-            .iter()
-            .zip(gaps.iter())
-            .map(|(xpy, gap)| td_state.omega * xpy / gap)
-            .collect(),
-    }
-}
-
 mod london_rpa;
+pub(in crate::magnetic) use london_rpa::triplet_roots;
 
 /// The original single-kernel London ECD prototype and its covariance tests.
 #[cfg(test)]
@@ -713,8 +746,6 @@ pub(crate) mod london {
         pub(crate) scale: f64,
         /// Flat-space dimension.
         pub(crate) dim: usize,
-        /// `Δε` per flat index (for the RPA `X − Y`).
-        pub(crate) gaps: Vec<f64>,
         /// `gradient[axis][k] = G_{ai,axis}` of theory (22.1), WITHOUT the
         /// metric-density exchange image (the reading whose sector operator is
         /// the crate's RPA `A − B = Δε`).
@@ -811,7 +842,6 @@ pub(crate) mod london {
         let mut out = GiaoContractions {
             scale: std::f64::consts::SQRT_2,
             dim: space.dim(),
-            gaps: space.gaps.clone(),
             gradient: std::array::from_fn(|_| Vec::new()),
             dipole: std::array::from_fn(|_| Vec::new()),
         };
@@ -866,13 +896,10 @@ pub(crate) mod london {
             &[&system.alpha, &system.beta],
             false,
         )?;
-        let mut gaps = alpha_space.gaps.clone();
-        gaps.extend_from_slice(&beta_space.gaps);
         let dipole = london_dipole_matrices(&generated.scc_potential)?;
         let mut out = GiaoContractions {
             scale: 1.0,
             dim: alpha_space.dim() + beta_space.dim(),
-            gaps,
             gradient: std::array::from_fn(|_| Vec::new()),
             dipole: std::array::from_fn(|_| Vec::new()),
         };
@@ -920,7 +947,7 @@ pub(crate) mod london {
         let inverse_two_c = 0.5 / SPEED_OF_LIGHT_AU;
         let mut out = Vec::with_capacity(td.states.len());
         for td_state in &td.states {
-            let amplitudes = velocity_amplitudes(td_state, td.method, &giao.gaps);
+            let amplitudes = &td_state.velocity_amplitudes;
             let mut l = [0.0; 3];
             let mut d_london = [0.0; 3];
             if spin_allowed {
@@ -955,9 +982,6 @@ struct Contractions {
     scale: f64,
     /// Flat-space dimension (`n_occ·n_virt`, α block then β block).
     dim: usize,
-    /// `Δε` per flat index — the elementwise `(A−B)` that turns `X+Y` into
-    /// `X−Y` for RPA.
-    gaps: Vec<f64>,
     /// `v_ov[axis][k] = ⟨a|∂_axis|i⟩`.
     velocity: [Vec<f64>; 3],
     /// `angular[axis][k] = (CᵀM_axis C)_{ai}`.
@@ -988,7 +1012,6 @@ fn restricted_contractions(
     let mut out = Contractions {
         scale: std::f64::consts::SQRT_2,
         dim: space.dim(),
-        gaps: space.gaps.clone(),
         velocity: std::array::from_fn(|_| Vec::new()),
         angular: std::array::from_fn(|_| Vec::new()),
     };
@@ -1024,12 +1047,9 @@ fn unrestricted_contractions(
     let system = UcphfSystem::from_converged(alpha_fock, beta_fock, overlap, na, nb)?;
     let alpha_space = OvSpace::from_propagator(&system.alpha);
     let beta_space = OvSpace::from_propagator(&system.beta);
-    let mut gaps = alpha_space.gaps.clone();
-    gaps.extend_from_slice(&beta_space.gaps);
     let mut out = Contractions {
         scale: 1.0,
         dim: alpha_space.dim() + beta_space.dim(),
-        gaps,
         velocity: std::array::from_fn(|_| Vec::new()),
         angular: std::array::from_fn(|_| Vec::new()),
     };
@@ -1052,21 +1072,14 @@ fn missing(what: &str) -> GxtbError {
     GxtbError::InvalidInput(format!("ecd requires the {what} on the converged state"))
 }
 
-/// design §8.4 / PBC orbital magnetization: no rotatory strength under PBC, as a TYPED refusal.
-///
-/// `pub(crate)` so the CLI can front it beside its other periodic cross-flag
-/// checks — the refusal a user sees must NAME the stage, and re-typing the
-/// message there would let the two drift.
+/// The moment layer needs `r` and `(r − O) × p` of a finite system. The CLI
+/// fronts this refusal beside its other periodic checks.
 pub(crate) fn periodic_refusal() -> GxtbError {
-    GxtbError::NotImplemented {
-        feature: "ECD rotatory strengths under periodic boundary conditions (the length-gauge \
-                  position operator is i d/dk, and the (r - O) weight of L needs the same \
-                  covariant construction; the crate's periodic TD already zeroes the \
-                  length-gauge dipole, so R would be a silent zero)"
-            .to_string(),
-        stage: "PBC orbital magnetization (design §8.4, the periodic position operator)"
-            .to_string(),
-    }
+    GxtbError::InvalidInput(
+        "these ECD rotatory strengths contract the position and the angular momentum about one \
+         origin, which a crystal does not have; use the London ECD (td_ecd_giao, --td-ecd-giao)"
+            .into(),
+    )
 }
 
 #[cfg(test)]
@@ -1122,14 +1135,19 @@ mod tests {
             method,
             unrestricted: false,
             spin: TdSpin::Singlet,
-            states: (0..2).map(|root| crate::response::TdState {
-                omega: 0.5,
-                transition_dipole: dipoles[root],
-                oscillator_strength: 0.0,
-                oscillator_strength_velocity: 0.0,
-                dominant: vec![],
-                amplitudes: (0..3).map(|i| if i==root {1.0} else {0.0}).collect(),
-            }).collect(),
+            states: (0..2)
+                .map(|root| crate::response::TdState {
+                    omega: 0.5,
+                    transition_dipole: dipoles[root],
+                    oscillator_strength: 0.0,
+                    oscillator_strength_velocity: 0.0,
+                    dominant: vec![],
+                    amplitudes: (0..3).map(|i| if i == root { 1.0 } else { 0.0 }).collect(),
+                    velocity_amplitudes: (0..3)
+                        .map(|i| if i == root { 1.0 } else { 0.0 })
+                        .collect(),
+                })
+                .collect(),
             iterations: 0,
             max_residual: 0.0,
             matvec_count: 0,
@@ -1144,9 +1162,16 @@ mod tests {
         Contractions {
             scale: 1.0,
             dim: 3,
-            gaps: vec![0.5, 0.5, 1.0],
-            angular: [vec![1.0, 0.0, 0.2], vec![0.0, 1.0, -0.1], vec![1.0, 1.0, 0.3]],
-            velocity: [vec![0.2, 0.1, 0.3], vec![-0.1, 0.3, -0.2], vec![0.4, -0.2, 0.1]],
+            angular: [
+                vec![1.0, 0.0, 0.2],
+                vec![0.0, 1.0, -0.1],
+                vec![1.0, 1.0, 0.3],
+            ],
+            velocity: [
+                vec![0.2, 0.1, 0.3],
+                vec![-0.1, 0.3, -0.2],
+                vec![0.4, -0.2, 0.1],
+            ],
         }
     }
 
@@ -1154,20 +1179,40 @@ mod tests {
     fn each_ecd_root_must_match_the_transition_space_before_contraction() {
         let contractions = moment_contractions_fixture();
         for method in [TdMethod::Tda, TdMethod::Rpa] {
-            let valid = td_moment_fixture(method, [[1.0,0.0,0.0],[0.0,1.0,0.0]]);
-            let result = spectrum_from_contractions(&valid, 1e-9, &EcdOptions::default(), &contractions).unwrap();
+            let valid = td_moment_fixture(method, [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]);
+            let result =
+                spectrum_from_contractions(&valid, 1e-9, &EcdOptions::default(), &contractions)
+                    .unwrap();
             assert_eq!(result.states.len(), 2);
-            assert!(result.states.iter().all(|state| state.rotatory_length != 0.0));
+            assert!(
+                result
+                    .states
+                    .iter()
+                    .all(|state| state.rotatory_length != 0.0)
+            );
             for root in 0..2 {
                 for length in [2, 4] {
                     let mut bad = valid.clone();
                     bad.states[root].amplitudes.resize(length, 0.25);
-                    let error = spectrum_from_contractions(&bad, 1e-9, &EcdOptions::default(), &contractions).unwrap_err();
-                    let GxtbError::DimensionMismatch {context, expected, actual} = error else {
+                    let error = spectrum_from_contractions(
+                        &bad,
+                        1e-9,
+                        &EcdOptions::default(),
+                        &contractions,
+                    )
+                    .unwrap_err();
+                    let GxtbError::DimensionMismatch {
+                        context,
+                        expected,
+                        actual,
+                    } = error
+                    else {
                         panic!("unexpected error {error}");
                     };
-                    assert!(context.ends_with(&format!("root {}",root+1)));
-                    assert!(expected.starts_with("3 ") && actual.starts_with(&format!("{length} ")));
+                    assert!(context.ends_with(&format!("root {}", root + 1)));
+                    assert!(
+                        expected.starts_with("3 ") && actual.starts_with(&format!("{length} "))
+                    );
                 }
             }
         }
@@ -1181,23 +1226,36 @@ mod tests {
         let mut length_error = 0.0_f64;
         let mut velocity_error = 0.0_f64;
         let baseline = td_moment_fixture(TdMethod::Tda, dipoles);
-        for rotation in [[[1.0,0.0],[0.0,1.0]], [[0.6,-0.8],[0.8,0.6]], [[0.0,-1.0],[1.0,0.0]]] {
+        for rotation in [
+            [[1.0, 0.0], [0.0, 1.0]],
+            [[0.6, -0.8], [0.8, 0.6]],
+            [[0.0, -1.0], [1.0, 0.0]],
+        ] {
             let mut td = baseline.clone();
             for (root, weights) in rotation.into_iter().enumerate() {
-                let component = |i: usize| weights[0]*dipoles[0][i] + weights[1]*dipoles[1][i];
+                let component = |i: usize| weights[0] * dipoles[0][i] + weights[1] * dipoles[1][i];
                 td.states[root].transition_dipole = std::array::from_fn(component);
-                td.states[root].amplitudes = vec![weights[0],weights[1],0.0];
+                td.states[root].amplitudes = vec![weights[0], weights[1], 0.0];
+                td.states[root].velocity_amplitudes = td.states[root].amplitudes.clone();
             }
-            let result = spectrum_from_contractions(&td, 1e-9, &EcdOptions::default(), &contractions).unwrap();
+            let result =
+                spectrum_from_contractions(&td, 1e-9, &EcdOptions::default(), &contractions)
+                    .unwrap();
             assert!(!result.manifold_complete && result.excitation_space_dim == 3);
-            let sum_velocity = result.states.iter().map(|s| s.rotatory_velocity).sum::<f64>();
+            let sum_velocity = result
+                .states
+                .iter()
+                .map(|s| s.rotatory_velocity)
+                .sum::<f64>();
             let alpha = 0.0072973525643;
-            length_error = length_error.max((result.sum_rotatory_length + 0.625*alpha).abs());
-            velocity_error = velocity_error.max((sum_velocity - 0.7*alpha).abs());
-            moved = moved.max((result.states[0].rotatory_length + 0.375*alpha).abs());
+            length_error = length_error.max((result.sum_rotatory_length + 0.625 * alpha).abs());
+            velocity_error = velocity_error.max((sum_velocity - 0.7 * alpha).abs());
+            moved = moved.max((result.states[0].rotatory_length + 0.375 * alpha).abs());
         }
         assert!(length_error < 1.0e-14 && velocity_error < 1.0e-14 && moved > 1.0e-4);
-        println!("ECD cluster length {length_error:.3e}, velocity {velocity_error:.3e}, individual change {moved:.3e} a.u.");
+        println!(
+            "ECD cluster length {length_error:.3e}, velocity {velocity_error:.3e}, individual change {moved:.3e} a.u."
+        );
     }
 
     #[test]
@@ -1317,9 +1375,9 @@ mod tests {
         );
     }
 
-    /// Periodic input is a TYPED, stage-named refusal, never a zero.
+    /// A crystal has no origin for the moment layer.
     #[test]
-    fn periodic_input_is_a_typed_refusal() {
+    fn the_moment_layer_refuses_a_crystal() {
         use crate::periodic::Lattice;
         let calculator = calculator();
         let lattice =
@@ -1340,13 +1398,10 @@ mod tests {
         )
         .expect_err("periodic ECD must refuse");
         match error {
-            GxtbError::NotImplemented { stage, .. } => {
-                assert!(
-                    stage.starts_with("PBC orbital magnetization"),
-                    "stage {stage:?}"
-                );
+            GxtbError::InvalidInput(message) => {
+                assert!(message.contains("td_ecd_giao"), "message {message:?}");
             }
-            other => panic!("expected a typed NotImplemented, got {other:?}"),
+            other => panic!("expected InvalidInput, got {other:?}"),
         }
     }
 
@@ -1654,17 +1709,5 @@ mod tests {
             worst <= 1.0e-10 * scale,
             "the London moments do not resolve the property gradient: {worst:e}"
         );
-    }
-
-    /// The public entry point requires the full RPA and rejects TDA before SCF.
-    #[test]
-    fn london_length_gauge_rejects_the_tda_sector() {
-        let error =
-            td_ecd_giao(&hydrogen_peroxide_90(), &giao_td_options(4, TdMethod::Tda)).unwrap_err();
-        let GxtbError::NotImplemented { feature, stage } = &error else {
-            panic!("expected a typed refusal, got {error:?}");
-        };
-        assert!(stage.starts_with("London-orbital ECD "), "stage {stage:?}");
-        assert!(feature.contains("molecular spin-conserving RPA"), "{feature}");
     }
 }

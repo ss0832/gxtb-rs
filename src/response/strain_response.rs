@@ -1042,7 +1042,7 @@ fn repulsion_strain_potentials(
 /// D4 SCF charge channel under STRAIN — the strain sibling of
 /// `fock_geometry::d4_potentials`: the image-summed screened-damping radial
 /// scale strains through `(d dispmat/dr) s_α s_β / r` over EVERY image of
-/// the 60-bohr pair set (a self-image `|T|` is displacement-rigid but strains
+/// the pair set (a self-image `|T|` is displacement-rigid but strains
 /// with the cell), the reference weights carry the frozen-`P` Mulliken
 /// response `dq` and the D4 erf CN chain (steepness 7.5, cutoff 40 — the
 /// production D4 SCF CN, NOT the g-xTB erf CN) on the strain table
@@ -1597,6 +1597,19 @@ pub(crate) fn strain_fock_derivatives_for_state(
         ));
     }
 
+    // The assembly below reads the elements' own parameters. Shifted ones, and
+    // the way they follow the structure, are in the frozen kernel's seed.
+    if options.nn_shifts.is_some() {
+        let tensor = crate::nn::path::strain_fock_columns(
+            calculator, molecule, options, generated, density,
+        )?;
+        return Ok(StrainFockDerivatives {
+            nao: density.nrows(),
+            tensor,
+            sectors: vec!["frozen kernel Jet along the NN path"],
+            provenance: Provenance::Analytic,
+        });
+    }
     let shells = &potential.shells;
     let nat = molecule.len();
     let parameters = &calculator.parameters;
@@ -1906,6 +1919,14 @@ pub(crate) fn strain_overlap_derivatives_for_state(
         )
     })?;
     require_cold_basis(options, "the analytic S^(ε)")?;
+    if options.nn_shifts.is_some() {
+        let tensor = crate::nn::path::strain_overlap_columns(calculator, molecule, options)?;
+        return Ok(StrainOverlapDerivatives {
+            nao: tensor.first().map_or(0, Matrix::nrows),
+            tensor,
+            provenance: Provenance::Analytic,
+        });
+    }
     let foundations = strain_foundations(calculator, molecule, cell)?;
     let tensor = overlap_strain_tensor(
         molecule,
@@ -1938,7 +1959,7 @@ pub fn strain_fock_derivatives(
                 .to_string(),
         ));
     }
-    let mut scf_options = options.clone();
+    let mut scf_options = crate::nn::path::fitted(options, molecule)?;
     scf_options.include_derivative_buffers = true;
     let generated = calculator.generate_scf_state(molecule, scf_options.clone())?;
     let density =
@@ -2013,7 +2034,7 @@ pub fn strain_density_response(
             "the strain density response requires a periodic input (a cell)".to_string(),
         ));
     }
-    let mut scf_options = options.clone();
+    let mut scf_options = crate::nn::path::fitted(options, molecule)?;
     scf_options.include_derivative_buffers = true;
     let mut generated = calculator.generate_scf_state(molecule, scf_options.clone())?;
     strain_density_response_for_state(
@@ -2464,7 +2485,7 @@ fn ledger_names(ledger: &[FrozenStrainSector], covered: bool) -> String {
 /// any more (`strain_frozen::ledger_is_complete` is `true` for every
 /// [`GeneratedScfOptions`], which
 /// `the_frozen_sector_ledger_is_live_and_complete` gates sector by sector).
-/// A message no test can reach is a message that rots, so the wording is
+/// A message no test can reach is a message that goes out of date, so the wording is
 /// gated here on a SYNTHETIC ledger instead, and the production entry points
 /// call this one function.
 fn frozen_ledger_refusal(ledger: &[FrozenStrainSector]) -> Option<GxtbError> {
@@ -2527,7 +2548,7 @@ pub fn strain_frozen_second_derivative(
     if let Some(refusal) = frozen_ledger_refusal(&frozen_strain_second_ledger(options)) {
         return Err(refusal);
     }
-    let mut scf_options = options.clone();
+    let mut scf_options = crate::nn::path::fitted(options, molecule)?;
     scf_options.include_derivative_buffers = true;
     let generated = calculator.generate_scf_state(molecule, scf_options.clone())?;
     let density = generated.electronic_state.density.clone().ok_or_else(|| {
@@ -2996,8 +3017,8 @@ mod tests {
     ///
     /// Since strain response there is no configuration that leaves a sector pending, so
     /// part (4) drives [`frozen_ledger_refusal`] on a SYNTHETIC ledger rather
-    /// than pretending a production one can still produce the message. What
-    /// would still pass if the coverage claim were a lie: nothing — part (2)
+    /// than stating that a production one can still produce the message. What
+    /// would still pass if the coverage claim did not hold: nothing — part (2)
     /// walks every sector of every switched configuration and requires
     /// `active ⇒ covered`, which is exactly the claim `strain_frozen`'s
     /// value / stress / finite-difference gates measure.

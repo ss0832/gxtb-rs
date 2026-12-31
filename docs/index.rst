@@ -19,6 +19,7 @@ calculator for molecular and periodic calculations.
 
    periodic
    excited-states-and-magnetism
+   diffuse-response
    extended-excitations
    ionic-virtual-orbitals
    ionic-effective-cores

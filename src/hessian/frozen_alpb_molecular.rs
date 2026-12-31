@@ -496,7 +496,7 @@ mod tests {
     /// ATTRIBUTION probe: frozen-only against relaxed, gas phase against
     /// solvated.
     ///
-    /// The total was misleading twice here — wiring the frozen block made it
+    /// The total did not show the error twice here — wiring the frozen block made it
     /// WORSE (9.6e-3 → 3.4e-2), and adding the `F_R` row barely moved it — which
     /// is the same pattern the periodic D4 work hit. A total cannot say which
     /// SIDE is wrong. These four numbers can:

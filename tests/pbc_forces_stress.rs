@@ -858,12 +858,13 @@ fn streamed_periodic_gradient_matches_the_materialized_route() {
     let (streamed, generated, report) =
         gxtb_rs::streamed_periodic_gradient(&calculator, &molecule, options).expect("streamed");
 
-    assert_eq!(
-        streamed.energy.total().to_bits(),
-        materialized.energy.total().to_bits(),
-        "streaming the derivative pass must not move the energy: {:.17e} vs {:.17e}",
-        streamed.energy.total(),
-        materialized.energy.total()
+    // The materialized route builds its matrices together with their
+    // derivatives, the streamed one on their own: two orders of one image sum,
+    // so the energies agree to rounding.
+    let (a, b) = (streamed.energy.total(), materialized.energy.total());
+    assert!(
+        (a - b).abs() <= 1.0e-14 * b.abs(),
+        "streaming the derivative pass must not move the energy: {a:.17e} vs {b:.17e}"
     );
     // The streamed state carries NO band derivative families — that is the
     // point, and it is asserted rather than assumed.
@@ -975,4 +976,106 @@ fn streamed_periodic_gradient_matches_the_materialized_route() {
             .as_ref()
             .is_none_or(|t| t.is_empty())
     );
+}
+
+/// The same on a k-point grid: the default route streams there too, on real
+/// (`±π`) and complex Bloch vectors, with every k-point and with one of each
+/// time-reversed pair.
+#[test]
+fn the_kpoint_gradient_streams_by_default_and_matches_the_materialized_route() {
+    let store = ParameterStore::from_path("data/parameters").expect("parameters");
+    let calculator = GxtbCalculator::new(store);
+    let primitive = water_crystal(0.05);
+    for (grid, reduced) in [([2, 1, 1], false), ([3, 1, 1], false), ([3, 1, 1], true)] {
+        let molecule = gxtb_rs::periodic::supercell(&primitive, grid).expect("supercell");
+        let mut options = GeneratedScfOptions::default();
+        options.include_derivative_buffers = true;
+        options.kpoint_grid = Some(grid);
+        options.reduce_kpoints_by_time_reversal = reduced;
+        let (materialized, state) = calculator
+            .calculate_with_generated_state(&molecule, options.clone())
+            .expect("materialized gradient");
+        assert!(!state.electronic_state.derivative_families_streamed);
+        let streamed = calculator
+            .calculate_with_generated_scf(&molecule, options.clone())
+            .expect("default gradient");
+        let (_, state, _) = gxtb_rs::streamed_periodic_gradient(&calculator, &molecule, options)
+            .expect("a k-point grid streams");
+        assert!(state.electronic_state.derivative_families_streamed);
+
+        let (a, b) = (streamed.energy.total(), materialized.energy.total());
+        assert!((a - b).abs() <= 1.0e-13 * b.abs(), "{grid:?}: energy {a:.17e} against {b:.17e}");
+        let scale = materialized.gradient.iter().flatten().fold(0.0_f64, |m, v| m.max(v.abs()));
+        assert!(scale > 1.0e-3, "{grid:?}: forces of {scale:.1e} are too small to compare");
+        for (new, old) in streamed.gradient.iter().flatten().zip(materialized.gradient.iter().flatten()) {
+            assert!(
+                (new - old).abs() <= 1.0e-11 * scale,
+                "{grid:?}, reduced {reduced}: {new:e} against {old:e}"
+            );
+        }
+    }
+}
+
+/// Rocksalt crosses every end of the dispersion sums (25, 32, 60 and 70 bohr)
+/// within this range of the half lattice constant: the squared distances are
+/// even multiples of `h²`. Dozens of pairs cross together, so a sum that stops
+/// short shows as a step of 1e-6 Eh and more in the energy. The stress is that
+/// of the same sums: here it carries 1e-5 Eh of triangles and 1e-6 Eh of pairs
+/// beyond 25 and 60 bohr, which are too few for the strain differences of the
+/// other gates.
+#[test]
+fn a_breathing_crystal_has_no_step_and_the_stress_of_its_energy() {
+    let store = ParameterStore::from_path("data/parameters").expect("parameters");
+    let calculator = GxtbCalculator::new(store);
+    let (first, step, count) = (5.323, 0.001, 24);
+    let crossings: Vec<f64> = [25.0_f64, 32.0, 60.0, 70.0]
+        .iter()
+        .map(|end| {
+            let last = first + step * f64::from(count - 1);
+            (1..)
+                .map(|n| end / f64::from(2 * n).sqrt())
+                .take_while(|&h| h > first)
+                .find(|&h| h < last)
+                .unwrap_or_else(|| panic!("no pair crosses {end} bohr"))
+        })
+        .collect();
+    let crystal = |k: u32| {
+        let h = first + step * f64::from(k);
+        let ion = |atomic_number, x| Atom {
+            atomic_number,
+            position: [x; 3],
+        };
+        Molecule::new(vec![ion(11, 0.0), ion(17, h)], 0)
+            .expect("NaCl")
+            .with_cell(Lattice::new([[0.0, h, h], [h, 0.0, h], [h, h, 0.0]]).expect("fcc"))
+    };
+    let energies: Vec<f64> = (0..count)
+        .map(|k| {
+            calculator
+                .calculate_with_generated_scf(&crystal(k), options())
+                .expect("energy")
+                .energy
+                .total()
+        })
+        .collect();
+    // A step of height s gives s, −2s, s; the smooth part is far below.
+    for (k, window) in energies.windows(4).enumerate() {
+        let third = window[3] - 3.0 * window[2] + 3.0 * window[1] - window[0];
+        assert!(
+            third.abs() < 2.0e-8,
+            "third difference {third:e} at {}, crossings {crossings:?}",
+            first + step * k as f64
+        );
+    }
+
+    // An isotropic strain dh/h costs V tr σ.
+    let center = 11;
+    let h = first + step * f64::from(center);
+    let stress = gxtb_rs::periodic_analytic_stress(&calculator, &crystal(center), &options())
+        .expect("stress");
+    let analytic = 2.0 * h.powi(3) * (stress[0][0] + stress[1][1] + stress[2][2]) / h;
+    let odd = |k: usize| energies[11 + k] - energies[11 - k];
+    let numerical = (8.0 * odd(5) - odd(10)) / (12.0 * 5.0 * step);
+    eprintln!("dE/dh {analytic:.10e}, from the energies {numerical:.10e}");
+    assert!((analytic - numerical).abs() < 3.0e-7, "{analytic:e} against {numerical:e}");
 }

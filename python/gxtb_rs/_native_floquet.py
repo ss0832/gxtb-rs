@@ -22,7 +22,13 @@ def floquet_spectrum(
     polarization: ArrayLike = (0.0, 0.0, 1.0),
     **kwargs: Any,
 ) -> dict[str, Any]:
-    """Solve a molecular singlet under E(t)=field*p*cos(omega*t+phase).
+    """Solve a frozen molecular determinant under E(t)=field*p*cos(omega*t+phase).
+
+    A restricted singlet gives the per-orbital arrays at the top level. An
+    unrestricted reference (``uhf > 0``) solves each spin channel separately:
+    the top level holds the spin-summed harmonics, rectified dipole and
+    virtual population, and ``alpha`` / ``beta`` hold each channel's arrays
+    (``None`` for an empty channel). ``spin`` names which case ran.
 
     Coordinates are in bohr. Frequency, field and electronic dipoles use atomic
     units. Each row of `harmonics` gives the complex xyz dipole coefficient for
@@ -77,9 +83,16 @@ def _spectrum_arrays(result: dict[str, Any]) -> dict[str, Any]:
         "harmonics_imag",
         "rectified_dipole",
     ):
-        result[key] = np.asarray(result[key], dtype=np.float64)
-    result["photon_indices"] = np.asarray(result["photon_indices"], dtype=np.int64)
+        # An unrestricted spectrum keeps the per-orbital arrays in its
+        # "alpha" and "beta" channels and only the spin sums at the top.
+        if key in result:
+            result[key] = np.asarray(result[key], dtype=np.float64)
+    if "photon_indices" in result:
+        result["photon_indices"] = np.asarray(result["photon_indices"], dtype=np.int64)
     result["harmonics"] = result["harmonics_real"] + 1j * result["harmonics_imag"]
+    for spin in ("alpha", "beta"):
+        if result.get(spin) is not None:
+            result[spin] = _spectrum_arrays(dict(result[spin]))
     return result
 
 

@@ -33,11 +33,10 @@
 //! * **the commensurate lab-frame spiral** (`noncollinear`), COMPUTED, and
 //!   its symmetry-projected SCF (the symmetry-projected spinor SCF) with it;
 //! * **the spinor BAND structure** — a per-spin `k` stack — which the
-//!   finite-`q` magnon needs and which does NOT exist. `integrals::kscf`
+//!   finite-`q` magnon needs and which is not wired. `integrals::kscf`
 //!   ships the solver half (`SpinorImageOperator`, the `2n` complex pencil
-//!   against `S ⊗ 1₂`); the other half, a spin-polarized PERIODIC reference
-//!   to fold, is blocked because the k-point SCF refuses open shells
-//!   ("k-point SCF (kpoint_grid) supports closed-shell systems only").
+//!   against `S ⊗ 1₂`), and the unrestricted k-point SCF supplies a collinear
+//!   periodic reference; the response between them is not built.
 //!
 //! So the commensurate-q magnon step is not unblocked by the spiral work, and `spin::magnon`'s refusal
 //! names the band structure rather than the spiral for that reason.

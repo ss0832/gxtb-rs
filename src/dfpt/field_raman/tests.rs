@@ -280,7 +280,7 @@ fn discretization_gate(
 
 /// GATE 1 (theory §30.6, [R12]) on distorted NaCl `[2,2,2]`: the grid
 /// derivative of `α^cell` is (30.10) − Δ; Δ is NOT vacuous there, so the
-/// identity is tested where it bites.
+/// identity is tested where it matters.
 #[test]
 fn the_grid_derivative_of_alpha_cell_is_the_tensor_minus_the_grid_residue() {
     let record = discretization_gate(
@@ -450,7 +450,7 @@ fn the_aes_term_at_the_ground_density_is_the_born_charge_aes_term() {
     let aes = AesFieldGeometry::build(&calc, &supercell, &options, &generated)
         .expect("AES geometry")
         .expect("the AES channel is active by default");
-    let born = super::super::field::aes_field_frozen_derivative(&generated, primitive_atoms, cells)
+    let born = super::super::field::aes_field_frozen_derivative(&generated, primitive_atoms, cells, None)
         .expect("Born AES term");
     let density = generated.electronic_state.density.clone().expect("P");
     let mut worst = 0.0f64;

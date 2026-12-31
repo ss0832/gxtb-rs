@@ -166,7 +166,7 @@ pub fn numerical_hessian_report(
                 converged: plus.converged && minus.converged,
                 // `total_cmp`, not `f64::max`, which returns the other
                 // argument when one side is NaN: the worst displaced-SCF
-                // residual must poison rather than report the finite side.
+                // residual must carry through rather than report the finite side.
                 residual: if plus.residual.total_cmp(&minus.residual).is_gt() {
                     plus.residual
                 } else {

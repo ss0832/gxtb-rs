@@ -10,6 +10,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from _ase_native import in_atomic_units
 from ase import Atoms
 from gxtb_rs import gxtb_native
 from gxtb_rs.gxtb_ase import Bohr, GxTB
@@ -26,6 +27,8 @@ def test_neon_p_triplet_on_all_three_public_surfaces(tmp_path):
     with pytest.warns(UserWarning) as emitted:
         ase = GxTB(dfpt_replication=(3, 3, 3)).get_effective_mass(atoms)
     assert [str(item.message) for item in emitted] == ase["warnings"]
+    # The warning quotes the spread in Hartree on every surface.
+    ase = in_atomic_units(ase, native)
     for report in (native, ase):
         assert len(report["warnings"]) == 1
         warning = report["warnings"][0]

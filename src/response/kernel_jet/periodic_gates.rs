@@ -1312,7 +1312,7 @@ fn open_shell_cell_frozen_third_coefficients_match_fixed_density_differences() {
 ///
 /// Until the D4 SCF-charge arm of both kernels summed the HOME
 /// cell only (`iat != jat`), while the SCF potential and the second-order
-/// kernel sum the 60-bohr lattice with self-images: the NH2 cell's `g` was
+/// kernel sum the lattice with self-images: the NH2 cell's `g` was
 /// off by 1.7e-2 relative, which surfaced as a ~1e-6 defect of the periodic
 /// cubic force constants (open AND closed shell) and was invisible to every
 /// molecular gate and to the pair-object gates, which stop at second order.

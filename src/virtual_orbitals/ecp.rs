@@ -438,3 +438,254 @@ pub(super) fn matrix_from_terms(
         "semilocal ECP radial integral did not converge to 1e-10 hartree",
     ))
 }
+
+// ---------------------------------------------------------------------------
+// Semilocal spin–orbit potentials at displaced centres.
+//
+// The two-component operator of a semilocal spin–orbit ECP is
+//   H_SO = Σ_l U_l(r_C) P_l(C) (ℓ_C · s) P_l(C),
+// with U_l(r) = Σ_t c_t r^(n_t − 2) exp(−ζ_t r²) as tabulated in
+// data/ionic_core/spin_orbit.tsv (the same r-power convention as the scalar
+// table) and ℓ = −i r × ∇ about the potential centre C. Writing ℓ_k = −i Λ_k
+// with real antisymmetric rotation generators Λ_k in the real solid-harmonic
+// basis gives
+//   ⟨χ_μ|U_l P_l ℓ_k P_l|χ_ν⟩ = −i B^k_μν,
+//   B^k_μν = ∫ r² U_l(r) Σ_mm' A_μm(r) (Λ_k)_mm' A_νm'(r) dr,
+// where A_μm(r) is the angular projection of χ_μ on the normalized harmonic
+// m at radius r. B^k is real antisymmetric. The angular projections reuse the
+// analytic sphere moments of the scalar projector above; only the radial
+// integral needs quadrature.
+
+/// Spin–orbit radial terms by angular momentum for Fr, Ra and Lr, the only
+/// elements whose two-component potential accompanies the scalar core here.
+fn spin_orbit_channels(z: u8) -> Vec<Vec<Radial>> {
+    let mut channels: Vec<Vec<Radial>> = Vec::new();
+    for line in include_str!("../../data/ionic_core/spin_orbit.tsv")
+        .lines()
+        .filter(|s| !s.starts_with('#') && !s.trim().is_empty())
+    {
+        let c: Vec<_> = line.split_ascii_whitespace().collect();
+        let atomic_number: u8 = c[0].parse().expect("pinned spin-orbit element");
+        if atomic_number != z {
+            continue;
+        }
+        let l: usize = c[1].parse().expect("pinned spin-orbit channel");
+        if channels.len() <= l {
+            channels.resize(l + 1, Vec::new());
+        }
+        channels[l].push(Radial {
+            power: c[2].parse().expect("pinned spin-orbit power"),
+            exponent: c[3].parse().expect("pinned spin-orbit exponent"),
+            coefficient: c[4].parse().expect("pinned spin-orbit coefficient"),
+        });
+    }
+    channels
+}
+
+pub(super) fn has_spin_orbit(z: u8) -> bool {
+    spin_orbit_channels(z).iter().any(|c| !c.is_empty())
+}
+
+fn apply_generator(axis: usize, poly: &[Mono]) -> Vec<Mono> {
+    // Λ_x = y∂z − z∂y, Λ_y = z∂x − x∂z, Λ_z = x∂y − y∂x.
+    let (a, b) = match axis {
+        0 => (1, 2),
+        1 => (2, 0),
+        _ => (0, 1),
+    };
+    let mut out = Vec::new();
+    for &(p, w) in poly {
+        // a-coordinate times ∂_b.
+        if p[b] > 0 {
+            let mut q = p;
+            q[a] += 1;
+            q[b] -= 1;
+            out.push((q, w * p[b] as f64));
+        }
+        // minus b-coordinate times ∂_a.
+        if p[a] > 0 {
+            let mut q = p;
+            q[b] += 1;
+            q[a] -= 1;
+            out.push((q, -w * p[a] as f64));
+        }
+    }
+    out
+}
+
+/// Real antisymmetric Λ_k in the normalized real harmonics of `harmonics(l)`,
+/// together with the largest deviation of their sphere Gram matrix from I.
+pub(super) fn rotation_generators(l: usize) -> Result<([Matrix; 3], f64)> {
+    let y = harmonics(l)?;
+    let n = y.len();
+    let sphere = Sphere::new([0.; 3], 2 * l + 2);
+    let mut gram_error = 0f64;
+    for (m, a) in y.iter().enumerate() {
+        for (k, b) in y.iter().enumerate() {
+            let target = f64::from(m == k);
+            gram_error = gram_error.max((angular(&sphere, a, b) - target).abs());
+        }
+    }
+    let mut out: [Matrix; 3] = std::array::from_fn(|_| Matrix::zeros(n, n));
+    for (axis, generator) in out.iter_mut().enumerate() {
+        for (k, b) in y.iter().enumerate() {
+            let rotated = apply_generator(axis, b);
+            for (m, a) in y.iter().enumerate() {
+                generator[(m, k)] = angular(&sphere, a, &rotated);
+            }
+        }
+        // Remove roundoff from the exactly antisymmetric representation.
+        for m in 0..n {
+            for k in 0..m {
+                let v = 0.5 * (generator[(m, k)] - generator[(k, m)]);
+                generator[(m, k)] = v;
+                generator[(k, m)] = -v;
+            }
+            generator[(m, m)] = 0.0;
+        }
+    }
+    Ok((out, gram_error))
+}
+
+fn spin_orbit_integrand(
+    channels: &[Vec<Radial>],
+    generators: &[[Matrix; 3]],
+    center: [f64; 3],
+    aos: &[Vec<Term>],
+    y: &[Vec<Vec<Mono>>],
+    r: f64,
+) -> [Matrix; 3] {
+    let n = aos.len();
+    let mut out: [Matrix; 3] = std::array::from_fn(|_| Matrix::zeros(n, n));
+    for (l, terms) in channels.iter().enumerate() {
+        if l == 0 || terms.is_empty() {
+            continue;
+        }
+        let u = radial_value(terms, r);
+        if u == 0. {
+            continue;
+        }
+        let channels_l = &y[l];
+        let mut proj = Matrix::zeros(n, channels_l.len());
+        for (i, ao) in aos.iter().enumerate() {
+            for t in ao {
+                let d = diff(t.center, center);
+                let scale = t.weight * (-t.exponent * (r - norm(d)).powi(2)).exp();
+                if scale == 0. {
+                    continue;
+                }
+                let sphere = Sphere::new(
+                    d.map(|x| 2. * t.exponent * r * x),
+                    l + t.angular.iter().sum::<usize>(),
+                );
+                let poly = shift(t.angular, d, r);
+                for (m, harm) in channels_l.iter().enumerate() {
+                    proj[(i, m)] += scale * angular(&sphere, &poly, harm);
+                }
+            }
+        }
+        for (k, generator) in generators[l].iter().enumerate() {
+            // proj Λ projᵀ, accumulated as an exact antisymmetric matrix.
+            let mut left = Matrix::zeros(n, channels_l.len());
+            for i in 0..n {
+                for m in 0..channels_l.len() {
+                    left[(i, m)] = (0..channels_l.len())
+                        .map(|q| proj[(i, q)] * generator[(q, m)])
+                        .sum::<f64>();
+                }
+            }
+            for i in 0..n {
+                for j in 0..i {
+                    let v = u
+                        * (0..channels_l.len())
+                            .map(|m| left[(i, m)] * proj[(j, m)])
+                            .sum::<f64>();
+                    out[k][(i, j)] += v;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Real antisymmetric B^k (k = x, y, z) of a semilocal spin–orbit potential
+/// at `center`, for the AO list of `shells`. The physical two-component
+/// operator is −(i/2) Σ_k B^k ⊗ σ_k. Radial Gauss–Legendre quadrature is
+/// refined until every entry agrees within 1e-10 hartree, as for the scalar
+/// projector.
+pub(super) fn spin_orbit_matrices(
+    z: u8,
+    center: [f64; 3],
+    shells: &[CoulombShell],
+) -> Result<[Matrix; 3]> {
+    let aos = functions(shells)?;
+    let n = aos.len();
+    let channels = spin_orbit_channels(z);
+    if channels.iter().all(|c| c.is_empty()) {
+        return Ok(std::array::from_fn(|_| Matrix::zeros(n, n)));
+    }
+    let y: Vec<_> = (0..channels.len())
+        .map(harmonics)
+        .collect::<Result<_>>()?;
+    let generators: Vec<[Matrix; 3]> = (0..channels.len())
+        .map(|l| rotation_generators(l).map(|(g, _)| g))
+        .collect::<Result<_>>()?;
+    let terms: Vec<_> = channels.iter().flatten().collect();
+    let outer = terms
+        .iter()
+        .map(|t| ((64. + t.coefficient.abs().max(1.).ln()) / t.exponent).sqrt())
+        .fold(0., f64::max);
+    let mut breaks = vec![0., outer];
+    for t in &terms {
+        breaks.push(1. / t.exponent.sqrt());
+    }
+    for s in shells {
+        let c = norm(diff(s.center, center));
+        breaks.push(c);
+        for width in &s.exponents {
+            let delta = 1. / width.sqrt();
+            breaks.extend([c - delta, c + delta]);
+        }
+    }
+    breaks.retain(|x| *x >= 0. && *x <= outer);
+    breaks.sort_by(f64::total_cmp);
+    breaks.dedup_by(|a, b| (*a - *b).abs() < 1e-10 * outer);
+    let mut previous: Option<[Matrix; 3]> = None;
+    for order in [4, 8, 16, 32, 64] {
+        let (x, w) = crate::magnetic::quadrature::gauss_legendre(order);
+        let mut sum: [Matrix; 3] = std::array::from_fn(|_| Matrix::zeros(n, n));
+        for ends in breaks.windows(2) {
+            let mid = (ends[0] + ends[1]) * 0.5;
+            let half = (ends[1] - ends[0]) * 0.5;
+            for (&x, &w) in x.iter().zip(&w) {
+                let part =
+                    spin_orbit_integrand(&channels, &generators, center, &aos, &y, mid + half * x);
+                for k in 0..3 {
+                    sum[k].add_scaled_assign(&part[k], w * half)?;
+                }
+            }
+        }
+        if let Some(old) = previous {
+            let mut change = 0f64;
+            for k in 0..3 {
+                let mut d = old[k].clone();
+                d.add_scaled_assign(&sum[k], -1.)?;
+                change = change.max(d.max_abs());
+            }
+            if change < 1e-10 && sum.iter().all(|m| m.data().iter().all(|v| v.is_finite())) {
+                for m in &mut sum {
+                    for i in 0..n {
+                        for j in 0..i {
+                            m[(j, i)] = -m[(i, j)];
+                        }
+                    }
+                }
+                return Ok(sum);
+            }
+        }
+        previous = Some(sum);
+    }
+    Err(invalid(
+        "semilocal spin–orbit radial integral did not converge to 1e-10 hartree",
+    ))
+}

@@ -9,6 +9,7 @@ from typing import TypedDict
 
 import numpy as np
 import pytest
+from _ase_native import assert_reports_agree, in_atomic_units
 from gxtb_rs import gxtb_native
 from gxtb_rs import gxtb_rs as raw
 
@@ -57,7 +58,8 @@ def test_degenerate_curie_spectrum_native_and_ase_match_pyo3():
         ase.Atoms("Fr"), **SETTINGS
     )
     assert native == expected
-    assert wrapped == expected
+    wrapped = in_atomic_units(wrapped, expected)
+    assert_reports_agree(wrapped, expected)
 
 
 @pytest.mark.skipif(

@@ -273,6 +273,7 @@ pub fn roa_tensor_derivatives(
     dynamic: &DynamicPolarizabilityOptions,
     config: &ResponseSolverConfig,
 ) -> Result<RoaTensorDerivatives> {
+    options.refuse_moving_shifts("Raman optical activity")?;
     config.validate()?;
     dynamic.validate()?;
     if molecule.cell().is_some() || generated.scc_potential.molecule.cell().is_some() {

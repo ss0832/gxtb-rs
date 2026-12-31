@@ -73,7 +73,7 @@ impl GxtbCalculator {
         options: GeneratedScfOptions,
     ) -> Result<GeneratedScfState> {
         let _scope = profiler::profile_scope("calculator.generate_scf_state");
-        let mut options = options;
+        let mut options = crate::nn::path::retarget(&options, molecule)?.unwrap_or(options);
         // the single-convention ownership work: the SCC zeff repulsion feedback (charge.repulsion energy + Fock
         // charge potential) must ride the SAME switch as the assembly's
         // repulsion energy/gradient/stress legs. With the feedback left on while
@@ -88,12 +88,102 @@ impl GxtbCalculator {
         // The ITERATED q-vSZP basis (experimental, outside g-xTB) needs its
         // derivative buffers on the coupled basis-charge derivative, not on the
         // cold EEQ-BC one; without buffers it is the plain outer loop.
-        if options.iterate_qvszp_basis_charges && options.include_derivative_buffers {
-            return crate::response::basis_charge_response::iterated_basis_state(
-                self, molecule, &options,
-            );
+        let build = |options: &GeneratedScfOptions| -> Result<GeneratedScfState> {
+            if options.iterate_qvszp_basis_charges && options.include_derivative_buffers {
+                return crate::response::basis_charge_response::iterated_basis_state(
+                    self, molecule, options,
+                );
+            }
+            let mut state = generate_qvszp_scf_state(&self.parameters, molecule, options)?;
+            // Shifts that follow the geometry move the metric through the basis
+            // charges; the derivative buffers carry the whole motion.
+            if options.include_derivative_buffers
+                && let Some(path) = options.nn_path()
+                && crate::nn::path::metric_follows(path)
+            {
+                state.electronic_state.overlap_derivatives =
+                    Some(crate::nn::path::overlap_columns(self, molecule, options)?);
+            }
+            Ok(state)
+        };
+        let state = match build(&options) {
+            Ok(state) => state,
+            // The default open-shell mixer can swing between the components
+            // of a degenerate shell without converging; a direct minimisation
+            // does not. Only where the caller named no mixer and the step is
+            // on; the mixer used is the one in the state's `scc_options`.
+            // The same holds near a saddle of the energy in the orbital
+            // rotations (the default mixer of ferrocene stalled there), so
+            // the retry is for every SCF at integer occupation in no
+            // magnetic field.
+            // Not inside a settling step, whose own SCFs choose their mixer;
+            // with the settling off (`--keep-degenerate-state`) too, which
+            // keeps the state the SCF reaches but has no reason to give up on
+            // an SCF that a direct minimiser converges.
+            Err(error)
+                if !crate::response::saddle_reference::inside_settling()
+                    && options.scf.mixer.is_none()
+                    && crate::response::degenerate_shell::is_nonconvergence(&error)
+                    && (options.kpoint_grid.is_none()
+                        && options.scf.resolved_electronic_kt() <= 0.0
+                        || crate::response::mesh_reference::retries(molecule, &options))
+                    && options.magnetic_field.is_none() =>
+            {
+                let mut retry = options.clone();
+                retry.scf.mixer = Some(crate::accel::MixerKind::Gdm);
+                let state = match build(&retry) {
+                    Ok(state) => state,
+                    Err(_) => {
+                        retry.scf.mixer = Some(crate::accel::MixerKind::AdiisCdiisSoscf);
+                        build(&retry).map_err(|_| error)?
+                    }
+                };
+                // The reference program converges a molecule with its own
+                // mixer, and a direct minimiser can reach another of its
+                // stationary states, so the energy may not be the program's.
+                if molecule.cell().is_none() {
+                    crate::diagnostics::warning_sink::emit(&format!(
+                        "{} RESULT MAY DIFFER FROM THE REFERENCE PROGRAM: the default SCF mixer did \
+                         not converge, and the SCF was converged with {:?}; it may have reached \
+                         another solution than the one the reference g-xTB program converges to.",
+                        crate::response::saddle_reference::WARNING_PREFIX,
+                        retry.scf.mixer.expect("set above"),
+                    ));
+                }
+                state
+            }
+            Err(error) => return Err(error),
+        };
+        if !options.settle_degenerate_shell {
+            crate::response::saddle_reference::warn_unchecked(molecule, &options, &state);
+            return Ok(state);
         }
-        generate_qvszp_scf_state(&self.parameters, molecule, &options)
+        // A nearly linear radical: the lower of the two symmetric
+        // orientations of its π shell (nothing for every other state).
+        let (mut state, report) =
+            crate::response::pi_orientation::orient_pi_shell(self, molecule, &options, state)?;
+        state.pi_orientation = report;
+        if state.pi_orientation.is_some() {
+            return Ok(state);
+        }
+        // A state that broke a discrete symmetry of its geometry on a
+        // degenerate shell (nothing for every other state beyond a
+        // permutation test of the frame). For some f-block molecules this
+        // reaches a lower state than the reference program's
+        // (saddle_reference docs); `--keep-degenerate-state` keeps that one.
+        if let Some((report, mut settled)) =
+            crate::response::degenerate_shell::settle_degenerate_shell(self, molecule, &options, &state)?
+        {
+            settled.degenerate_shell = Some(report);
+            return Ok(settled);
+        }
+        // A reference left on a saddle of its energy in the orbital
+        // rotations: descend to a minimum (one SCF from a turned start for a
+        // state that is a minimum already).
+        let (mut state, report) =
+            crate::response::saddle_reference::settle_saddle_reference(self, molecule, &options, state)?;
+        state.saddle_reference = report;
+        Ok(state)
     }
 
     /// Run the SCF and evaluate the energy and requested Cartesian gradient.
@@ -117,6 +207,10 @@ impl GxtbCalculator {
         molecule: &Molecule,
         options: GeneratedScfOptions,
     ) -> Result<CalculationResult> {
+        if options.include_derivative_buffers && options.nn_path().is_some() {
+            return crate::nn::following::calculate(self, molecule, &options, false)
+                .map(|(result, _)| result);
+        }
         if crate::calculator::streamed_gradient::streams_by_default(molecule, &options) {
             // The entry scope `calculate_with_generated_state` opens, so a
             // profile counts one SCF entry per call on either route.
@@ -135,6 +229,9 @@ impl GxtbCalculator {
         molecule: &Molecule,
         options: GeneratedScfOptions,
     ) -> Result<(CalculationResult, GeneratedScfState)> {
+        if options.include_derivative_buffers && options.nn_path().is_some() {
+            return crate::nn::following::calculate(self, molecule, &options, true);
+        }
         let _scope = profiler::profile_scope("calculator.calculate_with_generated_scf");
         let gradient_requested = options.include_derivative_buffers;
         let post_scf = crate::solvation::cpcmx_post::requested(&options);
@@ -301,19 +398,6 @@ impl GxtbCalculator {
                         .to_string(),
                 )
             })?;
-            // The post-SCF CPCM-X legs are assembled on the ZERO-FIELD nuclear
-            // response after this branch would have returned; refuse the
-            // combination by name rather than answer with the restoring and
-            // CDS terms missing.
-            if post_scf {
-                return Err(GxtbError::InvalidInput(
-                    "a finite magnetic field combined with --cpcmx-mode post-scf is refused: the \
-                     post-SCF restoring/CDS legs need the field-free nuclear response, and the \
-                     finite-B gradient returns before they are added. Use --cpcmx-mode scf, or \
-                     run the field without the solvent"
-                        .to_string(),
-                ));
-            }
             if !magnetic.converged {
                 return Err(GxtbError::InvalidInput(format!(
                     "the finite-B SCF did not converge in {} cycles (residual {:.3e}, |dE| \
@@ -379,6 +463,9 @@ impl GxtbCalculator {
                  refusal above did not fire"
             );
             result.energy.electronic_entropy = 0.0;
+            if let Some(options) = &post_options {
+                self.add_restoring_response(molecule, options, &mut result)?;
+            }
             return Ok((result, generated));
         }
 
@@ -391,39 +478,30 @@ impl GxtbCalculator {
             // on a path that FD loops call thousands of times. Exactly 0.0 at
             // the default `kt = 0`, so nothing that reports `total()` moves.
             let kt = electronic_kt;
-            result.energy.electronic_entropy = match generated.unrestricted_scf.as_ref() {
-                Some(unrestricted) => {
-                    let alpha = generated
-                        .electronic_state
-                        .alpha_electron_count
-                        .unwrap_or_default();
-                    let beta = generated
-                        .electronic_state
-                        .beta_electron_count
-                        .unwrap_or_default();
-                    unrestricted.electronic_entropy_term(alpha, beta, kt)
-                }
-                None => {
-                    let electrons = generated
-                        .electronic_state
-                        .electron_count
-                        .unwrap_or_default();
-                    let reduced_entropy = generated.kpoint_bands.as_ref()
-                        .and_then(|bands| bands.nonuniform_entropy_term(kt));
-                    if let Some(per_cell) = reduced_entropy {
-                        let copies: usize = generated.scc_options.kpoint_grid
-                            .ok_or_else(|| GxtbError::InvalidInput(
-                                "a reduced k-point entropy needs the supercell mesh".into(),
-                            ))?
-                            .iter()
-                            .product();
-                        per_cell * copies as f64
-                    } else {
-                        generated.scf.electronic_entropy_term(electrons, kt)
-                    }
-                }
-            };
+            result.energy.electronic_entropy = generated.electronic_entropy_term(kt)?;
             if let Some(options) = post_options {
+                // The total energy is not stationary in the density, so its
+                // dipole takes the density response to the field.
+                if let Some(dipole) = result.dipole {
+                    let restoring = crate::solvation::cpcmx_post::electric::dipole_correction(
+                        &mut generated,
+                        &options,
+                        &crate::response::ResponseSolverConfig::default(),
+                    );
+                    result.dipole = match restoring {
+                        Ok(extra) => {
+                            Some(std::array::from_fn(|axis| dipole[axis] + extra[axis]))
+                        }
+                        // An energy alone needs no response of any kind.
+                        Err(error) if !gradient_requested => {
+                            crate::diagnostics::warning_sink::emit(&format!(
+                                "WARNING [CPCM-X post-SCF] no dipole moment: its density response failed ({error})"
+                            ));
+                            None
+                        }
+                        Err(error) => return Err(error),
+                    };
+                }
                 if gradient_requested {
                     let correction = crate::solvation::cpcmx_post::correction(
                         self,
@@ -448,6 +526,40 @@ impl GxtbCalculator {
             }
             Ok((result, generated))
         }
+    }
+
+    /// The restoring part of the energy, gradient and dipole moment of a
+    /// conductor reference in a magnetic field. The conductor density carries
+    /// no real first-order nuclear response there, so the part is the slope of
+    /// the self-consistent model in the strength of the free energy.
+    fn add_restoring_response(
+        &self,
+        molecule: &Molecule,
+        options: &GeneratedScfOptions,
+        result: &mut CalculationResult,
+    ) -> Result<()> {
+        use crate::solvation::restoring_strength;
+        let slope = restoring_strength::slope(options, |options| {
+            let (result, _) = self.calculate_with_generated_state(molecule, options.clone())?;
+            let gradient = result.gradient.iter().flatten();
+            let dipole = result.dipole.iter().flatten();
+            Ok(std::iter::once(&result.energy.total())
+                .chain(gradient)
+                .chain(dipole)
+                .copied()
+                .collect())
+        })?;
+        restoring_strength::add_to(
+            std::iter::once(&mut result.energy.solvation)
+                .chain(result.gradient.iter_mut().flatten())
+                .chain(result.dipole.iter_mut().flatten()),
+            &slope.values,
+        );
+        crate::diagnostics::warning_sink::emit(&restoring_strength::note(
+            "energy, gradient and dipole moment",
+            &slope,
+        ));
+        Ok(())
     }
 
     /// Assemble the energy and the Cartesian gradient available on the state.
@@ -1239,9 +1351,10 @@ impl GxtbCalculator {
             // and size-extensivity gates, which it passes trivially).
             let _scope = profiler::profile_scope("calculator.aes");
             let positions: Vec<_> = molecule.atoms().iter().map(|atom| atom.position).collect();
-            let aes = crate::formula::aes_atomic_multipole_energy_potential_periodic(
-                &positions, multipoles, cell, false,
-            )?;
+            let (aes, scale_adjoint) =
+                crate::formula::multipole::aes_energy_potential_scale_adjoint_periodic(
+                    &positions, multipoles, cell,
+                )?;
             energy.aes_multipole = aes.energy;
             // PBC Phase 7: fixed-moment (Hellmann–Feynman pair) gradient plus
             // the same response route as the molecular branch — the periodic
@@ -1258,15 +1371,8 @@ impl GxtbCalculator {
             if !crate::diagnostics::env_flag("DIAG_NO_AES_RESPONSE")
                 && let Some(derivatives) = &state.aes_atomic_multipole_derivatives
             {
-                let scale_adjoint = if !crate::diagnostics::env_flag("DIAG_AES_NO_SMU_DERIV") {
-                    Some(
-                        crate::formula::aes_atomic_multipole_dipole_scale_adjoint_periodic(
-                            &positions, multipoles, cell,
-                        )?,
-                    )
-                } else {
-                    None
-                };
+                let scale_adjoint =
+                    (!crate::diagnostics::env_flag("DIAG_AES_NO_SMU_DERIV")).then_some(scale_adjoint);
                 add_aes_atomic_multipole_response_gradient(
                     &mut gradient,
                     multipoles,
@@ -1478,6 +1584,44 @@ impl GxtbCalculator {
             scaler.apply("solvation", &mut [&mut energy.solvation], &mut gradient);
         }
         debug_gradient_snapshot("solvation", &mut debug_gradient_previous, &gradient);
+
+        // The charge- and spin-reading correction of an NN model, at fixed
+        // `Δp` and fixed network features: only the populations move here. The
+        // geometry inside the network is the chain of `nn::driver`.
+        if let Some(density) = state.nn_shifts.as_ref().and_then(|s| s.density()) {
+            let moments = match (&state.spin_moments, &state.charge_shell_atoms) {
+                (Some(shells), Some(atoms)) => {
+                    crate::scf::mulliken_atomic_charges(shells, atoms, nat)?
+                }
+                _ => vec![0.0; nat],
+            };
+            let correction = density.evaluate(&charges, &moments)?;
+            energy.nn_density = correction.energy;
+            if let Some(charge_derivatives) = &state.charge_atom_derivatives {
+                add_atom_charge_response_gradient(
+                    &mut gradient,
+                    &correction.charge_potential,
+                    charge_derivatives,
+                )?;
+            } else if let Some(stream) = stream.as_deref_mut() {
+                stream.add_charge_potential(
+                    "NN density-head charge potential",
+                    &correction.charge_potential,
+                )?;
+            }
+            if let (Some(shell_derivatives), Some(atoms)) =
+                (&state.spin_moment_derivatives, &state.charge_shell_atoms)
+            {
+                for (derivatives, &atom) in shell_derivatives.iter().zip(atoms) {
+                    for (target, derivative) in gradient.iter_mut().zip(derivatives) {
+                        for axis in 0..3 {
+                            target[axis] += correction.spin_potential[atom] * derivative[axis];
+                        }
+                    }
+                }
+            }
+        }
+        debug_gradient_snapshot("nn_density", &mut debug_gradient_previous, &gradient);
 
         if let (Some(moments), Some(coupling)) = (&state.spin_moments, &state.spin_coupling) {
             let nshell = moments.len();

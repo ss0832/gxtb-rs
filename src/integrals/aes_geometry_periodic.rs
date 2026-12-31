@@ -150,6 +150,112 @@ pub(crate) fn aes_fock_from_potentials_geometry_derivative_periodic(
     Ok(dfocks)
 }
 
+/// `∂/∂R_c Σ_A V_A · D^A` at a fixed potential `V` for every coordinate `c`, kept
+/// as what the pairs contribute: the operator of a pair with its derivatives by
+/// the displacement and by the coefficient numbers of both shells, each summed
+/// over the images. [`Self::component`] puts one coordinate together. It equals
+/// [`aes_fock_from_potential_geometry_derivative_periodic`] to rounding, without
+/// an integral per coordinate.
+pub(crate) struct AesMapDerivative {
+    /// `(left, right)` shell and the pair, `left ≤ right`.
+    pairs: Vec<((usize, usize), super::image_folds::FoldedOperator)>,
+}
+
+impl AesMapDerivative {
+    /// `charge` says whether the basis charges move. `None` where the image
+    /// kernels do not apply.
+    pub(crate) fn new(
+        molecule: &Molecule,
+        shells: &[ShellBasis],
+        potential: &crate::formula::AesAtomicMultipolePotential,
+        charge: bool,
+    ) -> Result<Option<Self>> {
+        use super::image_folds::{Motion, fold_moment_operator, kernel_images, response_sets};
+        use rayon::prelude::*;
+        if crate::diagnostics::flag("DIAG_AES_FOCK_DIPSCALE") {
+            return Ok(None);
+        }
+        let cutoff = aes_moment_image_cutoff(shells);
+        let Some(images) = kernel_images(molecule.cell(), |cell| {
+            crate::periodic::lattice_translations_within(
+                cell,
+                cutoff,
+                crate::periodic::pair_margin(cell, molecule.atoms()),
+            )
+        })?
+        else {
+            return Ok(None);
+        };
+        // Either gauge carries half of the pair, and the moments count the
+        // electrons negative.
+        let weights: Vec<[f64; 9]> = potential
+            .dipole_potential
+            .iter()
+            .zip(&potential.quadrupole_potential)
+            .map(|(&dipole, &quadrupole)| moment_adjoint(dipole, quadrupole).map(|v| -0.5 * v))
+            .collect();
+        let pairs: Vec<(usize, usize)> = (0..shells.len())
+            .flat_map(|left| (left..shells.len()).map(move |right| (left, right)))
+            .collect();
+        let pairs: Option<Vec<_>> = pairs
+            .into_par_iter()
+            .map(|(left, right)| {
+                let [a, b] = [&shells[left], &shells[right]];
+                fold_moment_operator(
+                    a,
+                    b,
+                    &response_sets(a, b, charge, false),
+                    Motion::centre(a.atom_index != b.atom_index),
+                    &[weights[a.atom_index], weights[b.atom_index]],
+                    aes_moment_displacements(a, b, &images, cutoff).into_iter(),
+                )
+                .map(|operator| ((left, right), operator))
+            })
+            .collect();
+        Ok(pairs.map(|pairs| Self { pairs }))
+    }
+
+    /// The derivative by one coordinate; `options` and `basis_cn_derivatives` as
+    /// in [`aes_fock_from_potential_geometry_derivative_periodic`].
+    pub(crate) fn component(
+        &self,
+        shells: &[ShellBasis],
+        options: &GeneratedScfOptions,
+        basis_cn_derivatives: &[Vec<[f64; 3]>],
+        coordinate: usize,
+    ) -> Result<Matrix> {
+        let (atom, axis) = (coordinate / 3, coordinate % 3);
+        let nao = shells.last().map_or(0, |shell| shell.ao_offset + shell.ao_count);
+        let mut out = Matrix::zeros(nao, nao);
+        for ((left, right), operator) in &self.pairs {
+            let [a, b] = [&shells[*left], &shells[*right]];
+            let scalars = [
+                response_scalar_dq(a, atom, axis, options),
+                response_scalar_dcn(a, atom, axis, basis_cn_derivatives),
+                response_scalar_dq(b, atom, axis, options),
+                response_scalar_dcn(b, atom, axis, basis_cn_derivatives),
+            ];
+            let atoms = [a.atom_index, b.atom_index];
+            // A pair on one atom does not feel its displacement.
+            let block = operator.component(atom, axis, atoms, scalars)?;
+            let Some(block) = block else { continue };
+            for row in 0..a.ao_count {
+                for col in 0..b.ao_count {
+                    let (p, q) = (a.ao_offset + row, b.ao_offset + col);
+                    let value = if left == right {
+                        0.5 * (block[(row, col)] + block[(col, row)])
+                    } else {
+                        block[(row, col)]
+                    };
+                    out[(p, q)] = value;
+                    out[(q, p)] = value;
+                }
+            }
+        }
+        Ok(out)
+    }
+}
+
 /// The derivative of one work item's nine spherical moment blocks along the
 /// coordinate `(moved_atom, moved_axis)`; `None` when nothing moves.
 fn periodic_pair_moment_block_derivative(

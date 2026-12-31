@@ -41,7 +41,7 @@
 //!
 //! [`KNOWN_BUGS`] is the deliberately separate third bucket: combinations that
 //! SHOULD work, do not, and whose defect lives outside this file's ownership.
-//! Recording them keeps the matrix green without pretending they are fine, and
+//! Recording them keeps the matrix green without stating that they are fine, and
 //! the same both-directions rule applies — fixing one fails the test until the
 //! entry is deleted.
 //!
@@ -85,6 +85,8 @@
 //! GXTB_CLI_MATRIX_BIN=$VIRTUAL_ENV/bin/gxtb-rs cargo test --release --test cli_matrix
 //! ```
 //!
+//! `GXTB_CLI_MATRIX_ONLY=--elastic,--toec` runs only the invocations that hold
+//! one of these flags, and `alone` stands for every flag by itself.
 //! `GXTB_CLI_MATRIX_REPORT` writes every invocation and its outcome as a TSV —
 //! the tool for curating [`EXPECTED`] after a deliberate CLI change. Read the
 //! diff; do not paste new reasons in blind. `GXTB_CLI_MATRIX_BIN` points the
@@ -758,6 +760,21 @@ const FLAGS: &[Flag] = &[
         note: "three d/dk field response solves on top of one supercell SCF: 0.19 s on the 7 A cell (measured, RAYON_NUM_THREADS=1) — a response DRIVER that is nonetheless sub-second here, because the Gamma-only torus has one k point",
     },
     Flag {
+        name: "--quantum-metric",
+        values: &["1", "1", "1"],
+        domain: Domain::Periodic,
+        cost: Cost::Cheap,
+        note: "the metric of the occupied bands: one supercell SCF and the d/dk operators, no \
+               response solve",
+    },
+    Flag {
+        name: "--quantum-metric-save",
+        values: &["metric.txt"],
+        domain: Domain::Any,
+        cost: Cost::Cheap,
+        note: "configures --quantum-metric",
+    },
+    Flag {
         name: "--periodic-beta",
         values: &["1", "1", "1"],
         domain: Domain::Periodic,
@@ -1113,6 +1130,14 @@ const FLAGS: &[Flag] = &[
                radical; one response solve set per axis",
     },
     Flag {
+        name: "--magnetizability-gradient",
+        values: &[],
+        domain: Domain::Molecular,
+        cost: Cost::Heavy,
+        note: "the nuclear derivative of chi: the frozen Fock derivative of every coordinate and \
+               a second-order solve for each of six field directions",
+    },
+    Flag {
         name: "--cotton-mouton",
         values: &[],
         // Molecular: the position-operator field response the assembly
@@ -1138,7 +1163,14 @@ const FLAGS: &[Flag] = &[
         values: &[],
         domain: Domain::Any,
         cost: Cost::Cheap,
-        note: "pair-midpoint London ECD with molecular spin-conserving RPA",
+        note: "pair-midpoint London ECD with spin-conserving RPA, molecules and crystals",
+    },
+    Flag {
+        name: "--td-ecd-giao-tda",
+        values: &[],
+        domain: Domain::Any,
+        cost: Cost::Cheap,
+        note: "the same London ECD from the Tamm-Dancoff excitations; it selects that report",
     },
     Flag {
         name: "--td-ecd-giao-full-phase",
@@ -1401,6 +1433,48 @@ const FLAGS: &[Flag] = &[
         note: "positive retarded width in Eh for --alpha-omega",
     },
     Flag {
+        name: "--lanczos-spectrum",
+        values: &["lanczos.txt"],
+        domain: Domain::Molecular,
+        cost: Cost::Cheap,
+        note: "the coupled dipole response at every frequency from one Krylov space",
+    },
+    Flag {
+        name: "--lanczos-range",
+        values: &["0", "0.6", "0.1"],
+        domain: Domain::Molecular,
+        cost: Cost::Cheap,
+        note: "configures --lanczos-spectrum",
+    },
+    Flag {
+        name: "--lanczos-width",
+        values: &["0.02"],
+        domain: Domain::Molecular,
+        cost: Cost::Cheap,
+        note: "configures --lanczos-spectrum",
+    },
+    Flag {
+        name: "--lanczos-vectors",
+        values: &["30"],
+        domain: Domain::Molecular,
+        cost: Cost::Cheap,
+        note: "configures --lanczos-spectrum",
+    },
+    Flag {
+        name: "--lanczos-tolerance",
+        values: &["1e-4"],
+        domain: Domain::Molecular,
+        cost: Cost::Cheap,
+        note: "configures --lanczos-spectrum",
+    },
+    Flag {
+        name: "--time-odd-exchange",
+        values: &[],
+        domain: Domain::Molecular,
+        cost: Cost::Cheap,
+        note: "opt-in time-odd exchange kernel of --td, --alpha-omega, --beta and --gamma; alone it configures a response that is not running",
+    },
+    Flag {
         name: "--cell-opt-fmax",
         values: &["0.05"],
         domain: Domain::Periodic,
@@ -1567,6 +1641,13 @@ const FLAGS: &[Flag] = &[
         domain: Domain::Any,
         cost: Cost::Cheap,
         note: "configures --elastic",
+    },
+    Flag {
+        name: "--mixed-derivatives",
+        values: &["c0,c0,c0"],
+        domain: Domain::Any,
+        cost: Cost::Heavy,
+        note: "a mixed analytic third derivative (3N legs and the 2n+1 assembly): tens of seconds even on a two-atom input",
     },
     Flag {
         name: "--cubic-fc",
@@ -1870,7 +1951,7 @@ const FLAGS: &[Flag] = &[
     Flag {
         name: "--opt-excited",
         values: &["1"],
-        domain: Domain::Molecular,
+        domain: Domain::Any,
         cost: Cost::Heavy,
         note: "an excited-state geometry optimization: one SCF + TD + Z-vector per function evaluation. Alone it is refused for the missing --td N (cheap), so only the PAIR with --td runs the driver",
     },
@@ -2057,6 +2138,13 @@ const FLAGS: &[Flag] = &[
         note: "Electric-dipole transitions in the supported atomic ionic-core spinor model.",
     },
     Flag {
+        name: "--ionic-two-component-excitations",
+        values: &["2"],
+        domain: Domain::Molecular,
+        cost: Cost::Heavy,
+        note: "Two-component attachment levels of a molecule with Fr, Ra or Lr spin-orbit cores.",
+    },
+    Flag {
         name: "--extended-tda",
         values: &["2"],
         domain: Domain::Molecular,
@@ -2211,6 +2299,13 @@ const FLAGS: &[Flag] = &[
         note: "Sets the projected overlap rank threshold.",
     },
     Flag {
+        name: "--ionic-memory-limit",
+        values: &["4096"],
+        domain: Domain::Any,
+        cost: Cost::Cheap,
+        note: "Bounds the memory of the dense augmented arrays.",
+    },
+    Flag {
         name: "--nexafs",
         values: &[],
         domain: Domain::Any,
@@ -2327,7 +2422,14 @@ const FLAGS: &[Flag] = &[
         values: &["0.004"],
         domain: Domain::Any,
         cost: Cost::Cheap,
-        note: "supplies sigma^2 per merged path instead of computing it; refused without --exafs. It is also what makes a PERIODIC EXAFS request possible at all, since the crystal sigma^2 is a Brillouin-zone integral this crate does not do (periodic EXAFS Debye-Waller factors)",
+        note: "supplies sigma^2 per merged path instead of computing it; refused without --exafs.",
+    },
+    Flag {
+        name: "--exafs-qgrid",
+        values: &["2", "2", "2"],
+        domain: Domain::Any,
+        cost: Cost::Cheap,
+        note: "the phonon q grid behind a crystal's sigma^2; refused without --exafs, refused on a molecule and refused beside --exafs-sigma2, all before the scattering table is opened",
     },
     Flag {
         name: "--exafs-rpath",
@@ -2575,17 +2677,24 @@ const FLAGS: &[Flag] = &[
         values: &[],
         domain: Domain::Any,
         cost: Cost::Cheap,
-        note: "the ROKS reference and (molecules) its analytic gradient (MRSF the ROKS reference and its gradient). Runs on \
-               the radical and on any fixture with --unrestricted (the n_O = 0 limit is the \
-               RHF); a restricted closed-shell state and an applied field are refused by name",
+        note: "the ROKS reference and its analytic gradient, for molecules, cells and k meshes. \
+               Runs on the radical and on any fixture with --unrestricted (the n_O = 0 limit is \
+               the RHF); a restricted closed-shell state and a magnetic field are refused by name",
     },
     Flag {
         name: "--roks-hessian",
         values: &[],
-        domain: Domain::Molecular,
+        domain: Domain::Any,
         cost: Cost::Cheap,
         note: "configures --roks (the analytic ROKS Hessian and its frequencies); refused \
                before any SCF without it. With --roks it runs on the radical (CH3, a doublet)",
+    },
+    Flag {
+        name: "--roks-stress",
+        values: &[],
+        domain: Domain::Periodic,
+        cost: Cost::Cheap,
+        note: "configures --roks (the analytic stress of the ROKS cell); refused before any SCF without it",
     },
     Flag {
         name: "--gks",
@@ -2607,6 +2716,20 @@ const FLAGS: &[Flag] = &[
         domain: Domain::Any,
         cost: Cost::Cheap,
         note: "energy, analytic gradient and analytic fixed-lattice Hessian of a stable spinor state",
+    },
+    Flag {
+        name: "--gks-stress",
+        values: &[],
+        domain: Domain::Periodic,
+        cost: Cost::Cheap,
+        note: "spinor g-xTB energy and analytic stress; selects the GKS driver by itself",
+    },
+    Flag {
+        name: "--gks-follow-instabilities",
+        values: &[],
+        domain: Domain::Any,
+        cost: Cost::Cheap,
+        note: "configures GKS (stability analysis of the converged spinor and descent along its unstable modes); alone it is refused before any SCF",
     },
     Flag {
         name: "--gks-spin",
@@ -2838,6 +2961,31 @@ const FLAGS: &[Flag] = &[
                an odd electron count and with --kpoints",
     },
     Flag {
+        name: "--keep-degenerate-state",
+        values: &[],
+        domain: Domain::Any,
+        cost: Cost::Cheap,
+        note: "keeps a state that filled one component of a degenerate shell where the \
+               SCF stopped; on every other molecule (the fixtures) the result is the \
+               default one",
+    },
+    Flag {
+        name: "--saddle-check",
+        values: &["all"],
+        domain: Domain::Any,
+        cost: Cost::Cheap,
+        note: "checks every molecule for an SCF state on a saddle of the orbital rotations; \
+               the fixtures are minima, so the result is the default one",
+    },
+    Flag {
+        name: "--descend-saddle",
+        values: &[],
+        domain: Domain::Any,
+        cost: Cost::Cheap,
+        note: "follows a molecule's saddle down to a minimum; the fixtures are minima, so \
+               the result is the default one",
+    },
+    Flag {
         name: "--td-tol",
         values: &["1e-5"],
         domain: Domain::Any,
@@ -2847,16 +2995,16 @@ const FLAGS: &[Flag] = &[
     Flag {
         name: "--td-state",
         values: &["1"],
-        domain: Domain::Molecular,
+        domain: Domain::Any,
         cost: Cost::Cheap,
-        note: "configures --td; the analytic excited-state gradient, molecular only",
+        note: "configures --td; the analytic excited-state gradient",
     },
     Flag {
         name: "--td-hessian",
         values: &["1"],
-        domain: Domain::Molecular,
+        domain: Domain::Any,
         cost: Cost::Heavy,
-        note: "configures --td; the analytic excited-state Hessian, molecular only (closed shell: singlet and triplet, TDA and RPA, lowest root, plus singlet higher roots; open shell: UHF-TDA and UHF-RPA, every root; triplet higher roots / PBC refuse by stage). The root index is a VALUE, so the per-root axis lives in the_td_hessian_casida_matrix_is_implemented_or_refused_by_name rather than in the pair sweep",
+        note: "configures --td; the analytic excited-state Hessian of an isolated root. The root index is a VALUE, so the per-root axis lives in the_td_hessian_casida_matrix_is_implemented rather than in the pair sweep",
     },
     Flag {
         name: "--stab",
@@ -2871,6 +3019,13 @@ const FLAGS: &[Flag] = &[
         domain: Domain::Any,
         cost: Cost::Cheap,
         note: "stability analysis, then descend unstable channels (re-converged SCF per descent); on stable fixtures no descent runs",
+    },
+    Flag {
+        name: "--stab-follow-external",
+        values: &[],
+        domain: Domain::Any,
+        cost: Cost::Cheap,
+        note: "implies --stab-follow, then follows the lowest external instability into the spinor SCF; on stable fixtures nothing is followed",
     },
     Flag {
         name: "--stab-max-descents",
@@ -2913,6 +3068,34 @@ const FLAGS: &[Flag] = &[
         domain: Domain::Molecular,
         cost: Cost::Cheap,
         note: "Hessian + dalpha/dR",
+    },
+    Flag {
+        name: "--diffuse",
+        values: &[],
+        domain: Domain::Any,
+        cost: Cost::Cheap,
+        note: "configures --polarizability, --raman and --td",
+    },
+    Flag {
+        name: "--diffuse-memory-limit",
+        values: &["4096"],
+        domain: Domain::Any,
+        cost: Cost::Cheap,
+        note: "configures --diffuse",
+    },
+    Flag {
+        name: "--excitation-shifts",
+        values: &["shifts.toml"],
+        domain: Domain::Any,
+        cost: Cost::Cheap,
+        note: "configures --td with --diffuse; the pair sweep meets only its refusal",
+    },
+    Flag {
+        name: "--shift-derivatives-save",
+        values: &["derivatives.toml"],
+        domain: Domain::Any,
+        cost: Cost::Cheap,
+        note: "configures --td with --diffuse; the pair sweep meets only its refusal",
     },
     Flag {
         name: "--vib-step",
@@ -2987,7 +3170,7 @@ const FLAGS: &[Flag] = &[
                a cheap matrix cell into an expensive one for no new code path. Molecular \
                because a uniform B at a general flux breaks lattice translation (the \
                magnetic translation group), which is documented in EXPECTED together with the \
-               commensurate-flux route that would lift it",
+               commensurate-flux route of a crystal",
     },
     Flag {
         name: "--bfield-full-phase",
@@ -3109,6 +3292,251 @@ struct Expected {
 /// API calls `QResponseSolver` directly, where nothing fronts it.
 const EXPECTED: &[Expected] = &[
     Expected {
+        needle: "the --lanczos-* controls need --lanczos-spectrum PATH",
+        tier: Cost::Cheap,
+        why: "The option configures that request and has nothing to act on without it.",
+    },
+    Expected {
+        needle: "the quantum metric needs periodic input (a cell)",
+        tier: Cost::Cheap,
+        why: "The metric belongs to the bands of a lattice; its 1/V normalization has no molecular limit.",
+    },
+    Expected {
+        needle: "--quantum-metric-save writes the metric at every k point; add --quantum-metric",
+        tier: Cost::Cheap,
+        why: "The option configures that request and has nothing to act on without it.",
+    },
+    Expected {
+        needle: "--elastic-fd requires --elastic or --elastic-moduli",
+        tier: Cost::Cheap,
+        why: "The option configures that request and has nothing to act on without it.",
+    },
+    Expected {
+        needle: "--elastic-relax-ions requires --elastic, --elastic-moduli, --christoffel, --toec or --foec",
+        tier: Cost::Cheap,
+        why: "The option configures that request and has nothing to act on without it.",
+    },
+    Expected {
+        needle: "--elastic-strain-step requires --elastic, --elastic-moduli or --christoffel",
+        tier: Cost::Cheap,
+        why: "The option configures that request and has nothing to act on without it.",
+    },
+    Expected {
+        needle: "--phonon-thermo-exclude-imaginary requires --phonon-thermo",
+        tier: Cost::Cheap,
+        why: "The option configures that request and has nothing to act on without it.",
+    },
+    Expected {
+        needle: "--phonons-save requires --phonons",
+        tier: Cost::Cheap,
+        why: "The option configures that request and has nothing to act on without it.",
+    },
+    Expected {
+        needle: "--phonons-vectors-save requires --phonons",
+        tier: Cost::Cheap,
+        why: "The option configures that request and has nothing to act on without it.",
+    },
+    Expected {
+        needle: "--gruneisen-bulk-modulus requires --gruneisen",
+        tier: Cost::Cheap,
+        why: "The option configures that request and has nothing to act on without it.",
+    },
+    Expected {
+        needle: "--quartic-fc-save requires --quartic-fc",
+        tier: Cost::Cheap,
+        why: "The option configures that request and has nothing to act on without it.",
+    },
+    Expected {
+        needle: "--quartic-fc-route requires --quartic-fc",
+        tier: Cost::Cheap,
+        why: "The option configures that request and has nothing to act on without it.",
+    },
+    Expected {
+        needle: "--quartic-fc-step requires --quartic-fc",
+        tier: Cost::Cheap,
+        why: "The option configures that request and has nothing to act on without it.",
+    },
+    Expected {
+        needle: "--static-dielectric-epsilon requires --static-dielectric",
+        tier: Cost::Cheap,
+        why: "The option configures that request and has nothing to act on without it.",
+    },
+    Expected {
+        needle: "--kpoints-symmetry requires --kpoints",
+        tier: Cost::Cheap,
+        why: "The option configures that request and has nothing to act on without it.",
+    },
+    Expected {
+        needle: "--bfield-no-tmag requires --bfield",
+        tier: Cost::Cheap,
+        why: "The option configures that request and has nothing to act on without it.",
+    },
+    Expected {
+        needle: "--cell-opt-fmax requires --cell-opt",
+        tier: Cost::Cheap,
+        why: "The option configures that request and has nothing to act on without it.",
+    },
+    Expected {
+        needle: "--cell-opt-smax requires --cell-opt",
+        tier: Cost::Cheap,
+        why: "The option configures that request and has nothing to act on without it.",
+    },
+    Expected {
+        needle: "--opt-max-iterations requires --opt, --cell-opt, --opt-output or --opt-traj",
+        tier: Cost::Cheap,
+        why: "The option configures that request and has nothing to act on without it.",
+    },
+    Expected {
+        needle: "--dc-buf requires --dc",
+        tier: Cost::Cheap,
+        why: "The option configures that request and has nothing to act on without it.",
+    },
+    Expected {
+        needle: "--dc-cent requires --dc",
+        tier: Cost::Cheap,
+        why: "The option configures that request and has nothing to act on without it.",
+    },
+    Expected {
+        needle: "--dc-smooth requires --dc",
+        tier: Cost::Cheap,
+        why: "The option configures that request and has nothing to act on without it.",
+    },
+    Expected {
+        needle: "--dc-preset requires --dc",
+        tier: Cost::Cheap,
+        why: "The option configures that request and has nothing to act on without it.",
+    },
+    Expected {
+        needle: "--fc-max-quanta requires --fc-spectrum",
+        tier: Cost::Cheap,
+        why: "The option configures that request and has nothing to act on without it.",
+    },
+    Expected {
+        needle: "--fc-max-total requires --fc-spectrum",
+        tier: Cost::Cheap,
+        why: "The option configures that request and has nothing to act on without it.",
+    },
+    Expected {
+        needle: "--fc-broadening requires --fc-spectrum",
+        tier: Cost::Cheap,
+        why: "The option configures that request and has nothing to act on without it.",
+    },
+    Expected {
+        needle: "--exafs-rpath requires --exafs",
+        tier: Cost::Cheap,
+        why: "The option configures that request and has nothing to act on without it.",
+    },
+    Expected {
+        needle: "--exafs-krange requires --exafs",
+        tier: Cost::Cheap,
+        why: "The option configures that request and has nothing to act on without it.",
+    },
+    Expected {
+        needle: "--exafs-kweight requires --exafs",
+        tier: Cost::Cheap,
+        why: "The option configures that request and has nothing to act on without it.",
+    },
+    Expected {
+        needle: "--exafs-window requires --exafs",
+        tier: Cost::Cheap,
+        why: "The option configures that request and has nothing to act on without it.",
+    },
+    Expected {
+        needle: "--exafs-temperature requires --exafs",
+        tier: Cost::Cheap,
+        why: "The option configures that request and has nothing to act on without it.",
+    },
+    Expected {
+        needle: "--hessian-save requires --hessian, --hessian-analytic or --hessian-numerical",
+        tier: Cost::Cheap,
+        why: "The option configures that request and has nothing to act on without it.",
+    },
+    Expected {
+        needle: "--multipole-gradient-convention requires --multipole-gradient",
+        tier: Cost::Cheap,
+        why: "The option configures that request and has nothing to act on without it.",
+    },
+    Expected {
+        needle: "--nmr-broadening requires --nmr-spectrum",
+        tier: Cost::Cheap,
+        why: "The option configures that request and has nothing to act on without it.",
+    },
+    Expected {
+        needle: "--nmr-fwhm requires --nmr-spectrum",
+        tier: Cost::Cheap,
+        why: "The option configures that request and has nothing to act on without it.",
+    },
+    Expected {
+        needle: "--nmr-points requires --nmr-spectrum",
+        tier: Cost::Cheap,
+        why: "The option configures that request and has nothing to act on without it.",
+    },
+    Expected {
+        needle: "--nmr-range requires --nmr-spectrum",
+        tier: Cost::Cheap,
+        why: "The option configures that request and has nothing to act on without it.",
+    },
+    Expected {
+        needle: "--nmr-element requires --nmr-spectrum",
+        tier: Cost::Cheap,
+        why: "The option configures that request and has nothing to act on without it.",
+    },
+    Expected {
+        needle: "--nmr-reference requires --nmr-spectrum",
+        tier: Cost::Cheap,
+        why: "The option configures that request and has nothing to act on without it.",
+    },
+    Expected {
+        needle: "--cd-fwhm requires --ecd-spectrum or --vcd-spectrum",
+        tier: Cost::Cheap,
+        why: "The option configures that request and has nothing to act on without it.",
+    },
+    Expected {
+        needle: "--cd-profile requires --ecd-spectrum or --vcd-spectrum",
+        tier: Cost::Cheap,
+        why: "The option configures that request and has nothing to act on without it.",
+    },
+    Expected {
+        needle: "--cd-points requires --ecd-spectrum or --vcd-spectrum",
+        tier: Cost::Cheap,
+        why: "The option configures that request and has nothing to act on without it.",
+    },
+    Expected {
+        needle: "--cd-range requires --ecd-spectrum or --vcd-spectrum",
+        tier: Cost::Cheap,
+        why: "The option configures that request and has nothing to act on without it.",
+    },
+    Expected {
+        needle: "--vcd-origin requires --vcd or --vcd-spectrum",
+        tier: Cost::Cheap,
+        why: "The option configures that request and has nothing to act on without it.",
+    },
+    Expected {
+        needle: "--td-tol requires --td, --mcd, --td-ecd-giao, --td-ecd-giao-tda or --td-ecd-giao-full-phase",
+        tier: Cost::Cheap,
+        why: "The option configures that request and has nothing to act on without it.",
+    },
+    Expected {
+        needle: "--td-spectrum requires --td",
+        tier: Cost::Cheap,
+        why: "The option configures that request and has nothing to act on without it.",
+    },
+    Expected {
+        needle: "--td-broadening requires --td-spectrum",
+        tier: Cost::Cheap,
+        why: "The option configures that request and has nothing to act on without it.",
+    },
+    Expected {
+        needle: "--vib-step requires --ir or --raman",
+        tier: Cost::Cheap,
+        why: "The option configures that request and has nothing to act on without it.",
+    },
+    Expected {
+        needle: "--vib-broadening requires --ir-spectrum or --raman-spectrum",
+        tier: Cost::Cheap,
+        why: "The option configures that request and has nothing to act on without it.",
+    },
+    Expected {
         needle: "NEXAFS modifiers require --nexafs",
         tier: Cost::Cheap,
         why: "Absorber, polarization and core-hole controls need a NEXAFS calculation.",
@@ -3119,14 +3547,19 @@ const EXPECTED: &[Expected] = &[
         why: "A damping width belongs to the requested frequency-dependent polarizability.",
     },
     Expected {
+        needle: "--time-odd-exchange configures the excitations and the frequency-dependent",
+        tier: Cost::Cheap,
+        why: "The kernel option belongs to a requested alpha(w), beta or gamma.",
+    },
+    Expected {
+        needle: "with the time-odd exchange kernel is not implemented yet",
+        tier: Cost::Cheap,
+        why: "The odd-sector kernel is set up for undamped integer-occupation references without iterated basis charges or post-SCF CPCM-X.",
+    },
+    Expected {
         needle: "--bfield-full-phase requires --bfield",
         tier: Cost::Cheap,
         why: "The operator-valued London phase needs an explicit magnetic field.",
-    },
-    Expected {
-        needle: "London-orbital ECD needs a field-free, integer-occupation gas-phase reference",
-        tier: Cost::Cheap,
-        why: "The London RPA response uses an isolated zero-field integer-occupation reference.",
     },
     Expected {
         needle: "the real orbital-amplitude export cannot represent a finite-magnetic-field response",
@@ -3174,6 +3607,21 @@ const EXPECTED: &[Expected] = &[
         why: "A basis or ionic spin setting needs the ionic attachment calculation.",
     },
     Expected {
+        needle: "--diffuse changes --polarizability, --raman and --td; give one of them",
+        tier: Cost::Cheap,
+        why: "The diffuse functions enter these three properties only.",
+    },
+    Expected {
+        needle: "requires --td N --diffuse",
+        tier: Cost::Cheap,
+        why: "The shifts and their derivatives belong to the excitations with diffuse functions.",
+    },
+    Expected {
+        needle: "--diffuse-memory-limit requires --diffuse",
+        tier: Cost::Cheap,
+        why: "The limit applies only to the matrices of the diffuse response.",
+    },
+    Expected {
         needle: "--ionic-mcd-temperature requires --ionic-mcd-curie",
         tier: Cost::Cheap,
         why: "The population temperature applies only to the atomic Faraday C calculation.",
@@ -3192,6 +3640,16 @@ const EXPECTED: &[Expected] = &[
         needle: "--molecular-mcd-curie requires --mcd-active-orbitals",
         tier: Cost::Heavy,
         why: "The complete-CI space uses an explicitly selected orbital window.",
+    },
+    Expected {
+        needle: "two-component attachment requires a doublet parent and a closed-shell singlet ion",
+        tier: Cost::Heavy,
+        why: "The single active electron carries the spin-orbit interaction only above a closed-shell ion.",
+    },
+    Expected {
+        needle: "the tabulated two-component ECPs cover Fr, Ra and Lr; the molecule contains none",
+        tier: Cost::Heavy,
+        why: "Only those elements have semilocal spin-orbit potentials.",
     },
     Expected {
         needle: "atomic spin–orbit absorption requires one atom and a positive multiplet count",
@@ -3327,16 +3785,6 @@ const EXPECTED: &[Expected] = &[
     // a documented refusal that nothing triggers is as much a bug here as a
     // missing one.
     Expected {
-        needle: "k-point SCF (kpoint_grid) supports closed-shell systems only",
-        tier: Cost::Cheap,
-        why: "--kpoints with --unrestricted, --uhf N>0 or --multiplicity M>1. The k-point SCF \
-              is the BvK supercell engine and its band filling is the closed-shell one; the \
-              open-shell k-SCF is PBC Phase 5b. `--unrestricted` reaches this by design, \
-              because it makes a closed shell unrestricted on purpose \
-              (`GeneratedScfOptions::force_unrestricted` refuses the combination in \
-              `validate_options` as well)",
-    },
-    Expected {
         needle: "not defined for a periodic cell",
         tier: Cost::Cheap,
         why: "--multipole-gradient (or any molecular-moment entry point) on the periodic \
@@ -3376,16 +3824,6 @@ const EXPECTED: &[Expected] = &[
               multiplicity the SCF is already unrestricted, so the request is either a \
               misunderstanding or a no-op wearing a flag. Refused rather than ignored, because \
               a silently accepted no-op is how a user concludes the flag did something",
-    },
-    Expected {
-        needle: "periodic magnetic circular dichroism",
-        tier: Cost::Cheap,
-        why: "--mcd on a cell requires periodic orbital-field excited-state response",
-    },
-    Expected {
-        needle: "London-orbital ECD requires molecular spin-conserving RPA",
-        tier: Cost::Cheap,
-        why: "The molecular spin-conserving RPA requires a molecule and its paired response equation.",
     },
     Expected {
         needle: "--cotton-mouton-response-iterations requires --cotton-mouton",
@@ -3496,18 +3934,6 @@ const EXPECTED: &[Expected] = &[
               --cubic-fc-save follow. The refusal is up front, before any SCF is paid for",
     },
     Expected {
-        needle: "NN-CONSISTENT periodic gradient is not gated yet",
-        tier: Cost::Cheap,
-        why: "--nn with any route that needs dE/dR under a CELL (--stress, --opt, \
-              --cell-opt). Both halves exist and are gated separately — the network's \
-              dΔp/dR periodically (design §11 (periodic NN-xTB)) and ∂E/∂Δp through the periodic adjoint \
-              of nn::adjoint_analytic — but their CONTRACTION has no periodic cross gate \
-              against a difference of the NN-consistent energy, and a per-atom index \
-              mismatch between the primitive-cell VJP rows and the supercell gradient rows \
-              would pass every shape check there is. A periodic single point and a periodic \
-              FIXED-shift gradient both work; gating the product is the analytic force-loss adjoint periodic step",
-    },
-    Expected {
         needle: "builds its reference from the aufbau propagator",
         tier: Cost::Cheap,
         why: "`--etemp` with an occupied-virtual amplitude route: --td, --ir, \
@@ -3545,7 +3971,7 @@ const EXPECTED: &[Expected] = &[
               exactly 0.0, so nothing else moves",
     },
     Expected {
-        needle: "uniform magnetic field under periodic boundary conditions",
+        needle: "uniform magnetic field of arbitrary strength breaks the translations",
         tier: Cost::Cheap,
         why: "--bfield with a cell at an ARBITRARY field. A uniform B breaks lattice \
               translation — the symmetry group is the MAGNETIC translation group, whose \
@@ -3555,7 +3981,7 @@ const EXPECTED: &[Expected] = &[
               response and are different objects; and, at a COMMENSURATE flux of (p/q) flux \
               quanta per cell, the magnetic supercell of q cells on which the magnetic \
               translations DO commute — the Hofstadter/TKNN route to the quantized Hall \
-              conductance, specified as the commensurate-flux magnetic supercell (design §8.8) and not built",
+              conductance and the self-consistent state of the response kind magnetic-gamma-scf",
     },
     // `--bfield` on a CLOSED-SHELL molecule used to appear here: the ordinary
     // calculate path always produces a gradient, the finite-`B` SCF is attached
@@ -3775,18 +4201,6 @@ const EXPECTED: &[Expected] = &[
               (design §8.5 converse NMR), not a category error",
     },
     Expected {
-        needle: "the analytic excited-state GRADIENT of a periodic cell",
-        tier: Cost::Cheap,
-        why: "--td N --td-state K on a cell. The library refuses the periodic excited-state \
-              gradient by name, with the MEASURED reason in the message: the streamed F_R \
-              contraction skips the periodic AES terms and adds the molecular home-cell \
-              AES instead (3.3e-2 relative against the materialized \
-              route), so a periodic excited-state gradient would be a wrong number rather \
-              than a missing one. The needle used to read `--td-state ... is molecular-only`; \
-              the message was rewritten when the streamed route landed, and the matrix had \
-              not been run on the merged trunk",
-    },
-    Expected {
         needle: "--td-spectrum uses the length-gauge oscillator strength",
         tier: Cost::Cheap,
         why: "the length gauge is zero under PBC; the printed velocity-gauge f_vel is the meaningful one",
@@ -3931,9 +4345,8 @@ const EXPECTED: &[Expected] = &[
     Expected {
         needle: "is molecular-only: the anharmonic intensities differentiate",
         tier: Cost::Cheap,
-        why: "--anharm-intensities / --opt-excited / --fc-spectrum all rest on molecular \
-              property surfaces and the molecular excited-state gradient (periodic excited states); the \
-              refusal fires before any SCF",
+        why: "--anharm-intensities and --fc-spectrum rest on the property surfaces and normal \
+              modes of a molecule; the refusal fires before any SCF",
     },
     Expected {
         needle: "a core basis for XANES",
@@ -3984,14 +4397,12 @@ const EXPECTED: &[Expected] = &[
               provenance obligation the CPCM-X constants carry",
     },
     Expected {
-        needle: "periodic EXAFS Debye-Waller factors (design §11g)",
+        needle: "a periodic cell needs a phonon q grid",
         tier: Cost::Cheap,
-        why: "a PERIODIC cell asking for sigma^2 from this crate own vibrations. The \
-              mean-square RELATIVE displacement in a crystal is an integral over the \
-              phonon Brillouin zone, and a Gamma-point sum over one cell is not that \
-              integral - it would converge to it only for a large supercell, so returning \
-              it under the same name would be a silently wrong number. Refused BEFORE the \
-              scattering file is even opened, because no table would make it right",
+        why: "a crystal's sigma^2 is a sum over the Brillouin zone, so a PERIODIC cell must say \
+              on which q grid (or supply the values). There is no default: the grid is the \
+              convergence parameter of the number. Refused BEFORE the scattering file is even \
+              opened, because no table would make it right",
     },
     Expected {
         needle: "configures the first hyperpolarizability but --beta was not requested",
@@ -4424,21 +4835,15 @@ const EXPECTED: &[Expected] = &[
               driver: nothing would consume them; refused BEFORE any SCF",
     },
     Expected {
-        needle: "MRSF on a periodic cell",
-        tier: Cost::Cheap,
-        why: "--mrsf on the cell: MRSF is molecular (theory §31)",
-    },
-    Expected {
         needle: "MRSF on a smeared ROKS reference",
         tier: Cost::Cheap,
         why: "--mrsf with --etemp: the channels need the integer C | O | V partition of the \
               ROKS triplet (theory §31.2a)",
     },
     Expected {
-        needle: "MRSF in an applied electric or magnetic field",
+        needle: "MRSF in a finite magnetic field",
         tier: Cost::Cheap,
-        why: "--mrsf with --efield / --bfield: the ROKS reference and the spin-flip kernel are \
-              the field-free ones, so a field would be silently dropped",
+        why: "--mrsf with --bfield: the London orbitals of a finite field are complex, and the spin-flip response is real",
     },
     Expected {
         needle: "MRSF starts from a ROKS TRIPLET",
@@ -4447,10 +4852,9 @@ const EXPECTED: &[Expected] = &[
               reference (a singlet input is mapped onto the triplet of its electron count)",
     },
     Expected {
-        needle: "a ROKS reference in an applied electric or magnetic field",
+        needle: "a ROKS reference in a finite magnetic field",
         tier: Cost::Cheap,
-        why: "--roks with --efield / --bfield: the ROKS model is the field-free UHF \
-              functional (theory §31.2a)",
+        why: "--roks with --bfield: the London orbitals of a finite field are complex, and the restricted open-shell orbitals are real",
     },
     Expected {
         needle: "ROKS: the reference state is not unrestricted",
@@ -4471,24 +4875,29 @@ const EXPECTED: &[Expected] = &[
               any SCF",
     },
     Expected {
-        needle: "the ROKS / MRSF Hessian of a smeared reference",
+        needle: "--roks-stress configures ROKS; add --roks",
         tier: Cost::Cheap,
-        why: "--roks --roks-hessian --etemp: the ROKS Hessian differentiates the integer \
-              reference; the occupation response of the restricted Mermin functional is not \
-              derived (theory §31.10)",
+        why: "--roks-stress without the driver: nothing would consume it; refused BEFORE any SCF",
     },
     Expected {
-        needle: "the ROKS / MRSF Hessian with a solvent or NN shifts",
+        needle: "--roks on a k mesh cannot combine with",
         tier: Cost::Cheap,
-        why: "--roks --roks-hessian --alpb: the ROKS Hessian is the gas-phase functional's; the \
-              solvation and NN-shift second derivatives on the ROKS legs are not assembled",
+        why: "the momentum-mesh ROKS route produces its own report, and another option would refer to a state it does not have",
     },
     Expected {
-        needle: "a ROKS reference with k-point sampling",
+        needle: "--roks-stress needs a periodic cell",
         tier: Cost::Cheap,
-        why: "--roks with --kpoints: the ROKS reference is widened to molecules and Γ-point \
-              cells (the supercell carries the same physics); k-point ROKS was dropped from \
-              v0.4.0 by decision, so the complex per-k orbital rotations are not written",
+        why: "a molecule has no strain derivative per volume",
+    },
+    Expected {
+        needle: "--gks-stress needs a periodic cell",
+        tier: Cost::Cheap,
+        why: "a molecule has no strain derivative per volume",
+    },
+    Expected {
+        needle: "--gks-follow-instabilities requires a GKS calculation",
+        tier: Cost::Cheap,
+        why: "the stability analysis belongs to the spinor reference",
     },
     Expected {
         needle: "--gks-spin requires a GKS calculation",
@@ -4546,11 +4955,6 @@ const EXPECTED: &[Expected] = &[
         why: "the spinor Cartesian response has no magnetic operator or iterated basis-charge derivatives",
     },
     Expected {
-        needle: "CPCM and CPCM-X are unavailable for the spinor variational functional",
-        tier: Cost::Cheap,
-        why: "the molecular spinor evaluation has no CPCM energy and derivatives",
-    },
-    Expected {
         needle: "molecular noncollinear spinor g-xTB does not use an NN model",
         tier: Cost::Cheap,
         why: "the GKS report has no geometry-adaptive predictor or its derivative chain",
@@ -4577,26 +4981,29 @@ const EXPECTED: &[Expected] = &[
              )",
     },
     Expected {
-        needle: "the excited-state analytic Hessian of a periodic cell",
-        tier: Cost::Cheap,
-        why: "the periodic frozen-kernel Jet and the periodic frozen functional DO exist; the \
-              blockers are response::kernel_geometry having no periodic branch, the absence of \
-              a periodic excited-state gradient, and the finite-difference fallback in the \
-              periodic F_R AES channels (the excited-state Hessian: periodic cells). Fronted before \
-              any SCF like --td-ecd",
-    },
-    Expected {
         needle: "--td-ecd requires --td N",
         tier: Cost::Cheap,
         why: "a rotatory strength is a property OF an excited state; without --td there is \
               nothing to report it for",
     },
     Expected {
-        needle: "ECD rotatory strengths under periodic boundary conditions",
+        needle: "a crystal does not have; use the London ECD",
         tier: Cost::Cheap,
-        why: "under PBC the length-gauge position operator is i d/dk and the (r - O) weight of \
-              L needs the same covariant construction (PBC orbital magnetization); the crate's periodic TD \
-              already zeroes the length-gauge dipole, so R would be a silent zero",
+        why: "the two-gauge moment layer contracts r and (r - O) x p about one origin, which a \
+              crystal does not have; --td-ecd-giao serves a periodic insulator",
+    },
+    Expected {
+        needle: "London-orbital ECD of a crystal uses the pair-midpoint phase",
+        tier: Cost::Cheap,
+        why: "the full-operator phase multiplies the integrals by a phase in the electron \
+              position, which a lattice-periodic density cannot carry; --td-ecd-giao and \
+              --td-ecd-giao-tda serve a periodic insulator",
+    },
+    Expected {
+        needle: "London-orbital ECD needs global molecular orbitals at zero magnetic field",
+        tier: Cost::Cheap,
+        why: "the rotatory strength is the first derivative at zero field, so --bfield with a \
+              London ECD report asks for two different references",
     },
     // -- contradictions: two flags that mean different things -----------------
     Expected {
@@ -4740,6 +5147,12 @@ struct Probe {
 
 const PROBES: &[Probe] = &[
     Probe {
+        targets: "with the time-odd exchange kernel is not implemented yet",
+        fixture: Fixture::H2,
+        args: &["--time-odd-exchange", "--alpha-omega", "0.05", "--alpha-damping", "0.01"],
+        why: "The damped time-odd request needs three flags, so the pair sweep never builds it.",
+    },
+    Probe {
         targets: "augmented orbital calculations require a collinear ground-state SCF reference",
         fixture: Fixture::H2,
         args: &["--ionic-virtuals", "--roks"],
@@ -4783,18 +5196,27 @@ const PROBES: &[Probe] = &[
         why: "With M=2 the dipole contains frequencies through 4 times the incident frequency.",
     },
     Probe {
-        targets: "the ROKS / MRSF Hessian of a smeared reference",
+        targets: "--roks-stress needs a periodic cell",
         fixture: Fixture::Radical,
-        args: &["--roks", "--roks-hessian", "--etemp", "300"],
-        why: "the refusal needs the driver, its Hessian switch and the smearing together: \
-              three flags",
+        args: &["--roks", "--roks-stress"],
+        why: "a Periodic-domain flag is paired on the cell, so only a probe asks for the stress \
+              of a molecule together with its driver",
     },
     Probe {
-        targets: "the ROKS / MRSF Hessian with a solvent or NN shifts",
-        fixture: Fixture::Radical,
-        args: &["--roks", "--roks-hessian", "--alpb", "water"],
-        why: "the refusal needs the driver, its Hessian switch and the solvent together: \
-              three flags",
+        targets: "--roks on a k mesh cannot combine with",
+        fixture: Fixture::Cell,
+        args: &[
+            "--roks",
+            "--unrestricted",
+            "--kpoints",
+            "2",
+            "1",
+            "1",
+            "--molden",
+            "out.molden",
+        ],
+        why: "the momentum-mesh route needs the driver, an open-shell reference and the mesh \
+              before another option can conflict with it",
     },
     Probe {
         targets: "the finite-q dielectric function needs periodic input",
@@ -4880,26 +5302,11 @@ const PROBES: &[Probe] = &[
               state list is consulted is reachable only from a probe",
     },
     Probe {
-        targets: "the excited-state analytic Hessian of a periodic cell",
-        fixture: Fixture::Cell,
-        args: &["--td", "2", "--td-hessian", "1"],
-        why: "three-way: --td-hessian is Domain::Molecular so the pair sweep never hands it \
-              a cell, and on its own it is caught by `--td-hessian requires --td N` before \
-              the cell is consulted",
-    },
-    Probe {
         targets: "periodic NMR shielding is the converse NMR",
         fixture: Fixture::Cell,
         args: &["--nmr-shielding"],
         why: "--nmr-shielding is Domain::Molecular, so the pair sweep never gives it the \
               periodic fixture whose converse NMR under PBC refusal this entry documents",
-    },
-    Probe {
-        targets: "the analytic excited-state GRADIENT of a periodic cell",
-        fixture: Fixture::Cell,
-        args: &["--td", "2", "--td-state", "1"],
-        why: "three-way: the guard lives inside the --td branch, so --td-state alone is \
-              caught by `--td-state requires --td N` before the cell is ever consulted",
     },
     Probe {
         targets: "--td-spectrum uses the length-gauge oscillator strength",
@@ -4908,20 +5315,11 @@ const PROBES: &[Probe] = &[
         why: "same shape: the length-gauge guard is inside the --td branch",
     },
     Probe {
-        targets: "ECD rotatory strengths under periodic boundary conditions",
+        targets: "a crystal does not have; use the London ECD",
         fixture: Fixture::Cell,
         args: &["--td", "2", "--td-ecd"],
         why: "same shape again: --td-ecd alone is caught by `--td-ecd requires --td N` before \
-              the cell is consulted, so only the pair reaches the PBC orbital magnetization refusal",
-    },
-    Probe {
-        targets: "the excited-state analytic Hessian of a periodic cell",
-        fixture: Fixture::Cell,
-        args: &["--td", "2", "--td-hessian", "1"],
-        why: "same shape as the --td-ecd probe: the periodic guard lives inside the --td \
-              branch, so --td-hessian alone is caught by `--td-hessian requires --td N` \
-              before the cell is consulted. Cheap even though --td-hessian is a heavy \
-              driver, because this refusal is fronted BEFORE any SCF",
+              the cell is consulted, so only the pair reaches the refusal of an origin",
     },
     Probe {
         targets: "--nac-epsilon has no effect with --nac replace:FILE",
@@ -5100,7 +5498,7 @@ const PROBES: &[Probe] = &[
               the obligation quietly lapse",
     },
     Probe {
-        targets: "periodic EXAFS Debye-Waller factors (design §11g)",
+        targets: "a periodic cell needs a phonon q grid",
         fixture: Fixture::Cell,
         args: &[
             "--exafs",
@@ -5114,7 +5512,7 @@ const PROBES: &[Probe] = &[
             "scattering.dat",
         ],
         why: "five flags and the periodic fixture. The scattering file does NOT exist in \
-              the assets, and that is the point: the periodic sigma^2 refusal is checked \
+              the assets, and that is the point: the missing q grid is checked \
               BEFORE the table is opened, so reaching this needle also proves the ordering",
     },
     Probe {
@@ -5243,7 +5641,7 @@ fn wait_with_timeout(child: &mut Child, limit: Duration) -> Option<i32> {
 /// A stdout that counts as "a parseable result": non-empty, carrying at least
 /// one number, and free of non-finite values. The last is the point — a NaN
 /// that reaches the user's screen is a silent wrong answer, and the crate has
-/// been bitten by exactly that.
+/// been affected by exactly that.
 fn parseable(stdout: &str) -> Result<(), String> {
     if stdout.trim().is_empty() {
         return Err("exit 0 but stdout is empty: the run produced no result".to_string());
@@ -5532,6 +5930,7 @@ fn heavy_partner(driver: &Flag, partner: &Flag) -> bool {
             "--ionic-max-l",
             "--ionic-multiplicity",
             "--ionic-metric-cutoff",
+            "--ionic-memory-limit",
         ],
         "--elastic-moduli" => &["--elastic-response-iterations"],
         "--elastic" => &[
@@ -5662,7 +6061,18 @@ fn sweep(tier: Cost, limit: Duration) {
     let assets = root.join("assets");
     write_assets(&assets);
 
-    let all = invocations(tier, &assets);
+    let mut all = invocations(tier, &assets);
+    let only = std::env::var("GXTB_CLI_MATRIX_ONLY").ok();
+    if let Some(only) = &only {
+        let wanted: Vec<&str> = only.split(',').collect();
+        all.retain(|invocation| {
+            let flags = invocation.label.split(' ').filter(|w| w.starts_with("--"));
+            let flags: Vec<&str> = flags.collect();
+            flags.iter().any(|flag| wanted.contains(flag))
+                || (flags.len() == 1 && wanted.contains(&"alone"))
+        });
+        assert!(!all.is_empty(), "GXTB_CLI_MATRIX_ONLY={only} names no invocation");
+    }
     // Each worker runs ONE single-threaded CLI process (`RAYON_NUM_THREADS=1`
     // in `execute`), so the ceiling is a share of the machine, not a guess at
     // its width. 8: the default tier is 1780 s of serial work on a 16-core box,
@@ -5704,12 +6114,12 @@ fn sweep(tier: Cost, limit: Duration) {
     });
     let results = done.into_inner().expect("matrix result lock");
     let _ = fs::remove_dir_all(&root);
-    verdict(tier, &results);
+    verdict(tier, &results, only.is_none());
 }
 
 /// Turn the collected outcomes into a pass, or into the report a maintainer
 /// needs to act.
-fn verdict(tier: Cost, results: &[Completed]) {
+fn verdict(tier: Cost, results: &[Completed], whole: bool) {
     if let Some(path) = std::env::var_os("GXTB_CLI_MATRIX_REPORT") {
         write_report(Path::new(&path), results);
     }
@@ -5786,6 +6196,11 @@ fn verdict(tier: Cost, results: &[Completed]) {
         "{failure_count} of {total} CLI invocations broke the contract (exit 0 with a \
          parseable result, or a documented typed refusal):\n{failures}"
     );
+    if !whole {
+        // A part of the tier cannot say that an entry is never used.
+        println!("GXTB_CLI_MATRIX_ONLY: a part of the tier; unused entries were not looked for");
+        return;
+    }
     assert!(
         stale.is_empty(),
         "documented incompatibilities that NOTHING refused any more — the CLI stopped \
@@ -5932,7 +6347,7 @@ fn the_tables_carry_their_own_justification() {
 
 /// The help text is part of the same surface: a flag the parser accepts but
 /// the help never mentions is undiscoverable, and one the help advertises but
-/// the parser rejects is a lie.
+/// the parser rejects is incorrect.
 #[test]
 fn the_help_text_and_the_parser_agree() {
     let mut parsed = parser_flags();
@@ -6104,6 +6519,16 @@ impl RegressionRun {
     /// Run `args` in a fresh directory seeded with `files` (name, contents),
     /// with `GXTB_PARAMS` exported exactly as the matrix does it.
     fn new(tag: &str, files: &[(&str, &str)], args: &[&str]) -> Self {
+        Self::with_environment(tag, files, args, &[])
+    }
+
+    /// [`Self::new`] with further environment variables.
+    fn with_environment(
+        tag: &str,
+        files: &[(&str, &str)],
+        args: &[&str],
+        environment: &[(&str, &str)],
+    ) -> Self {
         let dir =
             std::env::temp_dir().join(format!("gxtb-cli-regression-{tag}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
@@ -6116,6 +6541,7 @@ impl RegressionRun {
             .current_dir(&dir)
             .env("GXTB_PARAMS", PARAMS)
             .env("RAYON_NUM_THREADS", "1")
+            .envs(environment.iter().copied())
             .stdin(Stdio::null())
             .output()
             .unwrap_or_else(|err| panic!("could not run {}: {err}", binary().display()));
@@ -6852,13 +7278,15 @@ fn help_block<'a>(help: &'a str, from: &str, to: &str) -> &'a str {
 /// commands it describes and compare. So this test walks every branch of the
 /// sentence:
 ///
-/// * closed shell, zero field, unsolvated → ANALYTIC (no fallback notice)
-/// * open shell, `--efield`, `--alpb` → the FALLBACK, each with its own reason
+/// * closed shell, `--efield`, and every solvent with either spin reference →
+///   ANALYTIC (no fallback notice, and no dependence on `--vib-step`)
+/// * iterated basis charges → the FALLBACK with its reason
 /// * `--nn` → REFUSED, and the help must say so rather than promise a fallback
 /// * `--vib-step` moves the fallback and not the analytic route, which is the
 ///   claim its own help entry makes
 #[test]
 fn the_raman_help_describes_the_route_the_run_takes() {
+    const ITERATED_BASIS: &[(&str, &str)] = &[("DIAG_ITERATE_QVSZP_BASIS", "1")];
     let water = [(Fixture::Water.file_name(), Fixture::Water.text())];
     let radical = [(Fixture::Radical.file_name(), Fixture::Radical.text())];
     let help = help_text();
@@ -6936,51 +7364,54 @@ fn the_raman_help_describes_the_route_the_run_takes() {
     );
     assert_ne!(biased.file("dalpha.txt"), analytic.file("dalpha.txt"));
 
-    // -- every condition the help sends to the fallback -------------------
-    assert!(
-        raman.contains("reason printed"),
-        "the help no longer promises the fallback names its reason: {raman:?}"
-    );
-    for (tag, files, args, expected_in_reason) in [
+    // -- solvents, on closed and open shells --------------------------------
+    for (tag, files, fixture, solvent) in [
+        ("raman-cpcm", &water, Fixture::Water, &["--cpcmx", "eps:78.4"][..]),
+        ("raman-alpb-open", &radical, Fixture::Radical, &["--uhf", "1", "--alpb", "water"]),
+        ("raman-cpcmx-scf", &water, Fixture::Water, &["--cpcmx", "water"]),
         (
-            "raman-cpcmx",
-            &water[..],
-            vec![
-                "--cpcmx",
-                "eps:78.4",
-                "--raman",
-                "--dalphadr-save",
-                "dalpha.txt",
-                "--vib-step",
-                "5e-3",
-                Fixture::Water.file_name(),
-            ],
-            "CPCM-X",
-        ),
-        // An open shell alone is ANALYTIC (the symmetric 2n+1
-        // form on the per-spin legs) and ALPB alone since the generic solvation value paths, so
-        // neither is a fallback case any more. What still falls back is the
-        // COMBINATION: the open-shell frozen-kernel engine does not carry the
-        // solvation operator.
-        (
-            "raman-solvated-open-shell",
-            &radical[..],
-            vec![
-                "--uhf",
-                "1",
-                "--alpb",
-                "water",
-                "--raman",
-                "--dalphadr-save",
-                "dalpha.txt",
-                "--vib-step",
-                "5e-3",
-                Fixture::Radical.file_name(),
-            ],
-            "shell",
+            "raman-cpcmx-post",
+            &water,
+            Fixture::Water,
+            &["--cpcmx", "water", "--cpcmx-mode", "post-scf"],
         ),
     ] {
-        let run = RegressionRun::new(tag, files, &args);
+        let run = |step: &str| {
+            let mut args = solvent.to_vec();
+            args.extend(["--raman", "--dalphadr-save", "dalpha.txt", "--vib-step", step]);
+            args.push(fixture.file_name());
+            let run = RegressionRun::new(&format!("{tag}-{step}"), files, &args);
+            run.succeeded();
+            assert!(raman_fallback_reason(&run.stdout).is_none(), "{}", tail(&run.stdout));
+            let tensor = run.file("dalpha.txt");
+            run.cleanup();
+            tensor
+        };
+        let tensor = run("5e-3");
+        assert_eq!(tensor, run("2e-2"), "{tag}: the analytic tensor moved with --vib-step");
+        assert_ne!(tensor, analytic.file("dalpha.txt"), "{tag}: the solvent left no trace");
+    }
+
+    // -- the condition the help sends to the fallback ---------------------
+    assert!(
+        raman.contains("reason printed") && raman.contains("iterated"),
+        "the help no longer says which reference falls back with a printed reason: {raman:?}"
+    );
+    for (tag, files, args, expected_in_reason) in [(
+        "raman-iterated-basis",
+        &water[..],
+        vec![
+            "--hessian-numerical",
+            "--raman",
+            "--dalphadr-save",
+            "dalpha.txt",
+            "--vib-step",
+            "5e-3",
+            Fixture::Water.file_name(),
+        ],
+        "iterated q-vSZP basis",
+    )] {
+        let run = RegressionRun::with_environment(tag, files, &args, ITERATED_BASIS);
         run.succeeded();
         let reason = raman_fallback_reason(&run.stdout).unwrap_or_else(|| {
             panic!(
@@ -7005,7 +7436,12 @@ fn the_raman_help_describes_the_route_the_run_takes() {
             .position(|arg| *arg == "5e-3")
             .expect("the invocation must carry the step it varies");
         coarse[step] = "2e-2";
-        let coarse = RegressionRun::new(&format!("{tag}-coarse"), files, &coarse);
+        let coarse = RegressionRun::with_environment(
+            &format!("{tag}-coarse"),
+            files,
+            &coarse,
+            ITERATED_BASIS,
+        );
         coarse.succeeded();
         assert_ne!(
             run.file("dalpha.txt"),
@@ -7016,14 +7452,32 @@ fn the_raman_help_describes_the_route_the_run_takes() {
         );
         run.cleanup();
         coarse.cleanup();
+        // The analytic Hessian that supplies the modes by default has no
+        // response of this basis; the run says which option does.
+        let analytic_modes: Vec<&str> =
+            args.iter().copied().filter(|arg| *arg != "--hessian-numerical").collect();
+        let refused = RegressionRun::with_environment(
+            &format!("{tag}-analytic-hessian"),
+            files,
+            &analytic_modes,
+            ITERATED_BASIS,
+        );
+        assert_ne!(refused.code, Some(0));
+        assert!(
+            refused.stderr.contains("ITERATED q-vSZP basis")
+                && refused.stderr.contains("--hessian-numerical"),
+            "{}",
+            refused.stderr
+        );
+        refused.cleanup();
     }
 
-    // -- the condition the help got WRONG ---------------------------------
+    // -- the NN-xTB route --------------------------------------------------
     //
-    // `--nn` was listed beside "closed shell" and "no solvent" as a condition
-    // of the analytic route, under a sentence whose "elsewhere" promised the
-    // displaced fallback. There is no fallback: both routes are refused,
-    // because neither carries the d(shift)/dR chain.
+    // `--nn --raman` differences the properties of the NN-xTB density over
+    // displaced geometries. The untrained checkpoint shifts nothing, so the
+    // tensor is the analytic one of plain g-xTB up to that difference's
+    // `O(h^2)`; a step it ignored would mean another route ran.
     let assets = std::env::temp_dir().join(format!(
         "gxtb-cli-regression-raman-nn-assets-{}",
         std::process::id()
@@ -7033,36 +7487,52 @@ fn the_raman_help_describes_the_route_the_run_takes() {
     let with_nn = RegressionRun::new(
         "raman-nn",
         &water,
-        &["--nn", &checkpoint, "--raman", Fixture::Water.file_name()],
+        &[
+            "--nn",
+            &checkpoint,
+            "--raman",
+            "--ir",
+            "--apt-save",
+            "apt.txt",
+            "--dalphadr-save",
+            "dalpha.txt",
+            Fixture::Water.file_name(),
+        ],
     );
-    with_nn.refused("--nn cannot be combined with --raman");
-    for (alias, property) in [
-        ("--ir-spectrum", "--ir"),
-        ("--apt-save", "--ir"),
-        ("--raman-spectrum", "--raman"),
-        ("--dalphadr-save", "--raman"),
-    ] {
-        let output = assets.join(format!("{alias}.txt"));
-        let result = RegressionRun::new(
-            alias.trim_start_matches('-'),
-            &water,
-            &[
-                "--nn",
-                &checkpoint,
-                alias,
-                output.to_str().unwrap(),
-                Fixture::Water.file_name(),
-            ],
-        );
-        result.refused(&format!("--nn cannot be combined with {property}"));
-        assert!(!output.exists(), "an unsupported alias created {output:?}");
-        result.cleanup();
+    with_nn.succeeded();
+    let numbers = |text: &str| -> Vec<f64> {
+        text.lines()
+            .filter(|line| !line.trim_start().starts_with('#'))
+            .flat_map(str::split_whitespace)
+            .filter_map(|word| word.parse().ok())
+            .collect()
+    };
+    let plain = RegressionRun::new(
+        "raman-nn-reference",
+        &water,
+        &[
+            "--raman",
+            "--ir",
+            "--apt-save",
+            "apt.txt",
+            "--dalphadr-save",
+            "dalpha.txt",
+            Fixture::Water.file_name(),
+        ],
+    );
+    plain.succeeded();
+    for (file, tolerance) in [("apt.txt", 1.0e-4), ("dalpha.txt", 5.0e-3)] {
+        let (a, b) = (numbers(&with_nn.file(file)), numbers(&plain.file(file)));
+        assert_eq!(a.len(), b.len(), "{file}");
+        assert!(a.len() >= 27, "{file}: {} numbers", a.len());
+        for (x, y) in a.iter().zip(&b) {
+            assert!((x - y).abs() < tolerance, "{file}: {x} against {y}");
+        }
     }
+    plain.cleanup();
     assert!(
-        raman.contains("--nn") && raman.to_ascii_lowercase().contains("refused"),
-        "`--nn --raman` is refused, and the --raman help must say so instead of listing \
-         --nn as a condition whose failure sends the run to a fallback that does not \
-         exist: {raman:?}"
+        raman.contains("Under --nn"),
+        "the --raman help must name the route `--nn --raman` takes: {raman:?}"
     );
     with_nn.cleanup();
     let _ = fs::remove_dir_all(&assets);
@@ -7122,9 +7592,7 @@ fn spectrum_sticks(text: &str) -> Vec<f64> {
 /// index is a value (`--td-hessian 1` is the lowest root; every higher root
 /// needs `--td-hessian 2`).
 ///
-/// Every combination the parser accepts is here, and each one is either a
-/// RESULT or a TYPED REFUSAL that names its reason — never a panic and never a
-/// silent wrong answer:
+/// Every combination the parser accepts is here, and each one is a RESULT:
 ///
 /// ```text
 ///   restricted  TDA  singlet  root 0  ->  result
@@ -7133,27 +7601,25 @@ fn spectrum_sticks(text: &str) -> Vec<f64> {
 ///   restricted  RPA  triplet  root 0  ->  result        (both)
 ///   restricted  TDA  singlet  root 1  ->  result        (MINRES)
 ///   restricted  RPA  singlet  root 1  ->  result        (paired MINRES)
-///   restricted  TDA  triplet  root 1  ->  the excited-state Hessian: higher roots
-///   restricted  RPA  triplet  root 1  ->  the excited-state Hessian: higher roots
+///   restricted  TDA  triplet  root 1  ->  result        (MINRES)
+///   restricted  RPA  triplet  root 1  ->  result        (paired MINRES)
 ///   open shell  TDA  root 0           ->  result        (--uhf 1)
 ///   open shell  RPA  root 0           ->  result        (paired UHF MINRES)
 ///   open shell  TDA  root 1           ->  result        (UHF MINRES)
 ///   open shell  RPA  root 1           ->  result        (paired UHF MINRES)
-///   periodic    any                   ->  the excited-state Hessian: periodic cells
-///   equilibrium water, triplet        ->  non-positive curvature (input)
+///   periodic    TDA  singlet  root 0  ->  result
+///   restricted  TDA  triplet, equilibrium water -> result (shifted operator
+///                                       not positive definite, MINRES)
 /// ```
 ///
 /// The restricted rows run on the DISTORTED water the library's own gates use
-/// (bohr, hence `--bohr`), not on the sweep's equilibrium `water.xyz`: at the
-/// equilibrium geometry the lowest TRIPLET root is not the lowest root of a
-/// stable reference, so the projected CG of the amplitude response meets
-/// negative curvature and refuses. That refusal is real user-facing behaviour,
-/// so it gets a row of its own rather than being hidden by the fixture choice.
+/// (bohr, hence `--bohr`), the last one on the sweep's equilibrium
+/// `water.xyz` (`tests/excited_state_derivatives.rs` arbitrates both).
 ///
-/// Heavy by construction: each result row is a full excited-state Hessian.
+/// Heavy by construction: each row is a full excited-state Hessian.
 #[test]
 #[ignore = "14 excited-state Hessian invocations; run explicitly with --ignored"]
-fn the_td_hessian_casida_matrix_is_implemented_or_refused_by_name() {
+fn the_td_hessian_casida_matrix_is_implemented() {
     // The distorted water of `response::excited_hessian`'s own gates, in
     // BOHR — the geometry on which the triplet and higher-root Hessians are
     // arbitrated against their finite-difference references.
@@ -7163,30 +7629,19 @@ fn the_td_hessian_casida_matrix_is_implemented_or_refused_by_name() {
          H -1.520000  1.040000  0.170000\n";
     const DISTORTED_NAME: &str = "distorted-water.xyz";
 
-    enum Outcome {
-        /// A printed Hessian.
-        Result,
-        /// A typed `NotImplemented` whose stage the stderr must name.
-        Stage(&'static str),
-        /// A typed `InvalidInput` — the input itself cannot carry the route.
-        Input(&'static str),
-    }
-    // (tag, args before the input path, outcome) on the distorted fixture.
-    let distorted: &[(&str, &[&str], Outcome)] = &[
+    // (tag, args before the input path) on the distorted fixture.
+    let distorted: &[(&str, &[&str])] = &[
         (
             "tda-singlet-0",
             &["--bohr", "--td", "2", "--td-hessian", "1"],
-            Outcome::Result,
         ),
         (
             "rpa-singlet-0",
             &["--bohr", "--td", "2", "--td-hessian", "1", "--td-full"],
-            Outcome::Result,
         ),
         (
             "tda-triplet-0",
             &["--bohr", "--td", "2", "--td-hessian", "1", "--td-triplets"],
-            Outcome::Result,
         ),
         (
             "rpa-triplet-0",
@@ -7199,22 +7654,18 @@ fn the_td_hessian_casida_matrix_is_implemented_or_refused_by_name() {
                 "--td-full",
                 "--td-triplets",
             ],
-            Outcome::Result,
         ),
         (
             "tda-singlet-1",
             &["--bohr", "--td", "3", "--td-hessian", "2"],
-            Outcome::Result,
         ),
         (
             "rpa-singlet-1",
             &["--bohr", "--td", "3", "--td-hessian", "2", "--td-full"],
-            Outcome::Result,
         ),
         (
             "tda-triplet-1",
             &["--bohr", "--td", "3", "--td-hessian", "2", "--td-triplets"],
-            Outcome::Stage("the excited-state Hessian: higher roots"),
         ),
         (
             "rpa-triplet-1",
@@ -7227,73 +7678,54 @@ fn the_td_hessian_casida_matrix_is_implemented_or_refused_by_name() {
                 "--td-full",
                 "--td-triplets",
             ],
-            Outcome::Stage("the excited-state Hessian: higher roots"),
         ),
     ];
-    // (tag, fixture, args, outcome) on the sweep's own fixtures.
-    let fixtures: &[(&str, Fixture, &[&str], Outcome)] = &[
+    // (tag, fixture, args) on the sweep's own fixtures.
+    let fixtures: &[(&str, Fixture, &[&str])] = &[
         (
             "uhf-tda-0",
             Fixture::Radical,
             &["--td", "2", "--td-hessian", "1"],
-            Outcome::Result,
         ),
         (
             "uhf-rpa-0",
             Fixture::Radical,
             &["--td", "2", "--td-hessian", "1", "--td-full"],
-            Outcome::Result,
         ),
         (
             "uhf-tda-1",
             Fixture::Radical,
             &["--td", "3", "--td-hessian", "2"],
-            Outcome::Result,
         ),
         (
             "uhf-rpa-1",
             Fixture::Radical,
             &["--td", "3", "--td-hessian", "2", "--td-full"],
-            Outcome::Result,
         ),
         (
             "periodic",
             Fixture::Cell,
             &["--td", "2", "--td-hessian", "1"],
-            Outcome::Stage("the excited-state Hessian: periodic cells"),
         ),
         (
             "equilibrium-triplet",
             Fixture::Water,
             &["--td", "2", "--td-hessian", "1", "--td-triplets"],
-            Outcome::Input("non-positive curvature"),
         ),
     ];
 
-    let verdict = |tag: &str, run: &RegressionRun, outcome: &Outcome| match outcome {
-        Outcome::Result => {
-            run.succeeded();
-            assert!(
-                run.stdout.contains("excited-state analytic Hessian"),
-                "`{}` exited 0 without printing an excited-state Hessian:\n{}",
-                run.command,
-                tail(&run.stdout)
-            );
-            eprintln!("the excited-state Hessian CLI matrix {tag}: result");
-        }
-        Outcome::Stage(stage) => {
-            run.refused(stage);
-            eprintln!("the excited-state Hessian CLI matrix {tag}: refused by stage {stage}");
-        }
-        Outcome::Input(reason) => {
-            run.refused(reason);
-            eprintln!(
-                "the excited-state Hessian CLI matrix {tag}: typed input refusal naming {reason:?}"
-            );
-        }
+    let verdict = |tag: &str, run: &RegressionRun| {
+        run.succeeded();
+        assert!(
+            run.stdout.contains("excited-state analytic Hessian"),
+            "`{}` exited 0 without printing an excited-state Hessian:\n{}",
+            run.command,
+            tail(&run.stdout)
+        );
+        eprintln!("the excited-state Hessian CLI matrix {tag}: result");
     };
 
-    for (tag, flags, outcome) in distorted {
+    for (tag, flags) in distorted {
         let mut args: Vec<&str> = flags.to_vec();
         args.push(DISTORTED_NAME);
         let run = RegressionRun::new(
@@ -7301,10 +7733,10 @@ fn the_td_hessian_casida_matrix_is_implemented_or_refused_by_name() {
             &[(DISTORTED_NAME, DISTORTED_WATER)],
             &args,
         );
-        verdict(tag, &run, outcome);
+        verdict(tag, &run);
         run.cleanup();
     }
-    for (tag, fixture, flags, outcome) in fixtures {
+    for (tag, fixture, flags) in fixtures {
         // The radical carries `--uhf 1` exactly as the sweep gives it.
         let mut args: Vec<&str> = fixture.base_args().to_vec();
         args.extend_from_slice(flags);
@@ -7314,13 +7746,88 @@ fn the_td_hessian_casida_matrix_is_implemented_or_refused_by_name() {
             &[(fixture.file_name(), fixture.text())],
             &args,
         );
-        verdict(tag, &run, outcome);
+        verdict(tag, &run);
         run.cleanup();
     }
 }
 
 /// The default tier: every cheap flag alone on all four fixtures, and every
 /// cheap pair once.
+/// Every flag alone, on a molecule: it is refused by name or it changes the
+/// report. A flag that leaves the report as it was is one the run ignored
+/// without a word.
+#[test]
+fn no_flag_alone_is_ignored_silently() {
+    // The values of these in the table are those of the plain run, or change the
+    // path of the SCF and not what it prints.
+    const DEFAULTS: &[&str] = &[
+        "--angstrom",
+        "--params",
+        "--charge",
+        "--uhf",
+        "--multiplicity",
+        "--multipole-rank",
+        "--set-param",
+        "--scale-term",
+        "--scf-max-cycles",
+        "--scf-energy-tol",
+        "--scf-residual-tol",
+    ];
+    let root = std::env::temp_dir().join(format!("gxtb-cli-matrix-alone-{}", std::process::id()));
+    let assets = root.join("assets");
+    write_assets(&assets);
+    let report = |flags: &[&Flag]| -> Option<String> {
+        let invocation = build(flags, Fixture::Water, &assets);
+        let place = root.join(flags.first().map_or("none", |flag| flag.name));
+        fs::create_dir_all(&place).expect("run folder");
+        fs::write(
+            place.join(invocation.fixture.file_name()),
+            invocation.fixture.text(),
+        )
+        .expect("write the fixture");
+        let output = Command::new(binary())
+            .args(&invocation.args)
+            .current_dir(&place)
+            .env("GXTB_PARAMS", PARAMS)
+            .env("RAYON_NUM_THREADS", "1")
+            .output()
+            .expect("run");
+        output.status.success().then(|| {
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            )
+        })
+    };
+    let plain = report(&[]).expect("the plain run");
+    assert_eq!(
+        report(&[]).as_deref(),
+        Some(plain.as_str()),
+        "the report repeats"
+    );
+    let candidates: Vec<&Flag> = FLAGS
+        .iter()
+        .filter(|flag| flag.cost == Cost::Cheap && !DEFAULTS.contains(&flag.name))
+        .collect();
+    let next = AtomicUsize::new(0);
+    let ignored = Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                while let Some(flag) = candidates.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    if report(&[flag]).as_ref() == Some(&plain) {
+                        ignored.lock().expect("list").push(flag.name);
+                    }
+                }
+            });
+        }
+    });
+    let _ = fs::remove_dir_all(&root);
+    let ignored = ignored.into_inner().expect("list");
+    assert!(ignored.is_empty(), "ignored without a word: {ignored:?}");
+}
+
 #[test]
 fn matrix_default_tier() {
     sweep(Cost::Cheap, CHEAP_TIMEOUT);

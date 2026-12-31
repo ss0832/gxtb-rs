@@ -466,15 +466,10 @@ pub fn d4srev_pairwise_scf_energy_potential(
     })
 }
 
-/// Periodic sibling of [`d4srev_pairwise_scf_energy_potential`]: the same
-/// ordered-pair convention (`½` per ordered term, adjoints to `iat` only)
-/// summed over lattice images. Self-pairs (`iat == jat`, `T ≠ 0`) enter with
-/// the same `½` — the ± image pair then yields the correct per-cell
-/// attribution, and their gradient scatter cancels identically (image copies
-/// move together). The r-INDEPENDENT reference reductions (`Σ_refs c6·w·w`
-/// and its q/CN response rows) are hoisted out of the image loop, so each
-/// image costs only the damping kernel. `cutoff` bounds the `1/r⁶` tail
-/// (absolutely convergent; 60 bohr ⇒ ~1e-11 per pair).
+/// Periodic image-summed variant of [`d4srev_pairwise_scf_energy_potential`]:
+/// ordered pairs with weight ½, self-images included, `images` within `cutoff`
+/// of the pair separation. The geometry sums and the reduction over the
+/// reference states are those of [`super::pair_images`].
 #[allow(clippy::too_many_arguments)]
 pub fn d4srev_pairwise_scf_energy_potential_images(
     atomic_numbers: &[u8],
@@ -487,136 +482,9 @@ pub fn d4srev_pairwise_scf_energy_potential_images(
     images: &[crate::periodic::LatticeImage],
     cutoff: f64,
 ) -> Result<D4SRevPairwiseScfResult> {
-    validate_d4srev_parameters(params)?;
-    if !(cutoff.is_finite() && cutoff > 0.0) {
-        return Err(GxtbError::InvalidInput(format!(
-            "periodic D4 pairwise cutoff must be positive and finite, got {cutoff}"
-        )));
-    }
-    let nat = atomic_numbers.len();
-    if positions.len() != nat || charges.len() != nat || coordination_numbers.len() != nat {
-        return Err(GxtbError::DimensionMismatch {
-            context: "periodic D4S pairwise SCF atom arrays".to_string(),
-            expected: format!("{nat} atom values"),
-            actual: format!(
-                "{} positions, {} charges, {} CN values",
-                positions.len(),
-                charges.len(),
-                coordination_numbers.len()
-            ),
-        });
-    }
-
-    let tables: Vec<&D4ElementReferenceTable> = atomic_numbers
-        .iter()
-        .map(|&atomic_number| {
-            reference_tables
-                .iter()
-                .find(|table| table.atomic_number == atomic_number)
-                .ok_or_else(|| {
-                    GxtbError::MissingParameter(format!("D4 reference table for Z={atomic_number}"))
-                })
-        })
-        .collect::<Result<_>>()?;
-
-    const GWCUT: f64 = 1.0e-7;
-
-    let mut energy = 0.0;
-    let mut charge_potential = vec![0.0; nat];
-    let mut cn_adjoint = vec![0.0; nat];
-    let mut gradient = vec![[0.0; 3]; nat];
-    // design §12 (neighbour lists): the `(iat, jat, T)` triples come from the cell list in
-    // EXACTLY the order the `for iat { for jat { for image { } } }` loop
-    // produced them, so every reduction below sums the same products in the
-    // same sequence (bit-identical). The saving here is larger than the image
-    // walk alone: the `r`-INDEPENDENT reference reduction (`Σ_refs c6·w·w` and
-    // its q/CN rows, `n_ref²` dynamic-polarizability integrals per ordered
-    // pair) used to run for every one of the `N²` pairs, including the ones no
-    // image can bring within the cutoff. Pairs the list does not hand back are
-    // now skipped before that reduction — and skipping it is value-neutral,
-    // because a pair with no in-range image contributed nothing.
-    let neighbors = crate::periodic::PairNeighborList::new(
-        positions,
-        images,
-        cutoff,
-        crate::periodic::PairOrder::FullOrdered,
-        crate::periodic::SelfPairs::ImagesExceptHome,
-    )?;
-    neighbors.for_each_pair(|iat, jat, in_range| {
-        // r-independent per-pair data (also valid for self-pairs).
-        let r4r2_i = tables[iat]
-            .states
-            .first()
-            .map(|state| state.r4r2)
-            .unwrap_or(0.0);
-        let r4r2_j = tables[jat]
-            .states
-            .first()
-            .map(|state| state.r4r2)
-            .unwrap_or(0.0);
-        let rdamp = (3.0 * r4r2_i * r4r2_j).sqrt();
-        let weights_i = d4srev_pairwise_reference_weights(
-            coordination_numbers[iat],
-            charges[iat],
-            tables[iat],
-            atomic_numbers[jat],
-        );
-        let weights_j = d4srev_pairwise_reference_weights(
-            coordination_numbers[jat],
-            charges[jat],
-            tables[jat],
-            atomic_numbers[iat],
-        );
-        let mut c6_sum = 0.0;
-        let mut c6_vq = 0.0;
-        let mut c6_vcn = 0.0;
-        for (iref, state_i) in tables[iat].states.iter().enumerate() {
-            for (jref, state_j) in tables[jat].states.iter().enumerate() {
-                let wi = weights_i[iref];
-                let wj = weights_j[jref];
-                if wi.weight.abs() * wj.weight.abs() < GWCUT {
-                    continue;
-                }
-                let ref_c6 = d4_dynamic_polarizability_integral(
-                    frequencies,
-                    &state_i.polarizability,
-                    &state_j.polarizability,
-                )?;
-                c6_sum += ref_c6 * wi.weight * wj.weight;
-                c6_vq += ref_c6 * wi.d_q * wj.weight;
-                c6_vcn += ref_c6 * wi.d_cn * wj.weight;
-            }
-        }
-        if c6_sum == 0.0 && c6_vq == 0.0 && c6_vcn == 0.0 {
-            return Ok(());
-        }
-
-        for neighbor in in_range {
-            let shifted = neighbor.delta;
-            let r = neighbor.distance;
-            let damp = d4_screened_damping(r, rdamp, params);
-            let dispmat_scale =
-                -(params.base.s6 * damp.inv_reff6 + params.base.s8 * damp.inv_reff8);
-            let d_dispmat_scale_dr = (6.0 * params.base.s6 * damp.inv_reff6 * damp.inv_reff
-                + 8.0 * params.base.s8 * damp.inv_reff8 * damp.inv_reff)
-                * damp.dreff_dr;
-            energy += 0.5 * dispmat_scale * c6_sum;
-            charge_potential[iat] += dispmat_scale * c6_vq;
-            cn_adjoint[iat] += dispmat_scale * c6_vcn;
-            let d_r = 0.5 * d_dispmat_scale_dr * c6_sum;
-            let unit = scale(shifted, 1.0 / r);
-            add_scaled(&mut gradient[iat], unit, d_r);
-            add_scaled(&mut gradient[jat], unit, -d_r);
-        }
-        Ok(())
-    })?;
-
-    Ok(D4SRevPairwiseScfResult {
-        energy,
-        charge_potential,
-        cn_adjoint,
-        gradient,
-    })
+    let tables = super::pair_images::atom_tables(atomic_numbers, reference_tables)?;
+    super::pair_images::D4PairImageSums::new(positions, &tables, params, images, cutoff)?
+        .energy_potential(&tables, charges, coordination_numbers, frequencies)
 }
 
 /// Analytic STRESS virial of the periodic D4 2-body dispersion — the direct
@@ -640,129 +508,20 @@ pub fn d4srev_pairwise_stress_images(
     cutoff: f64,
     cn_strain_derivatives: &[[[f64; 3]; 3]],
 ) -> Result<[[f64; 3]; 3]> {
-    validate_d4srev_parameters(params)?;
     let nat = atomic_numbers.len();
-    if positions.len() != nat
-        || charges.len() != nat
-        || coordination_numbers.len() != nat
-        || cn_strain_derivatives.len() != nat
-    {
+    if cn_strain_derivatives.len() != nat {
         return Err(GxtbError::DimensionMismatch {
             context: "periodic D4S pairwise stress atom arrays".to_string(),
-            expected: format!("{nat} atom values"),
-            actual: format!(
-                "{} positions, {} charges, {} CN, {} CN-strain",
-                positions.len(),
-                charges.len(),
-                coordination_numbers.len(),
-                cn_strain_derivatives.len()
-            ),
+            expected: format!("{nat} CN-strain values"),
+            actual: format!("{} CN-strain values", cn_strain_derivatives.len()),
         });
     }
-    let tables: Vec<&D4ElementReferenceTable> = atomic_numbers
-        .iter()
-        .map(|&atomic_number| {
-            reference_tables
-                .iter()
-                .find(|table| table.atomic_number == atomic_number)
-                .ok_or_else(|| {
-                    GxtbError::MissingParameter(format!("D4 reference table for Z={atomic_number}"))
-                })
-        })
-        .collect::<Result<_>>()?;
-
-    const GWCUT: f64 = 1.0e-7;
-    let mut virial = [[0.0; 3]; 3];
-    let mut cn_adjoint = vec![0.0; nat];
-    for iat in 0..nat {
-        for jat in 0..nat {
-            let r4r2_i = tables[iat]
-                .states
-                .first()
-                .map(|state| state.r4r2)
-                .unwrap_or(0.0);
-            let r4r2_j = tables[jat]
-                .states
-                .first()
-                .map(|state| state.r4r2)
-                .unwrap_or(0.0);
-            let rdamp = (3.0 * r4r2_i * r4r2_j).sqrt();
-            let weights_i = d4srev_pairwise_reference_weights(
-                coordination_numbers[iat],
-                charges[iat],
-                tables[iat],
-                atomic_numbers[jat],
-            );
-            let weights_j = d4srev_pairwise_reference_weights(
-                coordination_numbers[jat],
-                charges[jat],
-                tables[jat],
-                atomic_numbers[iat],
-            );
-            let mut c6_sum = 0.0;
-            let mut c6_vcn = 0.0;
-            for (iref, state_i) in tables[iat].states.iter().enumerate() {
-                for (jref, state_j) in tables[jat].states.iter().enumerate() {
-                    let wi = weights_i[iref];
-                    let wj = weights_j[jref];
-                    if wi.weight.abs() * wj.weight.abs() < GWCUT {
-                        continue;
-                    }
-                    let ref_c6 = d4_dynamic_polarizability_integral(
-                        frequencies,
-                        &state_i.polarizability,
-                        &state_j.polarizability,
-                    )?;
-                    c6_sum += ref_c6 * wi.weight * wj.weight;
-                    c6_vcn += ref_c6 * wi.d_cn * wj.weight;
-                }
-            }
-            if c6_sum == 0.0 && c6_vcn == 0.0 {
-                continue;
-            }
-            let rij = [
-                positions[iat][0] - positions[jat][0],
-                positions[iat][1] - positions[jat][1],
-                positions[iat][2] - positions[jat][2],
-            ];
-            for image in images {
-                if iat == jat && image.is_home() {
-                    continue;
-                }
-                let t = image.translation;
-                let shifted = [rij[0] + t[0], rij[1] + t[1], rij[2] + t[2]];
-                let r = norm(shifted);
-                if r <= 1.0e-14 || r > cutoff {
-                    continue;
-                }
-                let damp = d4_screened_damping(r, rdamp, params);
-                let d_dispmat_scale_dr = (6.0 * params.base.s6 * damp.inv_reff6 * damp.inv_reff
-                    + 8.0 * params.base.s8 * damp.inv_reff8 * damp.inv_reff)
-                    * damp.dreff_dr;
-                let dispmat_scale =
-                    -(params.base.s6 * damp.inv_reff6 + params.base.s8 * damp.inv_reff8);
-                cn_adjoint[iat] += dispmat_scale * c6_vcn;
-                let d_r = 0.5 * d_dispmat_scale_dr * c6_sum;
-                let scale = d_r / r;
-                for (a, row) in virial.iter_mut().enumerate() {
-                    for (b, cell) in row.iter_mut().enumerate() {
-                        *cell += scale * shifted[a] * shifted[b];
-                    }
-                }
-            }
-        }
-    }
-    // CN strain chain: W_αβ += Σ_i (∂E/∂CN_i) · dCN_i/dε_αβ.
-    for iat in 0..nat {
-        let chain = cn_adjoint[iat];
-        if chain == 0.0 {
-            continue;
-        }
-        for (a, row) in virial.iter_mut().enumerate() {
-            for (b, cell) in row.iter_mut().enumerate() {
-                *cell += chain * cn_strain_derivatives[iat][a][b];
-            }
-        }
-    }
-    Ok(virial)
+    let tables = super::pair_images::atom_tables(atomic_numbers, reference_tables)?;
+    super::pair_images::D4PairImageSums::new(positions, &tables, params, images, cutoff)?.virial(
+        &tables,
+        charges,
+        coordination_numbers,
+        frequencies,
+        cn_strain_derivatives,
+    )
 }

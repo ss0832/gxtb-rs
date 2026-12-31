@@ -111,12 +111,9 @@ fn point_weight(grid_weight: f64, weight_scale: f64) -> f64 {
 pub(crate) struct SurfaceAreas {
     /// `area[i]` = surface area / 4π (bohr²).
     ///
-    /// Since the generic solvation value paths the SCF-path VALUE comes from the generic twin
-    /// [`surface_areas_value`] (which `gb::build_state` calls) and the twin gate
-    /// pins the two bit for bit. This field is NOT test-only for all that: the
-    /// non-variational ALPB/CDS surface energy in `gb` reads it directly
-    /// (`hbond`, `tension * area`, and the reported `surface_area`), so it needs
-    /// no `dead_code` exemption — an earlier one here claimed the opposite.
+    /// Production values come from the generic twin [`surface_areas_value`].
+    /// This one is the hand-written reference that the twin gates pin it to.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub area: Vec<f64>,
     rows: Vec<AreaGradient>,
 }

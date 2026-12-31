@@ -283,24 +283,6 @@ fn excited_optimization_refusals_name_their_stage() {
         other => panic!("expected an InvalidInput, got {other:?}"),
     }
 
-    // A PERIODIC cell is a typed deferral naming its stage.
-    let cell = dihydrogen().with_cell(
-        gxtb_rs::periodic::Lattice::new([[7.0, 0.0, 0.0], [0.0, 7.0, 0.0], [0.0, 0.0, 7.0]])
-            .expect("cubic cell"),
-    );
-    let error = optimize_excited_state(&calculator, &cell, &scf, &short_run(0, None))
-        .expect_err("a periodic cell");
-    match &error {
-        gxtb_rs::GxtbError::NotImplemented { stage, feature } => {
-            assert!(
-                stage.contains("periodic excited states"),
-                "the periodic refusal must name its stage, got {stage:?}"
-            );
-            assert!(feature.contains("PERIODIC"), "{feature}");
-        }
-        other => panic!("expected a typed NotImplemented, got {other:?}"),
-    }
-
     // A tracking threshold outside [0, 1] is an input error, not a clamp.
     let mut bad = short_run(0, None);
     bad.tracking_threshold = 1.5;
@@ -753,4 +735,78 @@ fn a_real_rpa_root_has_unit_tracking_overlap_when_recomputed() {
         "RPA property norm squared {unnormalized:.12e}; normalized tracking overlap {:.12e}",
         initial.overlap_previous
     );
+}
+
+/// A periodic cell at fixed lattice vectors: the run converges, and the
+/// geometry it stops at is a minimum of the excited-state energy itself.
+#[test]
+fn a_cell_relaxes_to_a_minimum_of_its_excited_surface() {
+    let calculator = calculator();
+    let cell = Molecule::new(
+        vec![
+            Atom {
+                atomic_number: 1,
+                position: [0.05, -0.02, 0.03],
+            },
+            Atom {
+                atomic_number: 1,
+                position: [1.40, 0.43, 0.50],
+            },
+        ],
+        0,
+    )
+    .expect("H2")
+    .with_cell(
+        gxtb_rs::periodic::Lattice::new([[12.0, 0.0, 0.0], [0.4, 11.4, 0.0], [-0.2, 0.3, 11.8]])
+            .expect("cell"),
+    );
+    let scf = options();
+    let run = ExcitedStateOptimizationOptions {
+        lbfgs: LbfgsOptions::default(),
+        ..short_run(0, None)
+    };
+    let result = optimize_excited_state(&calculator, &cell, &scf, &run).expect("cell optimization");
+    assert!(result.converged, "{:?}", result.warnings);
+    assert_eq!(
+        result.molecule.cell(),
+        cell.cell(),
+        "the lattice is held fixed"
+    );
+
+    let energy = |molecule: &Molecule| -> f64 {
+        gxtb_rs::response::excited_state_gradient(
+            &calculator,
+            molecule,
+            &scf,
+            &run.td,
+            result.final_root,
+        )
+        .expect("excited-state energy")
+        .1
+        .total_energy
+    };
+    let start = energy(&cell);
+    let end = energy(&result.molecule);
+    assert!(
+        (end - result.total_energy).abs() <= 1.0e-9,
+        "{end:.12} vs {:.12}",
+        result.total_energy
+    );
+    assert!(end < start - 1.0e-3, "{start:.6} -> {end:.6}");
+    // Along the bond the energy rises on both sides of the end point.
+    let atoms = result.molecule.atoms();
+    let bond: Vec<f64> = (0..3)
+        .map(|k| atoms[1].position[k] - atoms[0].position[k])
+        .collect();
+    for scale in [-0.02, 0.02] {
+        let mut moved = atoms.to_vec();
+        for (k, component) in bond.iter().enumerate() {
+            moved[1].position[k] += scale * component;
+        }
+        let moved = Molecule::new(moved, 0)
+            .expect("H2")
+            .with_cell(cell.cell().expect("cell").clone());
+        let raised = energy(&moved) - end;
+        assert!(raised > 0.0, "scale {scale}: {raised:.3e}");
+    }
 }

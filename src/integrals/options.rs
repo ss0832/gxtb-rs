@@ -78,6 +78,30 @@ pub struct GeneratedScfOptions {
     /// converges the density itself. The state's density is a seed there, never
     /// an answer.
     pub permit_unconverged_scf: bool,
+    /// Settle an open-shell state that filled one component of a shell that
+    /// is degenerate in the symmetry of its geometry, after the SCF: the π
+    /// shell of a nearly linear molecule is put on the lower of its two
+    /// symmetric orientations ([`crate::response::pi_orientation`]), and a
+    /// state that breaks a discrete symmetry (CH₃O, C₅H₅, CH₄⁺, …) is
+    /// converged tightly, followed down from a saddle in the orbital
+    /// rotations and compared with its neighbouring minima
+    /// ([`crate::response::degenerate_shell`]). `true` (the default) makes
+    /// the energy, gradient, Hessian and responses of such a molecule the
+    /// lowest state's whatever density the SCF started from; it runs extra
+    /// SCFs (and, for the discrete case, orbital-Hessian eigenvalues) for
+    /// those molecules and does nothing for every other one. `false` keeps
+    /// the state where the SCF stopped (a state chosen on purpose, and the
+    /// step's own SCFs).
+    pub settle_degenerate_shell: bool,
+    /// Which molecules are probed for a reference left on a saddle of the
+    /// energy in the orbital rotations
+    /// ([`crate::response::saddle_reference`]); periodic Γ cells always are.
+    /// The default probes molecules with a d- or f-block element and only
+    /// warns: the state stays the reference program's.
+    pub saddle_check: crate::response::saddle_reference::SaddleCheck,
+    /// Follow a molecule's saddle down to a minimum (`false` by default,
+    /// which keeps the reference program's state and warns).
+    pub descend_saddle: bool,
     /// NN-xTB per-atom parameter shifts for THIS geometry.
     ///
     /// `None` (default) is baseline g-xTB, arithmetic bit-identical. `Some` is
@@ -211,14 +235,12 @@ pub struct GeneratedScfOptions {
     /// A slab or chain is computed with the 3D Ewald sum over its
     /// vacuum-padded cell, i.e. as an infinite stack of copies. After the SCF
     /// converges, [`crate::periodic::reduced::stack_electrostatics`] evaluates
-    /// (a) the tin-foil depolarization energy `2π M_⊥²/V` the 3D sum lacks
-    /// relative to the isolated system (nonzero for a polar slab; decays only
-    /// as `1/L_vac`) and (b) a rigorous bound on the remaining replica
-    /// interaction (exponential in the vacuum for slabs, `1/L⁴` for chains).
-    /// If either exceeds this tolerance the run is REFUSED with a typed error
-    /// — (a) as `NotImplemented` (the Yeh–Berkowitz correction / a true 2D
-    /// Ewald sum would make it admissible), (b) as `InvalidInput` (thicken
-    /// the vacuum). Default [`crate::periodic::reduced::DEFAULT_STACK_TOLERANCE`].
+    /// (a) for a chain the tin-foil depolarization energy `2π M_⊥²/V` the 3D
+    /// sum lacks relative to the isolated system (the sum of a slab contains
+    /// it) and (b) a rigorous bound on the remaining replica interaction
+    /// (exponential in the vacuum for slabs, `1/L⁴` for chains). If either
+    /// exceeds this tolerance the run is REFUSED with a typed error — (a) as
+    /// `NotImplemented`, (b) as `InvalidInput` (thicken the vacuum). Default [`crate::periodic::reduced::DEFAULT_STACK_TOLERANCE`].
     /// Irrelevant for the 3D bulk and for molecules. Raise it only to MEASURE
     /// the stack interaction (the vacuum-convergence gates do exactly that);
     /// the energy then knowingly includes the quoted spurious term.
@@ -384,6 +406,9 @@ impl Default for GeneratedScfOptions {
             initial_spin_density: None,
             force_unrestricted: false,
             permit_unconverged_scf: false,
+            settle_degenerate_shell: true,
+            saddle_check: crate::response::saddle_reference::SaddleCheck::TransitionMetals,
+            descend_saddle: false,
             nn_shifts: None,
             basis_qeff_override: None,
             h0_shell_coordination_override: None,
@@ -620,7 +645,14 @@ pub struct GeneratedScfState {
     /// `kpoint_density_step` and DROPPED at the call site, which left the k
     /// identity of every eigenvalue unrecoverable, since
     /// `ScfResult::orbital_energies` is the flattened and sorted list.
+    ///
+    /// For an unrestricted state these are the ALPHA channel's, filled at one
+    /// electron per orbital; the beta channel's are [`Self::kpoint_bands_beta`].
     pub kpoint_bands: Option<crate::integrals::KscfBands>,
+    /// The beta channel of an unrestricted k-point run, with its own Fermi
+    /// level: `N_α` and `N_β` are conserved separately. `None` on every other
+    /// state.
+    pub kpoint_bands_beta: Option<crate::integrals::KscfBands>,
     /// The two COORDINATION NUMBER families the cycle was built with, and
     /// their Cartesian derivatives.
     ///
@@ -653,6 +685,20 @@ pub struct GeneratedScfState {
     /// diagnostic. `None` on every run that did not ask for a field, which is
     /// every existing path.
     pub magnetic_field: Option<crate::magnetic::MagneticFieldScf>,
+    /// The π-orientation step's report, when it ran on this state
+    /// ([`crate::response::pi_orientation`]: a nearly linear open-shell
+    /// molecule put on the lower of its two symmetric orientations by
+    /// [`crate::GxtbCalculator::generate_scf_state`]). `None` on every other
+    /// state.
+    pub pi_orientation: Option<crate::response::pi_orientation::PiOrientation>,
+    /// What [`crate::response::degenerate_shell::settle_degenerate_shell`]
+    /// did, when the state broke a discrete symmetry of its geometry on a
+    /// degenerate shell. `None` on every other state.
+    pub degenerate_shell: Option<crate::response::degenerate_shell::DegenerateShellSettling>,
+    /// What [`crate::response::saddle_reference::settle_saddle_reference`]
+    /// did, when a periodic Gamma reference was a saddle of its energy or its
+    /// stability could not be measured. `None` on every other state.
+    pub saddle_reference: Option<crate::response::saddle_reference::SaddleSettling>,
 }
 
 #[derive(Clone, Debug)]
@@ -711,6 +757,7 @@ pub(crate) struct GeneratedCycleData {
     pub(crate) first_order_mu: Option<Vec<f64>>,
     pub(crate) scc_potential: GeneratedSccPotential,
     pub(crate) kpoint_bands: Option<crate::integrals::KscfBands>,
+    pub(crate) kpoint_bands_beta: Option<crate::integrals::KscfBands>,
     pub(crate) coordination: CoordinationSnapshot,
     pub(crate) scc_options: GeneratedScfOptions,
 }
@@ -739,12 +786,17 @@ impl GeneratedCycleData {
             scc_cycles,
             scc_converged,
             kpoint_bands: self.kpoint_bands,
+            kpoint_bands_beta: self.kpoint_bands_beta,
             coordination: self.coordination,
             scc_options: self.scc_options,
             // Filled by `integrals::attach_magnetic_field` after the state is
             // assembled: the finite-`B` Hamiltonian is built ON the converged
             // zero-field state, so it cannot exist before this point.
             magnetic_field: None,
+            // Filled by `GxtbCalculator::generate_scf_state` after the SCF.
+            pi_orientation: None,
+            degenerate_shell: None,
+            saddle_reference: None,
         }
     }
 }
@@ -762,5 +814,17 @@ impl GeneratedScfOptions {
             Some(shifts) => crate::nn::ShiftView::new(shifts),
             None => crate::nn::ShiftView::none(),
         }
+    }
+
+    /// How the installed NN shifts move with the structure, when they follow it
+    /// ([`crate::nn::NnParameterShifts::following`]).
+    pub(crate) fn nn_path(&self) -> Option<&std::sync::Arc<crate::nn::NnPath>> {
+        self.nn_shifts.as_ref().and_then(|shifts| shifts.path())
+    }
+
+    /// Refuse NN shifts that follow the structure in a geometry derivative
+    /// that would leave their motion out: `what` names it.
+    pub(crate) fn refuse_moving_shifts(&self, what: &str) -> crate::error::Result<()> {
+        crate::nn::path::refuse_moving(self.nn_shifts.as_deref(), what)
     }
 }

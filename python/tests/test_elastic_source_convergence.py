@@ -8,6 +8,7 @@ import warnings as python_warnings
 
 import numpy as np
 import pytest
+from _ase_native import assert_reports_agree, in_atomic_units
 from ase import Atoms
 from gxtb_rs import gxtb_native
 from gxtb_rs.gxtb_ase import Bohr, GxTB
@@ -54,10 +55,14 @@ def test_strain_source_status_on_the_public_surfaces(tmp_path, iterations, conve
         warnings.extend(causal)
         if "voigt" in native:
             np.testing.assert_allclose(
-                native["voigt"], report["voigt"], rtol=1e-9, atol=1e-12
+                native["voigt"],
+                in_atomic_units(report, native)["voigt"],
+                rtol=1e-9, atol=1e-12
             )
         else:
-            assert native["directions"] == report["directions"]
+            assert_reports_agree(
+                in_atomic_units(report, native)["directions"], native["directions"]
+            )
 
     lattice = " ".join(f"{v:.17g}" for v in atoms.cell[:].flat)
     xyz = tmp_path / "water.xyz"

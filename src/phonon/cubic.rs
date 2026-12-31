@@ -310,8 +310,13 @@ pub fn periodic_cubic_force_constants_analytic(
         leading_coordinates: Some(3 * primitive.len()),
         ..options.clone()
     };
-    let tensor =
-        analytic_cubic_force_constants_home(calculator, &supercell.molecule, scf_options, &options)?;
+    let scf_options = &crate::nn::path::fitted(scf_options, &supercell.molecule)?;
+    let tensor = analytic_cubic_force_constants_home(
+        calculator,
+        &supercell.molecule,
+        scf_options,
+        &options,
+    )?;
     CubicForceConstants::from_home_blocks(
         tensor.cartesian, primitive.len(), replication, tensor.permutation_asymmetry,
         tensor.converged, tensor.warnings, tensor.provenance,

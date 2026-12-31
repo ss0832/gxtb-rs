@@ -5,7 +5,7 @@
 //! <https://doi.org/10.1080/00268976900100941>.
 
 use super::{
-    ExtendedTdOptions, basis, check_ao_count, convergence,
+    ExtendedTdOptions, Storage, ao_count, basis, convergence,
     functional::{Functional, Ground, HartreeFock, selection},
     gaussians, invalid, sum, validate_reference,
 };
@@ -179,8 +179,9 @@ pub(super) fn prepare(
     molecule: &Molecule,
     scf: &GeneratedScfOptions,
     options: &ExtendedTdOptions,
-    need_hessian: bool,
+    storage: Storage,
 ) -> Result<NuclearReference> {
+    let need_hessian = matches!(storage, Storage::Hessian);
     validate_reference(calculator, molecule, scf)?;
     let mut scf = scf.clone();
     // Nuclear stationarity is more sensitive to a residual orbital rotation
@@ -193,9 +194,9 @@ pub(super) fn prepare(
     scf.derivative_streaming = false;
     scf.need_hessian = need_hessian;
     let (parent, state) = calculator.calculate_with_generated_state(molecule, scf.clone())?;
-    let (shells, frozen, counts) = basis(calculator, molecule, &state, options)?;
+    let (shells, frozen, counts) = basis(calculator, molecule, &state, options, storage)?;
     convergence(&state, counts.iter().sum())?;
-    let nraw = check_ao_count(&shells)?;
+    let nraw = ao_count(&shells);
     let parent_energy = parent.energy.total();
     let [overlap, ..] = gaussians::cross_moments(&shells, &shells, molecule.atoms()[0].position)?;
     let usual_total = state.scf.density.clone();
@@ -251,7 +252,7 @@ pub fn extended_ground_gradient(
     coordinates: Option<&[usize]>,
 ) -> Result<ExtendedGroundGradient> {
     let coordinates = validated_coordinates(molecule, coordinates)?;
-    let reference = prepare(calculator, molecule, scf, options, false)?;
+    let reference = prepare(calculator, molecule, scf, options, Storage::GroundGradient)?;
     ground_gradient(calculator, molecule, &reference, coordinates)
 }
 

@@ -5083,11 +5083,62 @@ fn route_a_gate4_mixed_parameter_geometry_seed_matches_a_difference_of_the_chi_t
     assert!(worst_richardson <= 1.0e-6 * scale);
 }
 
-/// Route A refusals name their stage: a DESCRIPTOR parameter class on a cell
-/// (the parameter-direction Jet seed, the same refusal the table seed makes — the periodic Jet seed landed the
-/// geometry/strain periodic seed and left this one standing), a mechanism-A
-/// class (the parameter-direction Jet seed), the logistic basis-CN form (nuclear frozen-Fock derivatives). The plain geometry seed
-/// on a cell is NOT refused any more (gate (a) measures it).
+/// On a cell a descriptor parameter moves the matrices as the SCF's own
+/// matrices move under that shift: value and first derivative of `S~` and `H0`.
+#[test]
+fn a_descriptor_parameter_on_a_cell_is_the_derivative_of_the_shifted_matrices() {
+    let parameters = parameters();
+    let cell = water_cell();
+    let seed = periodic_seed(&parameters, &cell);
+    // The covalent radius moves H0 alone.
+    for (class, kinds) in [
+        (
+            seed::PARAM_EEQBC_CHI,
+            &[MatrixKind::ScaledOverlap, MatrixKind::H0][..],
+        ),
+        (seed::PARAM_CN_COVALENT_RADIUS, &[MatrixKind::H0][..]),
+    ] {
+        let entry = crate::nn::registry::class(class).expect("class");
+        let step = 0.05 * entry.bound / crate::nn::bound::INNER_SCALE;
+        let chain = parameter_chain_factor(class);
+        for atom in 0..cell.len() {
+            let dirs = JetDirections::new(vec![Direction::Param { class, index: atom }], 1)
+                .expect("dirs");
+            let geometry = seed.seed_route_a::<1, 1, 2>(&dirs).expect("seed");
+            let shifted = |x: f64| shifted_production_matrices(&parameters, &cell, class, atom, x);
+            let points = [0.0, step, -step, 0.5 * step, -0.5 * step].map(shifted);
+            for &kind in kinds {
+                let (value, first) = value_and_first(&seed, &geometry, kind);
+                let of = |k: usize| match kind {
+                    MatrixKind::ScaledOverlap => &points[k].0,
+                    _ => &points[k].1,
+                };
+                let (mut off, mut size, mut miss) = (0.0f64, 0.0f64, 0.0f64);
+                for i in 0..value.nrows() {
+                    for j in 0..value.ncols() {
+                        let at = |k: usize| of(k)[(i, j)];
+                        off = off.max((value[(i, j)] - at(0)).abs());
+                        let wide = (at(1) - at(2)) / (2.0 * step);
+                        let narrow = (at(3) - at(4)) / step;
+                        let expected = (4.0 * narrow - wide) / 3.0;
+                        let analytic = first[(i, j)] * chain;
+                        size = size.max(expected.abs());
+                        miss = miss.max((analytic - expected).abs());
+                    }
+                }
+                eprintln!("{class}[{atom}] {kind:?}: value {off:.1e}, derivative {miss:.1e} of {size:.1e}");
+                assert!(off < 1.0e-11, "{class}[{atom}] {kind:?}: value off by {off:e}");
+                assert!(size / chain > 1.0e-4, "{class}[{atom}] {kind:?}: nothing moves");
+                assert!(miss < 1.0e-5 * size, "{class}[{atom}] {kind:?}: {miss:e} of {size:e}");
+            }
+        }
+    }
+}
+
+/// Route A refusals name their stage: a mechanism-A class (the
+/// parameter-direction Jet seed) and the logistic basis-CN form (nuclear
+/// frozen-Fock derivatives). Neither the plain geometry seed nor a descriptor
+/// parameter is refused on a cell.
 #[test]
 fn route_a_refusals_are_typed() {
     let parameters = parameters();
@@ -5100,16 +5151,6 @@ fn route_a_refusals_are_typed() {
     periodic
         .seed_route_a::<1, 1, 2>(&dirs)
         .expect("a Cartesian geometry seed on a cell landed at the periodic Jet seed");
-    for class in [seed::PARAM_EEQBC_CHI, seed::PARAM_CN_COVALENT_RADIUS] {
-        let dirs = JetDirections::new(vec![Direction::Param { class, index: 0 }], 1).expect("dirs");
-        let error = periodic
-            .seed_route_a::<1, 1, 2>(&dirs)
-            .expect_err("a descriptor parameter class on a cell is refused");
-        assert!(
-            matches!(error, GxtbError::NotImplemented { ref stage, .. } if stage.starts_with("the parameter-direction Jet seed")),
-            "{class}: {error}"
-        );
-    }
     let seed = table_seed(&parameters, &molecule);
     // A mechanism-A class the Route-A seed does NOT place. This probe has had
     // to move as the stages landed — `hubbard` (the Hubbard force adjoint), then `spin_scale`
@@ -5919,6 +5960,38 @@ fn gate_periodic_aes_moment_fold() {
         );
         let cache = crate::integrals::build_aes_moment_block_cache(shells, Some(&cell))
             .expect("production periodic AES moment cache");
+        // The bitwise statements below are about the general route, which the
+        // Jet blocks mirror operation by operation. The cache an SCF reads
+        // comes from the image kernels and is held to it within rounding.
+        let general_cache = crate::integrals::with_general_route(|| {
+            crate::integrals::build_aes_moment_block_cache(shells, Some(&cell))
+        })
+        .expect("general periodic AES moment cache");
+        for left in 0..shells.len() {
+            for right in left..shells.len() {
+                let [new, old] = [&cache, &general_cache].map(|cache| {
+                    crate::integrals::aes_pair_blocks(cache, left, right).expect("pair blocks")
+                });
+                assert_eq!(new.right_gauge.is_some(), old.right_gauge.is_some());
+                let blocks = |pair: &crate::integrals::AesShellPairMomentBlocks| {
+                    pair.left_gauge
+                        .iter()
+                        .chain(pair.right_gauge.iter().flatten())
+                        .cloned()
+                        .collect::<Vec<Matrix>>()
+                };
+                let (new, old) = (blocks(new), blocks(old));
+                assert_eq!(new.len(), old.len());
+                for (new, old) in new.iter().zip(&old) {
+                    let largest = new.sub(old).expect("equal shapes").max_abs();
+                    assert!(
+                        largest <= 1.0e-13 * old.max_abs().max(1.0),
+                        "{name}: pair ({left},{right}) kernels {largest:e}"
+                    );
+                }
+            }
+        }
+        let cache = general_cache;
         let dirs = JetDirections::new(
             vec![unit_direction(nat, 0), unit_direction(nat, 3 * nat - 1)],
             2,
@@ -6295,6 +6368,102 @@ fn gate_periodic_aes_moment_second_derivative_matches_richardson() {
         "∂²M/∂R∂R vs the Richardson-extrapolated FD {worst_richardson:.3e} > 1e-7 × {scale:.3e} \
          at {worst_label}"
     );
+}
+
+/// The interaction tensor is SYMMETRIC: `A·(T B) = B·(T A)` for two different
+/// moment sets, in every Taylor coefficient of the seeded geometry. The frozen
+/// AES energy reads only the potentials of the low-order moment coefficients
+/// and takes the other half of the quadratic form from this identity
+/// (`response::strain_frozen::aes_energy_jet`). Both periodic fixtures; a
+/// Cartesian seed and all six strains; each kind of moment alone against the
+/// full set, so an asymmetry of one channel is not hidden behind the charges.
+#[test]
+fn the_aes_interaction_is_a_symmetric_form_of_the_moments() {
+    fn contract(
+        multipoles: &AesAtomicMultipoles,
+        potential: &AesAtomicMultipolePotentialT<Jet<1, 2, 3>>,
+    ) -> [f64; 3] {
+        let mut sum = Jet::<1, 2, 3>::constant(0.0);
+        for atom in 0..multipoles.charges.len() {
+            sum += potential.charge_potential[atom] * multipoles.charges[atom];
+            for axis in 0..3 {
+                sum += potential.dipole_potential[atom][axis] * multipoles.dipoles[atom][axis];
+                for other in 0..3 {
+                    sum += potential.quadrupole_potential[atom][axis][other]
+                        * multipoles.quadrupoles[atom][axis][other];
+                }
+            }
+        }
+        *sum.taylor_coefficients()
+    }
+    for molecule in [water_cell(), distorted_nacl()] {
+        let aes = AesFixture::build(molecule);
+        // Moments of ordinary size with no symmetry of their own: dipoles and
+        // quadrupoles of the reference can be tiny.
+        let mut value = 0.31;
+        let mut next = || {
+            value = (value * 7.3 + 0.17) % 1.0;
+            value - 0.5
+        };
+        let mut random = |keep: [bool; 3]| {
+            let mut set = aes.multipoles.clone();
+            for atom in 0..aes.nat() {
+                set.charges[atom] = if keep[0] { next() } else { 0.0 };
+                for axis in 0..3 {
+                    set.dipoles[atom][axis] = if keep[1] { next() } else { 0.0 };
+                    for other in axis..3 {
+                        let entry = if keep[2] { next() } else { 0.0 };
+                        set.quadrupoles[atom][axis][other] = entry;
+                        set.quadrupoles[atom][other][axis] = entry;
+                    }
+                }
+                // The kernel is defined on traceless quadrupoles, which is
+                // what every moment coefficient of the functional carries.
+                let trace: f64 = (0..3).map(|k| set.quadrupoles[atom][k][k]).sum();
+                for k in 0..3 {
+                    set.quadrupoles[atom][k][k] -= trace / 3.0;
+                }
+            }
+            set
+        };
+        let full = random([true; 3]);
+        let mut parts = vec![random([true; 3])];
+        parts.extend((0..3).map(|k| random(std::array::from_fn(|j| j == k))));
+        let mut seeds = vec![(
+            "Cartesian".to_string(),
+            aes.seed_cartesian_second(4),
+            ReciprocalPhase::General,
+        )];
+        for (a, b) in [(0, 0), (1, 1), (2, 2), (1, 2), (0, 2), (0, 1)] {
+            seeds.push((
+                format!("strain {a}{b}"),
+                aes.seed_strain_second(unit_strain(a, b)),
+                ReciprocalPhase::StrainInvariant,
+            ));
+        }
+        for (label, geometry, phase) in &seeds {
+            let mut sets = vec![&full];
+            sets.extend(&parts);
+            let potentials =
+                aes_interactions(geometry, &sets, Some(&aes.dipole_scales), false, *phase)
+                    .expect("interactions");
+            for (index, part) in parts.iter().enumerate() {
+                let forward = contract(&full, &potentials[1 + index]);
+                let backward = contract(part, &potentials[0]);
+                for k in 0..3 {
+                    let scale = forward[k].abs().max(1.0e-3);
+                    assert!(
+                        (forward[k] - backward[k]).abs() <= 1.0e-10 * scale,
+                        "{} atoms, {label}, part {index}, coefficient {k}: {:e} vs {:e}",
+                        aes.nat(),
+                        forward[k],
+                        backward[k]
+                    );
+                }
+                assert!(forward[1].abs() > 1.0e-6, "{label}, part {index}: vacuous");
+            }
+        }
+    }
 }
 
 /// design §12 PERF gate: `aes_interactions` over several multipole sets on one

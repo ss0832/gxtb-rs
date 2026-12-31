@@ -44,7 +44,8 @@ use floquet::{floquet_branch_overlap, floquet_dynamics, floquet_geometry, floque
 mod virtual_orbitals;
 use virtual_orbitals::{
     extended_energy_gradient, extended_energy_hessian, extended_excitations, ionic_attachment_excitations, ionic_energy_gradient, ionic_energy_hessian,
-    ionic_parent_excitations, ionic_mcd_curie, ionic_spin_orbit_excitations, ionic_virtual_orbitals,
+    ionic_parent_excitations, ionic_mcd_curie, ionic_spin_orbit_excitations,
+    ionic_two_component_excitations, ionic_virtual_orbitals,
 };
 mod xray;
 #[path = "python/vibronic_absorption.rs"]
@@ -52,6 +53,8 @@ mod absorption;
 use absorption::vibronic_absorption;
 mod generalized_ks;
 use generalized_ks::{gks, gks_orbital_magnetization};
+mod restricted_open;
+use restricted_open::roks;
 mod hall;
 mod magnetic_gamma;
 mod molecular_curie;
@@ -293,10 +296,68 @@ fn apply_cpcmx(
 /// (`crate::nn::consistent_calculate`), which corrects the assembly gradient
 /// by the `(dE/dΔp)(dΔp/dR)` chain — so this helper returns the loaded model
 /// for that purpose instead of installing anything.
-fn load_nn_model(nn_model: Option<&str>) -> PyResult<Option<crate::nn::NnModel>> {
-    match nn_model {
-        Some(path) => Ok(Some(crate::nn::load_model(path).map_err(to_py_err)?)),
-        None => Ok(None),
+///
+/// `elements` are the atomic numbers of the structure. A model that was not
+/// trained on one of them says so with a `UserWarning`.
+fn load_nn_model(nn_model: Option<&str>, elements: &[u8]) -> PyResult<Option<crate::nn::NnModel>> {
+    let Some(path) = nn_model else {
+        return Ok(None);
+    };
+    let model = crate::nn::load_model(path).map_err(to_py_err)?;
+    if let Some(warning) = crate::nn::coverage_warning(&model, elements) {
+        warn_user(&format!("nn_model: {warning}"))?;
+    }
+    Ok(Some(model))
+}
+
+fn warn_user(line: &str) -> PyResult<()> {
+    Python::attach(|py| py.import("warnings")?.call_method1("warn", (line,)).map(drop))
+}
+
+/// The warnings of `function` when no test compares its values with a model in
+/// this setting ([`crate::nn::unverified`]).
+fn warn_unverified(
+    function: &str,
+    nn_model: Option<&str>,
+    options: &GeneratedScfOptions,
+) -> PyResult<()> {
+    if nn_model.is_some() {
+        let environment = options.solvation.is_some() || options.electric_field.is_some();
+        for line in crate::nn::unverified::warnings_of_function(function, environment) {
+            warn_user(&line)?;
+        }
+    }
+    Ok(())
+}
+
+/// The atomic numbers of `numbers=`. One that is no element is refused where
+/// the structure is built.
+fn elements_of(numbers: &PyReadonlyArray1<'_, i64>) -> Vec<u8> {
+    let numbers = numbers.as_array();
+    numbers
+        .iter()
+        .filter_map(|&z| u8::try_from(z).ok())
+        .collect()
+}
+
+/// The stress of a cell on the surface being computed: the analytic one (or
+/// its open-shell fallback) of g-xTB, or that of the NN-xTB energy.
+fn periodic_stress_of(
+    calculator: &GxtbCalculator,
+    model: Option<&crate::nn::NnModel>,
+    molecule: &Molecule,
+    options: &GeneratedScfOptions,
+    strain_step: f64,
+) -> crate::error::Result<[[f64; 3]; 3]> {
+    match model {
+        Some(model) => crate::nn::consistent_periodic_stress(
+            calculator,
+            model,
+            molecule,
+            options,
+            strain_step,
+        ),
+        None => crate::calculator::periodic_stress(calculator, molecule, options, strain_step),
     }
 }
 
@@ -510,7 +571,7 @@ fn build_atoms(
 /// this entry point: the derived-property functions build their own restricted
 /// reference.
 #[pyfunction]
-#[pyo3(signature = (numbers, positions, charge = 0, uhf = 0, params = None, gradient = false, efield = None, orbitals = false, scf_max_cycles = None, scf_energy_tol = None, scf_density_tol = None, scf_residual_tol = None, mixer = None, etemp = None, unrestricted = false, solvent = None, solvent_params = None, cpcmx = None, cpcmx_mode = None, nn_model = None, stabilize = false))]
+#[pyo3(signature = (numbers, positions, charge = 0, uhf = 0, params = None, gradient = false, efield = None, orbitals = false, scf_max_cycles = None, scf_energy_tol = None, scf_density_tol = None, scf_residual_tol = None, mixer = None, etemp = None, unrestricted = false, solvent = None, solvent_params = None, cpcmx = None, cpcmx_mode = None, nn_model = None, stabilize = false, keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
 #[allow(clippy::too_many_arguments)]
 fn calculate<'py>(
     py: Python<'py>,
@@ -535,6 +596,9 @@ fn calculate<'py>(
     cpcmx_mode: Option<String>,
     nn_model: Option<String>,
     stabilize: bool,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     let atoms = build_atoms(&numbers, &positions)?;
     let params_dir = resolve_params(params)?;
@@ -562,6 +626,8 @@ fn calculate<'py>(
         mixer.as_deref(),
         etemp,
     )?;
+    options.settle_degenerate_shell = !keep_degenerate_state;
+    apply_saddle_options(&mut options, saddle_check.as_deref(), descend_saddle)?;
     apply_solvation(
         &mut options,
         &params_dir,
@@ -621,7 +687,7 @@ fn calculate<'py>(
     };
     let orbital_kt = options.resolved_electronic_kt();
     let orbital_density_tolerance = options.scf.density_tolerance;
-    let loaded_model = load_nn_model(nn_model.as_deref())?;
+    let loaded_model = load_nn_model(nn_model.as_deref(), &elements_of(&numbers))?;
     // Under a model with a gradient request, the CONSISTENT path replaces the
     // whole pipeline: its gradient carries the (dE/dΔp)(dΔp/dR) chain, so what
     // Python receives integrates the energy it receives. Cost: 2×(shift slots)
@@ -796,7 +862,8 @@ fn calculate<'py>(
 ///   positions -- (N, 3) Cartesian coordinates in BOHR
 ///   cell      -- (3, 3) lattice ROW vectors in BOHR (ASE convention)
 ///   charge    -- total charge of the cell (default 0)
-///   uhf       -- unpaired electrons (Γ-point only; k-points are closed-shell)
+///   uhf       -- unpaired electrons per primitive cell, ferromagnetic between
+///                the cells of a k-point supercell
 ///   params    -- parameter directory (default: GXTB_PARAMS or installed
 ///                package assets, independently of the working directory)
 ///   gradient  -- also compute the analytic forces (default False)
@@ -816,16 +883,22 @@ fn calculate<'py>(
 ///                images only the periodic axes (exact), the electrostatics
 ///                stays on the 3D Ewald sum over the padded cell and is
 ///                GATED after the SCF (`periodic::reduced`) — a charged
-///                cell, a dipole along the vacuum direction, or a vacuum too
+///                cell, a chain with a dipole across it, or a vacuum too
 ///                thin for the replica bound to fall under 1e-6 Eh/cell all
-///                raise. `[F, F, F]` is refused (that is `calculate`).
+///                raise. A slab carries its dipole term and may be polar. `[F, F, F]` is refused (that is `calculate`).
+///   nn_model  -- optional GXNN checkpoint: the NN-xTB energy, with forces
+///                and stress of that energy (the parameter shifts move with
+///                the atoms and the cell)
 ///
-/// Returns a dict: energy, energy_per_cell, cells, gradient ((N',3) or
+/// Returns a dict: energy, energy_per_cell, cells, nn_force_correction_max
+/// (the largest component the moving shifts add to the gradient, or None), gradient ((N',3) or
 /// None), stress ((3,3) Eh/bohr^3 or None), charges, cell ((3,3) bohr of
 /// the actual — possibly replicated — cell), pbc (the per-axis mask
-/// computed), energy_breakdown.
+/// computed), vacuum_potential_step (Eh/e, the electrostatic potential on the
+/// far side of a slab along its vacuum vector minus that on the near side;
+/// None unless a slab), energy_breakdown.
 #[pyfunction]
-#[pyo3(signature = (numbers, positions, cell, charge = 0, uhf = 0, params = None, gradient = false, stress = false, kpoints = None, strain_step = 1.0e-4, scf_max_cycles = None, scf_energy_tol = None, scf_density_tol = None, scf_residual_tol = None, mixer = None, etemp = None, pbc = None))]
+#[pyo3(signature = (numbers, positions, cell, charge = 0, uhf = 0, params = None, gradient = false, stress = false, kpoints = None, strain_step = 1.0e-4, scf_max_cycles = None, scf_energy_tol = None, scf_density_tol = None, scf_residual_tol = None, mixer = None, etemp = None, pbc = None, nn_model = None))]
 #[allow(clippy::too_many_arguments)]
 fn periodic_calculate<'py>(
     py: Python<'py>,
@@ -846,6 +919,7 @@ fn periodic_calculate<'py>(
     mixer: Option<String>,
     etemp: Option<f64>,
     pbc: Option<[bool; 3]>,
+    nn_model: Option<String>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let atoms = build_atoms(&numbers, &positions)?;
     let params_dir = resolve_params(params)?;
@@ -902,22 +976,83 @@ fn periodic_calculate<'py>(
         mixer.as_deref(),
         etemp,
     )?;
-    let generated = calculator
-        .generate_scf_state(&molecule, options.clone())
-        .map_err(to_py_err)?;
-    let charges = generated.electronic_state.atomic_charges.clone();
-    let result = calculator
-        .calculate(&molecule, &generated.electronic_state)
-        .map_err(to_py_err)?;
+    let model = load_nn_model(nn_model.as_deref(), &elements_of(&numbers))?;
+    // Under a model the forces differentiate the NN energy: the shifts move
+    // with the atoms (`nn::consistent_calculate`). An energy needs only the
+    // shifts installed.
+    let mut nn_correction = None;
+    let mut nn_stress = None;
+    let (result, electronic) = match model.as_ref().filter(|_| gradient) {
+        Some(model) => {
+            // One SCF serves the forces and the stress.
+            let point = if stress {
+                crate::nn::consistent_periodic_calculate(
+                    &calculator,
+                    model,
+                    &molecule,
+                    options.clone(),
+                )
+                .map_err(to_py_err)?
+            } else {
+                let (result, state, shifts, chain_max) = crate::nn::consistent_calculate(
+                    &calculator,
+                    model,
+                    &molecule,
+                    options.clone(),
+                )
+                .map_err(to_py_err)?;
+                crate::nn::ConsistentPoint {
+                    result,
+                    state,
+                    shifts,
+                    chain_max,
+                    stress: None,
+                }
+            };
+            nn_correction = Some(point.chain_max);
+            nn_stress = point.stress;
+            (point.result, point.state.electronic_state)
+        }
+        None => {
+            let mut point_options = options.clone();
+            if let Some(model) = &model {
+                crate::nn::install_shifts(model, &molecule, &mut point_options)
+                    .map_err(to_py_err)?;
+            }
+            let (result, generated) = calculator
+                .calculate_with_generated_state(&molecule, point_options)
+                .map_err(to_py_err)?;
+            (result, generated.electronic_state)
+        }
+    };
+    let potential_step = match (molecule.cell(), &electronic.atomic_charges) {
+        (Some(cell), Some(charges)) if cell.periodicity().dimension() == 2 => {
+            let positions: Vec<[f64; 3]> =
+                molecule.atoms().iter().map(|atom| atom.position).collect();
+            let stack = crate::periodic::reduced::stack_electrostatics_for_state(
+                cell,
+                &positions,
+                charges,
+                electronic.aes_atomic_multipoles.as_ref(),
+            )
+            .map_err(to_py_err)?;
+            Some(stack.vacuum_potential_step)
+        }
+        _ => None,
+    };
+    let charges = electronic.atomic_charges;
 
-    let stress_tensor = if stress {
+    let stress_tensor = if let Some(stress) = nn_stress {
+        Some(stress)
+    } else if stress {
         let mut stress_options = options.clone();
         stress_options.include_derivative_buffers = false;
         // Analytic single-SCF stress for closed shells, FD (`strain_step`) fallback for
         // open shells — see `periodic_stress`.
         Some(
-            crate::calculator::periodic_stress(
+            periodic_stress_of(
                 &calculator,
+                model.as_ref(),
                 &molecule,
                 &stress_options,
                 strain_step,
@@ -942,6 +1077,7 @@ fn periodic_calculate<'py>(
         result.energy.free_energy() / cells as f64,
     )?;
     out.set_item("cells", cells)?;
+    out.set_item("nn_force_correction_max", nn_correction)?;
     if gradient {
         let rows: Vec<Vec<f64>> = result.gradient.iter().map(|g| g.to_vec()).collect();
         let grad =
@@ -967,6 +1103,7 @@ fn periodic_calculate<'py>(
     }
     let actual_lattice = molecule.cell().expect("periodic molecule");
     out.set_item("pbc", actual_lattice.periodicity().axes().to_vec())?;
+    out.set_item("vacuum_potential_step", potential_step)?;
     let actual_cell = actual_lattice.vectors();
     let cell_rows: Vec<Vec<f64>> = actual_cell.iter().map(|row| row.to_vec()).collect();
     out.set_item(
@@ -1008,6 +1145,7 @@ fn periodic_calculate<'py>(
 ///   cell_factor  -- strain-DOF scale in bohr; None uses the atom count
 ///                   (ASE's `UnitCellFilter` default). Variable cell only.
 ///   strain_step  -- FD strain step for the open-shell stress FALLBACK only
+///   nn_model     -- optional GXNN checkpoint: relax on the NN-xTB energy
 ///
 /// A finite `etemp` is REFUSED with a typed error: the occupation response of
 /// a smeared reference is missing from both the force and the stress, so the
@@ -1028,7 +1166,7 @@ fn periodic_calculate<'py>(
 /// being translates of the home cell, which a symmetric relaxation keeps at
 /// round-off.
 #[pyfunction]
-#[pyo3(signature = (numbers, positions, cell, charge = 0, uhf = 0, params = None, relax_cell = false, max_force = 1.0e-4, max_stress = 1.0e-5, max_iterations = 120, initial_step = 0.05, cell_factor = None, strain_step = 1.0e-4, scf_max_cycles = None, scf_energy_tol = None, scf_density_tol = None, scf_residual_tol = None, mixer = None, etemp = None, pbc = None, kpoints = None))]
+#[pyo3(signature = (numbers, positions, cell, charge = 0, uhf = 0, params = None, relax_cell = false, max_force = 1.0e-4, max_stress = 1.0e-5, max_iterations = 120, initial_step = 0.05, cell_factor = None, strain_step = 1.0e-4, scf_max_cycles = None, scf_energy_tol = None, scf_density_tol = None, scf_residual_tol = None, mixer = None, etemp = None, pbc = None, kpoints = None, nn_model = None))]
 #[allow(clippy::too_many_arguments)]
 fn optimize_periodic<'py>(
     py: Python<'py>,
@@ -1053,6 +1191,7 @@ fn optimize_periodic<'py>(
     etemp: Option<f64>,
     pbc: Option<[bool; 3]>,
     kpoints: Option<[usize; 3]>,
+    nn_model: Option<String>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let atoms = build_atoms(&numbers, &positions)?;
     let params_dir = resolve_params(params)?;
@@ -1113,28 +1252,51 @@ fn optimize_periodic<'py>(
         electronic_kt: options.resolved_electronic_kt(),
     };
 
+    let model = load_nn_model(nn_model.as_deref(), &elements_of(&numbers))?;
+    // Under a model the shifts are predicted again at every trial geometry.
+    let point_options = options.clone();
+    let evaluate = |trial: &Molecule| -> crate::error::Result<(f64, Vec<[f64; 3]>)> {
+        let point = match &model {
+            Some(model) => {
+                crate::nn::consistent_calculate(&calculator, model, trial, point_options.clone())?.0
+            }
+            None => calculator.calculate_with_generated_scf(trial, point_options.clone())?,
+        };
+        Ok((point.energy.free_energy(), point.gradient))
+    };
     let result = if relax_cell {
-        let point_options = options.clone();
         let mut stress_options = options.clone();
         stress_options.include_derivative_buffers = false;
         crate::optimize_periodic_variable_cell(&molecule, &optimizer_options, |trial| {
-            let point = calculator.calculate_with_generated_scf(trial, point_options.clone())?;
+            if let Some(model) = &model {
+                let point = crate::nn::consistent_periodic_calculate(
+                    &calculator,
+                    model,
+                    trial,
+                    point_options.clone(),
+                )?;
+                let stress = point.stress.ok_or_else(|| {
+                    crate::GxtbError::InvalidInput("no NN-xTB stress".to_string())
+                })?;
+                return Ok((
+                    point.result.energy.free_energy(),
+                    point.result.gradient,
+                    stress,
+                ));
+            }
+            let (energy, gradient) = evaluate(trial)?;
             let stress = crate::calculator::periodic_stress(
                 &calculator,
                 trial,
                 &stress_options,
                 strain_step,
             )?;
-            Ok((point.energy.total(), point.gradient, stress))
+            Ok((energy, gradient, stress))
         })
         .map_err(to_py_err)?
     } else {
-        let point_options = options.clone();
-        crate::optimize_periodic_fixed_cell(&molecule, &optimizer_options, |trial| {
-            let point = calculator.calculate_with_generated_scf(trial, point_options.clone())?;
-            Ok((point.energy.total(), point.gradient))
-        })
-        .map_err(to_py_err)?
+        crate::optimize_periodic_fixed_cell(&molecule, &optimizer_options, evaluate)
+            .map_err(to_py_err)?
     };
 
     let per_cell = cells as f64;
@@ -1288,7 +1450,7 @@ fn parse_hessian_method(method: Option<&str>) -> PyResult<HessianMethod> {
 /// EXPENSIVE call; it is intentionally a separate function so callers compute
 /// the Hessian only when they need it.
 #[pyfunction]
-#[pyo3(signature = (numbers, positions, charge = 0, uhf = 0, params = None, step_bohr = 5.0e-3, efield = None, method = None, scf_max_cycles = None, scf_energy_tol = None, scf_density_tol = None, scf_residual_tol = None, mixer = None, etemp = None, solvent = None, solvent_params = None, cpcmx = None, cpcmx_mode = None, nn_model = None, cell = None, pbc = None))]
+#[pyo3(signature = (numbers, positions, charge = 0, uhf = 0, params = None, step_bohr = 5.0e-3, efield = None, method = None, scf_max_cycles = None, scf_energy_tol = None, scf_density_tol = None, scf_residual_tol = None, mixer = None, etemp = None, solvent = None, solvent_params = None, cpcmx = None, cpcmx_mode = None, nn_model = None, cell = None, pbc = None, keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
 #[allow(clippy::too_many_arguments)]
 fn hessian<'py>(
     py: Python<'py>,
@@ -1313,8 +1475,11 @@ fn hessian<'py>(
     nn_model: Option<String>,
     cell: Option<PyReadonlyArray2<'py, f64>>,
     pbc: Option<[bool; 3]>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<Bound<'py, PyArray2<f64>>> {
-    let model = load_nn_model(nn_model.as_deref())?;
+    let model = load_nn_model(nn_model.as_deref(), &elements_of(&numbers))?;
     let (calculator, molecule, scf_options, options) = hessian_setup(
         &numbers,
         &positions,
@@ -1336,6 +1501,9 @@ fn hessian<'py>(
         cpcmx_mode,
         cell.as_ref(),
         pbc,
+        keep_degenerate_state,
+        saddle_check.clone(),
+        descend_saddle,
     )?;
     let (report, warnings) = hessian_report_with_warnings(
         &calculator,
@@ -1354,6 +1522,25 @@ fn hessian<'py>(
     set_solve_report(py, None, None, None, &warnings)?;
     PyArray2::from_vec2(py, &matrix_rows(&report.cartesian))
         .map_err(|err| PyValueError::new_err(err.to_string()))
+}
+
+/// `options` with the shifts of the network in `nn_model=` following the
+/// structure: every structure that the driver displaces or strains from
+/// `molecule` gets its own, and the derivatives carry the network's.
+fn with_nn_model(
+    function: &str,
+    nn_model: Option<&str>,
+    molecule: &Molecule,
+    options: GeneratedScfOptions,
+) -> PyResult<GeneratedScfOptions> {
+    let elements: Vec<u8> = molecule.atoms().iter().map(|a| a.atomic_number).collect();
+    warn_unverified(function, nn_model, &options)?;
+    match load_nn_model(nn_model, &elements)? {
+        Some(model) => {
+            crate::nn::following::following_options(&model, molecule, &options).map_err(to_py_err)
+        }
+        None => Ok(options),
+    }
 }
 
 /// The setup every Hessian-family entry point shares: the molecule, the SCF
@@ -1385,6 +1572,9 @@ fn hessian_setup(
     cpcmx_mode: Option<String>,
     cell: Option<&PyReadonlyArray2<'_, f64>>,
     pbc: Option<[bool; 3]>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<(
     GxtbCalculator,
     Molecule,
@@ -1418,6 +1608,8 @@ fn hessian_setup(
         mixer.as_deref(),
         etemp,
     )?;
+    scf_options.settle_degenerate_shell = !keep_degenerate_state;
+    apply_saddle_options(&mut scf_options, saddle_check.as_deref(), descend_saddle)?;
     apply_solvation(
         &mut scf_options,
         &params_dir,
@@ -1458,16 +1650,13 @@ fn hessian_report_with_warnings(
     model: Option<&crate::nn::NnModel>,
 ) -> PyResult<(crate::hessian::HessianReport, Vec<String>)> {
     let (built, lines) = capture_solver_warnings(|| match (options.method, model) {
-        // The same refusal as the CLI's `--nn --hessian-numerical`.
-        (HessianMethod::Numerical, Some(_)) => Err(crate::GxtbError::InvalidInput(
-            "nn_model= with method='numerical': the numerical Hessian differentiates \
-             FIXED-shift gradients, which do not integrate the NN energy. The analytic \
-             NN-xTB Hessian (method='analytic', the default) carries the network chain"
-                .to_string(),
-        )),
+        (HessianMethod::Numerical, Some(model)) => {
+            crate::nn::following::following_options(model, molecule, scf_options).and_then(
+                |scf_options| numerical_hessian_report(calculator, molecule, &scf_options, options),
+            )
+        }
         (HessianMethod::Analytic, Some(model)) => {
-            crate::nn::consistent_analytic_hessian(calculator, model, molecule, scf_options, solver)
-                .map(crate::nn::NnHessianReport::into_hessian_report)
+            crate::nn::consistent_hessian(calculator, model, molecule, scf_options, solver)
         }
         (HessianMethod::Numerical, None) => {
             numerical_hessian_report(calculator, molecule, scf_options, options)
@@ -1508,7 +1697,7 @@ fn hessian_report_with_warnings(
 ///   `messages`     -- empty: this route has no `ReportLog`, and the key is
 ///                     present so the report shape is the same on every entry
 #[pyfunction]
-#[pyo3(signature = (numbers, positions, charge = 0, uhf = 0, params = None, step_bohr = 5.0e-3, efield = None, method = None, scf_max_cycles = None, scf_energy_tol = None, scf_density_tol = None, scf_residual_tol = None, mixer = None, etemp = None, solvent = None, solvent_params = None, cpcmx = None, cpcmx_mode = None, response_max_iterations = None, response_tolerance = None, response_accept_residual = None, response_divergence_factor = None, response_min_denominator = None, response_preconditioner_floor = None, nn_model = None, cell = None, pbc = None))]
+#[pyo3(signature = (numbers, positions, charge = 0, uhf = 0, params = None, step_bohr = 5.0e-3, efield = None, method = None, scf_max_cycles = None, scf_energy_tol = None, scf_density_tol = None, scf_residual_tol = None, mixer = None, etemp = None, solvent = None, solvent_params = None, cpcmx = None, cpcmx_mode = None, response_max_iterations = None, response_tolerance = None, response_accept_residual = None, response_divergence_factor = None, response_min_denominator = None, response_preconditioner_floor = None, nn_model = None, cell = None, pbc = None, keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
 #[allow(clippy::too_many_arguments)]
 fn hessian_report<'py>(
     py: Python<'py>,
@@ -1539,8 +1728,11 @@ fn hessian_report<'py>(
     nn_model: Option<String>,
     cell: Option<PyReadonlyArray2<'py, f64>>,
     pbc: Option<[bool; 3]>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let model = load_nn_model(nn_model.as_deref())?;
+    let model = load_nn_model(nn_model.as_deref(), &elements_of(&numbers))?;
     let (calculator, molecule, scf_options, options) = hessian_setup(
         &numbers,
         &positions,
@@ -1562,6 +1754,9 @@ fn hessian_report<'py>(
         cpcmx_mode,
         cell.as_ref(),
         pbc,
+        keep_degenerate_state,
+        saddle_check.clone(),
+        descend_saddle,
     )?;
     let (report, warnings) = hessian_report_with_warnings(
         &calculator,
@@ -1614,6 +1809,8 @@ fn hessian_report<'py>(
 ///                 never silently.
 ///   step_bohr  -- geometry displacement for dalpha/dR (default 5e-3)
 ///   field_step -- field step for the APT (default 2e-3 a.u.)
+///   nn_model   -- optional GXNN checkpoint: the NN-xTB Hessian, and dmu/dR and
+///                 dalpha/dR of the NN-xTB density as geometry differences
 ///
 /// Returns a dict:
 ///   frequencies_cm       -- (3N,) cm^-1 ascending (negative = imaginary). The
@@ -1647,9 +1844,10 @@ fn hessian_report<'py>(
 #[pyo3(signature = (numbers, positions, charge = 0, uhf = 0, params = None, ir = true,
     raman = false, step_bohr = 5.0e-3, field_step = 2.0e-3, efield = None, method = None,
     scf_max_cycles = None, scf_energy_tol = None, scf_density_tol = None,
-    scf_residual_tol = None, mixer = None, etemp = None, solvent = None, solvent_params = None, masses = None, *,
+    scf_residual_tol = None, mixer = None, etemp = None, solvent = None, solvent_params = None, masses = None, *, nn_model = None,
     response_max_iterations = None, response_tolerance = None, response_accept_residual = None,
-    response_divergence_factor = None, response_min_denominator = None, response_preconditioner_floor = None))]
+    response_divergence_factor = None, response_min_denominator = None, response_preconditioner_floor = None, cpcmx = None, cpcmx_mode = None,
+    diffuse = false, memory_limit_mib = None, keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
 #[allow(clippy::too_many_arguments)]
 fn vibrational_spectra<'py>(
     py: Python<'py>,
@@ -1673,12 +1871,20 @@ fn vibrational_spectra<'py>(
     solvent: Option<String>,
     solvent_params: Option<String>,
     masses: Option<Vec<f64>>,
+    nn_model: Option<String>,
     response_max_iterations: Option<usize>,
     response_tolerance: Option<f64>,
     response_accept_residual: Option<f64>,
     response_divergence_factor: Option<f64>,
     response_min_denominator: Option<f64>,
     response_preconditioner_floor: Option<f64>,
+    cpcmx: Option<String>,
+    cpcmx_mode: Option<String>,
+    diffuse: bool,
+    memory_limit_mib: Option<u64>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     let atoms = build_atoms(&numbers, &positions)?;
     let params_dir = resolve_params(params)?;
@@ -1701,12 +1907,15 @@ fn vibrational_spectra<'py>(
         mixer.as_deref(),
         etemp,
     )?;
+    scf_options.settle_degenerate_shell = !keep_degenerate_state;
+    apply_saddle_options(&mut scf_options, saddle_check.as_deref(), descend_saddle)?;
     apply_solvation(
         &mut scf_options,
         &params_dir,
         solvent.as_deref(),
         solvent_params.as_deref(),
     )?;
+    apply_cpcmx(&mut scf_options, &params_dir, cpcmx.as_deref(), cpcmx_mode.as_deref())?;
     let solver = response_solver_config(ResponseSolverOverrides {
         max_iterations: response_max_iterations,
         tolerance: response_tolerance,
@@ -1725,9 +1934,28 @@ fn vibrational_spectra<'py>(
             method: hessian_method,
             step_bohr,
         },
+        diffuse: diffuse_options(diffuse, memory_limit_mib, &solver)?,
     };
-    let (built, lines) = capture_solver_warnings(|| {
-        crate::vibrational::vibrational_analysis_with_solver(&calculator, &molecule, &scf_options, &options, &solver)
+    if diffuse && !raman {
+        return Err(PyValueError::new_err("diffuse=True changes the Raman activities; it needs raman=True"));
+    }
+    let model = load_nn_model(nn_model.as_deref(), &elements_of(&numbers))?;
+    let (built, lines) = capture_solver_warnings(|| match &model {
+        Some(model) => crate::nn::consistent_vibrational_analysis(
+            &calculator,
+            model,
+            &molecule,
+            &scf_options,
+            &options,
+            &solver,
+        ),
+        None => crate::vibrational::vibrational_analysis_with_solver(
+            &calculator,
+            &molecule,
+            &scf_options,
+            &options,
+            &solver,
+        ),
     });
     let analysis = built.map_err(to_py_err)?;
 
@@ -1878,7 +2106,7 @@ fn vibrational_spectra<'py>(
 /// `scf_residual_tol` kwargs override the SCC convergence controls (default:
 /// the official-compliant values).
 #[pyfunction]
-#[pyo3(signature = (numbers, positions, charge = 0, uhf = 0, params = None, step_bohr = 5.0e-3, efield = None, method = None, scf_max_cycles = None, scf_energy_tol = None, scf_density_tol = None, scf_residual_tol = None, mixer = None, etemp = None, solvent = None, solvent_params = None, cpcmx = None, cpcmx_mode = None, cell = None, pbc = None, masses = None))]
+#[pyo3(signature = (numbers, positions, charge = 0, uhf = 0, params = None, step_bohr = 5.0e-3, efield = None, method = None, scf_max_cycles = None, scf_energy_tol = None, scf_density_tol = None, scf_residual_tol = None, mixer = None, etemp = None, solvent = None, solvent_params = None, cpcmx = None, cpcmx_mode = None, cell = None, pbc = None, masses = None, nn_model = None, keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
 #[allow(clippy::too_many_arguments)]
 fn frequencies<'py>(
     py: Python<'py>,
@@ -1903,6 +2131,10 @@ fn frequencies<'py>(
     cell: Option<PyReadonlyArray2<'py, f64>>,
     pbc: Option<[bool; 3]>,
     masses: Option<Vec<f64>>,
+    nn_model: Option<String>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<Bound<'py, PyArray1<f64>>> {
     let (analysis, warnings) = frequencies_report_with_warnings(
         &numbers,
@@ -1927,6 +2159,10 @@ fn frequencies<'py>(
         pbc,
         masses.as_deref(),
         &crate::response::ResponseSolverConfig::default(),
+        nn_model.as_deref(),
+        keep_degenerate_state,
+        saddle_check.clone(),
+        descend_saddle,
     )?;
     // As in `hessian`: a bare array has no field for the design §2.2 report, so
     // the lines are re-raised as Python warnings and no flag is claimed.
@@ -1961,6 +2197,10 @@ fn frequencies_report_with_warnings(
     pbc: Option<[bool; 3]>,
     masses: Option<&[f64]>,
     solver: &crate::response::ResponseSolverConfig,
+    nn_model: Option<&str>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<(crate::hessian::HarmonicAnalysisReport, Vec<String>)> {
     let (calculator, molecule, scf_options, options) = hessian_setup(
         numbers,
@@ -1983,7 +2223,11 @@ fn frequencies_report_with_warnings(
         cpcmx_mode,
         cell,
         pbc,
+        keep_degenerate_state,
+        saddle_check.clone(),
+        descend_saddle,
     )?;
+    let scf_options = with_nn_model("frequencies_report_with_warnings", nn_model, &molecule, scf_options)?;
     let (built, lines) = capture_solver_warnings(|| {
         crate::hessian::harmonic_analysis_report_with_masses(&calculator, &molecule, &scf_options, &options, solver, masses)
     });
@@ -2011,7 +2255,7 @@ fn frequencies_report_with_warnings(
 ///   `converged`, `max_residual`, `antisymmetry`, `provenance`, `warnings`,
 ///   `messages` -- as on `hessian_report`
 #[pyfunction]
-#[pyo3(signature = (numbers, positions, charge = 0, uhf = 0, params = None, step_bohr = 5.0e-3, efield = None, method = None, scf_max_cycles = None, scf_energy_tol = None, scf_density_tol = None, scf_residual_tol = None, mixer = None, etemp = None, solvent = None, solvent_params = None, cpcmx = None, cpcmx_mode = None, response_max_iterations = None, response_tolerance = None, response_accept_residual = None, response_divergence_factor = None, response_min_denominator = None, response_preconditioner_floor = None, cell = None, pbc = None, masses = None))]
+#[pyo3(signature = (numbers, positions, charge = 0, uhf = 0, params = None, step_bohr = 5.0e-3, efield = None, method = None, scf_max_cycles = None, scf_energy_tol = None, scf_density_tol = None, scf_residual_tol = None, mixer = None, etemp = None, solvent = None, solvent_params = None, cpcmx = None, cpcmx_mode = None, response_max_iterations = None, response_tolerance = None, response_accept_residual = None, response_divergence_factor = None, response_min_denominator = None, response_preconditioner_floor = None, cell = None, pbc = None, masses = None, nn_model = None, keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
 #[allow(clippy::too_many_arguments)]
 fn frequencies_report<'py>(
     py: Python<'py>,
@@ -2042,6 +2286,10 @@ fn frequencies_report<'py>(
     cell: Option<PyReadonlyArray2<'py, f64>>,
     pbc: Option<[bool; 3]>,
     masses: Option<Vec<f64>>,
+    nn_model: Option<String>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     let (analysis, warnings) = frequencies_report_with_warnings(
         &numbers,
@@ -2073,6 +2321,10 @@ fn frequencies_report<'py>(
             min_denominator: response_min_denominator,
             preconditioner_floor: response_preconditioner_floor,
         })?,
+        nn_model.as_deref(),
+        keep_degenerate_state,
+        saddle_check.clone(),
+        descend_saddle,
     )?;
     let out = PyDict::new(py);
     out.set_item(
@@ -2105,20 +2357,22 @@ fn frequencies_report<'py>(
 ///   triplets       -- triplet excitations (closed shell only; default False)
 ///   tolerance      -- Davidson residual threshold (default 1e-6)
 ///   gradient_state -- 1-based state index: also compute the ANALYTIC
-///                     excited-state gradient (singlet TDA/RPA only)
+///                     excited-state gradient (every track, molecule or cell)
 ///   hessian_state  -- 1-based state index: also compute the ANALYTIC
 ///                     excited-state Hessian d2E/dR2 with Eckart-projected
-///                     excited-state frequencies. In scope (closed shell):
-///                     singlet AND triplet, TDA AND RPA/Casida, lowest root;
-///                     singlet higher roots on both TDA and RPA. Triplet
-///                     higher roots, every open-shell request and periodic
-///                     cells are typed stage-named refusals
+///                     excited-state frequencies: singlet, triplet and
+///                     open-shell references, TDA and RPA, every isolated
+///                     root, molecule or cell
 ///   cell           -- optional (3, 3) lattice ROW vectors in BOHR: run the
 ///                     periodic Γ-BvK TD (velocity gauge). Under PBC the
 ///                     length-gauge transition dipoles / oscillator strengths
 ///                     are ZERO (position operator ill-defined) — use
-///                     `oscillator_strengths_velocity`; `gradient_state` and
-///                     `efield` are rejected for cells.
+///                     `oscillator_strengths_velocity`; `efield` is rejected
+///                     for cells.
+///   kpoints        -- optional (n1, n2, n3) mesh of a cell: the states of
+///                     its Born–von Kármán supercell. Every per-atom array
+///                     then has the supercell's atoms, the primitive cell's
+///                     repeated in `a1`-slowest order
 ///
 /// Returns a dict with: energies (n,), energies_ev (n,),
 /// oscillator_strengths (n,), oscillator_strengths_velocity (n,),
@@ -2133,7 +2387,9 @@ fn frequencies_report<'py>(
 #[pyo3(signature = (numbers, positions, charge = 0, uhf = 0, params = None, n_states = 5,
     method = None, triplets = false, tolerance = None, gradient_state = None, hessian_state = None, efield = None,
     cell = None, scf_max_cycles = None, scf_energy_tol = None, scf_density_tol = None,
-    scf_residual_tol = None, mixer = None, etemp = None, solvent = None, solvent_params = None))]
+    scf_residual_tol = None, mixer = None, etemp = None, solvent = None, solvent_params = None,
+    kpoints = None, cpcmx = None, cpcmx_mode = None, nn_model = None, keep_degenerate_state = false, saddle_check = None, descend_saddle = false,
+    time_odd_exchange = false, diffuse = false, memory_limit_mib = None, excitation_shifts = None))]
 #[allow(clippy::too_many_arguments)]
 fn excitations<'py>(
     py: Python<'py>,
@@ -2162,6 +2418,17 @@ fn excitations<'py>(
     // message rather than an API that silently cannot express it.
     solvent: Option<String>,
     solvent_params: Option<String>,
+    kpoints: Option<[usize; 3]>,
+    cpcmx: Option<String>,
+    cpcmx_mode: Option<String>,
+    nn_model: Option<String>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
+    time_odd_exchange: bool,
+    diffuse: bool,
+    memory_limit_mib: Option<u64>,
+    excitation_shifts: Option<std::collections::BTreeMap<String, Vec<f64>>>,
 ) -> PyResult<Bound<'py, PyDict>> {
     use crate::response::{TdMethod, TdOptions, TdSpin};
 
@@ -2170,52 +2437,16 @@ fn excitations<'py>(
     let store = params_dir.load().map_err(to_py_err)?;
     let mut molecule =
         Molecule::with_charge_and_multiplicity(atoms, charge, uhf + 1).map_err(to_py_err)?;
-    if let Some(cell) = cell {
-        // Periodic Γ-BvK TD: velocity gauge only; the excited-state gradient
-        // and any external field are molecular-only under PBC.
-        if gradient_state.is_some() {
-            // The library's TYPED refusal, not this module's own string: the
-            // stage travels to the caller (a review finding 1).
-            return Err(to_py_err(
-                crate::response::gradient::periodic_excited_gradient_deferral(),
-            ));
-        }
-        if hessian_state.is_some() {
-            return Err(PyValueError::new_err(
-                "hessian_state (excited-state Hessian) is molecular-only (the excited-state Hessian: \
-                 periodic cells); periodic TD returns vertical energies + \
-                 velocity-gauge oscillator strengths",
-            ));
-        }
-        if efield.is_some() {
-            // Said only "efield is ill-defined under PBC (position
-            // operator)", which leaves a caller with nowhere to go. The
-            // periodic field response exists (the periodic electric-field response, the d/dk route);
-            // what does not exist is a FINITE applied field in the periodic
-            // SCF (a review).
-            return Err(PyValueError::new_err(
-                "a finite applied electric field is not part of the periodic SCF: a uniform \
-                 field under PBC is a d/dk (Berry-phase) perturbation, not a -F.r term that \
-                 can be added to the Fock matrix. The periodic field RESPONSE is implemented \
-                 — dielectric_tensor(), born_charges(source='dfpt'), berry_polarization() — \
-                 so use those for a field property, or drop efield=",
-            ));
-        }
-        let cell_view = cell.as_array();
-        if cell_view.shape() != [3, 3] {
-            return Err(PyValueError::new_err(format!(
-                "cell must have shape (3, 3), got {:?}",
-                cell_view.shape()
-            )));
-        }
-        let mut vectors = [[0.0; 3]; 3];
-        for (row, out) in vectors.iter_mut().enumerate() {
-            for (axis, value) in out.iter_mut().enumerate() {
-                *value = cell_view[[row, axis]];
-            }
-        }
-        let lattice = crate::periodic::Lattice::new(vectors).map_err(to_py_err)?;
-        molecule = molecule.with_cell(lattice);
+    if cell.is_some() && efield.is_some() {
+        // The periodic field response exists (the d/dk route); a FINITE
+        // applied field in the periodic SCF does not.
+        return Err(PyValueError::new_err(
+            "a finite applied electric field is not part of the periodic SCF: a uniform \
+             field under PBC is a d/dk (Berry-phase) perturbation, not a -F.r term that \
+             can be added to the Fock matrix. The periodic field RESPONSE is implemented \
+             — dielectric_tensor(), born_charges(source='dfpt'), berry_polarization() — \
+             so use those for a field property, or drop efield=",
+        ));
     }
     let calculator = GxtbCalculator::new(store);
     let mut options = GeneratedScfOptions::default();
@@ -2229,13 +2460,20 @@ fn excitations<'py>(
         mixer.as_deref(),
         etemp,
     )?;
+    options.settle_degenerate_shell = !keep_degenerate_state;
+    apply_saddle_options(&mut options, saddle_check.as_deref(), descend_saddle)?;
     apply_solvation(
         &mut options,
         &params_dir,
         solvent.as_deref(),
         solvent_params.as_deref(),
     )?;
+    apply_cpcmx(&mut options, &params_dir, cpcmx.as_deref(), cpcmx_mode.as_deref())?;
+    warn_conductor_property(py, &options, Some("excitations"))?;
 
+    molecule = on_crystal(molecule, &mut options, cell.as_ref(), kpoints)?;
+
+    let options = with_nn_model("excitations", nn_model.as_deref(), &molecule, options)?;
     let td = TdOptions {
         n_states,
         method: match method.as_deref() {
@@ -2253,6 +2491,7 @@ fn excitations<'py>(
             TdSpin::Singlet
         },
         tolerance: tolerance.unwrap_or(TdOptions::default().tolerance),
+        include_antisym_exchange: time_odd_exchange,
         ..TdOptions::default()
     };
 
@@ -2270,6 +2509,53 @@ fn excitations<'py>(
     if hessian_state == Some(0) {
         return Err(PyValueError::new_err("hessian_state is 1-based (S1 = 1)"));
     }
+    let diffuse = diffuse_options(
+        diffuse,
+        memory_limit_mib,
+        &crate::response::ResponseSolverConfig::DEFAULT,
+    )?;
+    if excitation_shifts.is_some() && diffuse.is_none() {
+        return Err(PyValueError::new_err("excitation_shifts requires diffuse=True"));
+    }
+    if let Some(diffuse) = diffuse {
+        if hessian_state.is_some() {
+            return Err(PyValueError::new_err(
+                "diffuse=True gives excitation energies, strengths and gradients; it does not \
+                 take hessian_state",
+            ));
+        }
+        if gradient_state.is_some() && excitation_shifts.is_some() {
+            return Err(PyValueError::new_err(
+                "gradient_state with diffuse=True does not take excitation_shifts",
+            ));
+        }
+        let shifts = excitation_shifts.map(excitation_shift_lists).transpose()?;
+        let (solved, lines) = capture_solver_warnings(|| match gradient_state {
+            Some(state) => crate::response::diffuse::diffuse_excited_gradient(
+                &calculator, &molecule, &options, &diffuse, &td, state - 1,
+            )
+            .map(|(result, gradient)| (result, Some((state, gradient)))),
+            None => crate::response::diffuse::diffuse_excitations(
+                &calculator, &molecule, &options, &diffuse, &td, shifts.as_ref(),
+            )
+            .map(|result| (result, None)),
+        });
+        let (result, gradient) = solved.map_err(to_py_err)?;
+        let out = diffuse_excitations_dict(py, &result)?;
+        out.set_item("time_odd_exchange", time_odd_exchange)?;
+        let mut residual = result.max_residual;
+        let mut converged = result.max_residual <= td.tolerance;
+        match &gradient {
+            Some((state, gradient)) => {
+                out.set_item("excited_gradient", excited_gradient_dict(py, *state, gradient)?)?;
+                residual = residual.max(gradient.z_residual);
+                converged &= gradient.converged;
+            }
+            None => out.set_item("excited_gradient", py.None())?,
+        }
+        set_solve_report(py, Some(&out), Some(converged), Some(residual), &lines)?;
+        return Ok(out);
+    }
     let (solved, solver_lines) = capture_solver_warnings(|| match gradient_state {
         Some(state_1based) => calculator
             .excited_state_gradient(&molecule, &options, &td, state_1based - 1)
@@ -2280,9 +2566,7 @@ fn excitations<'py>(
     });
     let (result, excited_gradient) = solved.map_err(to_py_err)?;
     // The Hessian solves its own SCF + TD inside `excited_state_hessian`
-    // (derivative buffers), like the gradient route above. Triplet /
-    // higher-root / open-shell requests surface the library's own typed,
-    // stage-named refusals through `to_py_err`.
+    // (derivative buffers), like the gradient route above.
     let hessian = match hessian_state {
         Some(state_1based) => Some(
             crate::response::excited_hessian::excited_state_hessian(
@@ -2363,6 +2647,7 @@ fn excitations<'py>(
         },
     )?;
     out.set_item("unrestricted", result.unrestricted)?;
+    out.set_item("time_odd_exchange", time_odd_exchange)?;
     out.set_item("n_occupied", result.n_occupied)?;
     out.set_item("n_virtual", result.n_virtual)?;
     out.set_item("n_occupied_beta", result.n_occupied_beta)?;
@@ -2374,29 +2659,7 @@ fn excitations<'py>(
         .map(|(_, gradient)| gradient.z_residual);
     match excited_gradient {
         Some((state_1based, gradient)) => {
-            let entry = PyDict::new(py);
-            entry.set_item("state", state_1based)?;
-            let rows: Vec<Vec<f64>> = gradient
-                .excitation_gradient
-                .iter()
-                .map(|row| row.to_vec())
-                .collect();
-            entry.set_item(
-                "excitation_gradient",
-                PyArray2::from_vec2(py, &rows)
-                    .map_err(|err| PyValueError::new_err(err.to_string()))?,
-            )?;
-            let rows: Vec<Vec<f64>> = gradient
-                .total_gradient
-                .iter()
-                .map(|row| row.to_vec())
-                .collect();
-            entry.set_item(
-                "total_gradient",
-                PyArray2::from_vec2(py, &rows)
-                    .map_err(|err| PyValueError::new_err(err.to_string()))?,
-            )?;
-            entry.set_item("z_residual", gradient.z_residual)?;
+            let entry = excited_gradient_dict(py, state_1based, &gradient)?;
             out.set_item("excited_gradient", entry)?;
         }
         None => out.set_item("excited_gradient", py.None())?,
@@ -2487,9 +2750,8 @@ fn excitations<'py>(
 }
 
 /// ECD rotatory strengths `R_n` of the TD excited states, in BOTH gauges
-/// (design §8 magnetic follow-up, ECD rotatory strengths). MOLECULAR ONLY — a periodic
-/// input is a typed PBC orbital magnetization refusal, because the length-gauge position
-/// operator is `i d/dk` under PBC.
+/// (design §8 magnetic follow-up, ECD rotatory strengths). Molecules only; a
+/// crystal has no gauge origin and is served by `td_ecd_giao`.
 ///
 /// `R = Im(⟨0|μ̂|n⟩·⟨n|m̂|0⟩)` with `μ̂ = −r̂` and `m̂ = −L̂/2c`, referred to ONE
 /// global gauge origin (`origin`, bohr, default the coordinate origin).
@@ -2517,7 +2779,7 @@ fn excitations<'py>(
 #[pyo3(signature = (numbers, positions, charge = 0, uhf = 0, params = None, n_states = 5,
     method = None, triplets = false, tolerance = None, origin = None, efield = None,
     scf_max_cycles = None, scf_energy_tol = None, scf_density_tol = None,
-    scf_residual_tol = None, mixer = None, etemp = None, solvent = None, solvent_params = None))]
+    scf_residual_tol = None, mixer = None, etemp = None, solvent = None, solvent_params = None, cpcmx = None, cpcmx_mode = None, nn_model = None, keep_degenerate_state = false, saddle_check = None, descend_saddle = false, time_odd_exchange = false))]
 #[allow(clippy::too_many_arguments)]
 fn td_ecd<'py>(
     py: Python<'py>,
@@ -2540,6 +2802,13 @@ fn td_ecd<'py>(
     etemp: Option<f64>,
     solvent: Option<String>,
     solvent_params: Option<String>,
+    cpcmx: Option<String>,
+    cpcmx_mode: Option<String>,
+    nn_model: Option<String>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
+    time_odd_exchange: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     use crate::response::{TdMethod, TdOptions, TdSpin};
 
@@ -2560,12 +2829,17 @@ fn td_ecd<'py>(
         mixer.as_deref(),
         etemp,
     )?;
+    options.settle_degenerate_shell = !keep_degenerate_state;
+    apply_saddle_options(&mut options, saddle_check.as_deref(), descend_saddle)?;
     apply_solvation(
         &mut options,
         &params_dir,
         solvent.as_deref(),
         solvent_params.as_deref(),
     )?;
+    apply_cpcmx(&mut options, &params_dir, cpcmx.as_deref(), cpcmx_mode.as_deref())?;
+    warn_conductor_property(py, &options, Some("td_ecd"))?;
+    let options = with_nn_model("td_ecd", nn_model.as_deref(), &molecule, options)?;
     let td = TdOptions {
         n_states,
         method: match method.as_deref() {
@@ -2583,6 +2857,7 @@ fn td_ecd<'py>(
             TdSpin::Singlet
         },
         tolerance: tolerance.unwrap_or(TdOptions::default().tolerance),
+        include_antisym_exchange: time_odd_exchange,
         ..TdOptions::default()
     };
     let ecd = crate::magnetic::EcdOptions {
@@ -2664,6 +2939,7 @@ fn td_ecd<'py>(
         },
     )?;
     out.set_item("unrestricted", spectrum.unrestricted)?;
+    out.set_item("time_odd_exchange", time_odd_exchange)?;
     out.set_item("excitation_space_dim", spectrum.excitation_space_dim)?;
     out.set_item("manifold_complete", spectrum.manifold_complete)?;
     out.set_item("sum_rotatory_length", spectrum.sum_rotatory_length)?;
@@ -2703,7 +2979,8 @@ fn td_ecd<'py>(
     response_max_iterations = None, response_tolerance = None,
     response_accept_residual = None, response_divergence_factor = None,
     response_min_denominator = None, response_preconditioner_floor = None,
-    magnetic_field = None, cpcmx = None, cpcmx_mode = None))]
+    magnetic_field = None, cpcmx = None, cpcmx_mode = None, *, diffuse = false,
+    memory_limit_mib = None, nn_model = None, keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
 #[allow(clippy::too_many_arguments)]
 fn polarizability<'py>(
     py: Python<'py>,
@@ -2730,6 +3007,12 @@ fn polarizability<'py>(
     magnetic_field: Option<[f64; 3]>,
     cpcmx: Option<String>,
     cpcmx_mode: Option<String>,
+    diffuse: bool,
+    memory_limit_mib: Option<u64>,
+    nn_model: Option<String>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     let atoms = build_atoms(&numbers, &positions)?;
     let params_dir = resolve_params(params)?;
@@ -2748,6 +3031,8 @@ fn polarizability<'py>(
         mixer.as_deref(),
         etemp,
     )?;
+    options.settle_degenerate_shell = !keep_degenerate_state;
+    apply_saddle_options(&mut options, saddle_check.as_deref(), descend_saddle)?;
     apply_solvation(
         &mut options,
         &params_dir,
@@ -2772,6 +3057,7 @@ fn polarizability<'py>(
         }
         options.magnetic_field = Some(request);
     }
+    let options = with_nn_model("polarizability", nn_model.as_deref(), &molecule, options)?;
     let solver_config = response_solver_config(ResponseSolverOverrides {
         max_iterations: response_max_iterations,
         tolerance: response_tolerance,
@@ -2780,6 +3066,31 @@ fn polarizability<'py>(
         min_denominator: response_min_denominator,
         preconditioner_floor: response_preconditioner_floor,
     })?;
+    if let Some(diffuse) = diffuse_options(diffuse, memory_limit_mib, &solver_config)? {
+        let (solved, lines) = capture_solver_warnings(|| {
+            crate::response::diffuse::diffuse_polarizability(
+                &calculator, &molecule, &options, &diffuse,
+            )
+        });
+        let alpha = solved.map_err(to_py_err)?;
+        let out = PyDict::new(py);
+        let rows: Vec<Vec<f64>> = alpha.tensor.iter().map(|row| row.to_vec()).collect();
+        out.set_item(
+            "tensor",
+            PyArray2::from_vec2(py, &rows).map_err(|err| PyValueError::new_err(err.to_string()))?,
+        )?;
+        out.set_item("isotropic", alpha.isotropic())?;
+        out.set_item("added_functions", alpha.added_functions)?;
+        out.set_item("dropped_functions", alpha.dropped_functions)?;
+        set_solve_report(
+            py,
+            Some(&out),
+            Some(alpha.converged),
+            Some(alpha.max_residual),
+            &lines,
+        )?;
+        return Ok(out);
+    }
     // The same two steps `calculator.static_polarizability` takes, opened up
     // so the solver config can be handed in (design §2.2's artificial
     // non-convergence route). `include_derivative_buffers = false` is the
@@ -2971,6 +3282,9 @@ fn molecular_setup(
     etemp: Option<f64>,
     solvent: Option<String>,
     solvent_params: Option<String>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<(GxtbCalculator, Molecule, GeneratedScfOptions)> {
     let atoms = build_atoms(numbers, positions)?;
     let params_dir = resolve_params(params)?;
@@ -2989,6 +3303,8 @@ fn molecular_setup(
         mixer.as_deref(),
         etemp,
     )?;
+    options.settle_degenerate_shell = !keep_degenerate_state;
+    apply_saddle_options(&mut options, saddle_check.as_deref(), descend_saddle)?;
     apply_solvation(
         &mut options,
         &params_dir,
@@ -2996,6 +3312,74 @@ fn molecular_setup(
         solvent_params.as_deref(),
     )?;
     Ok((calculator, molecule, options))
+}
+
+/// [`molecular_setup`] with the CPCM-X keywords. `property` names a result that
+/// describes the conductor density in the post-SCF mode and is warned about;
+/// `None` marks a result that includes the response of the restoring free
+/// energy.
+#[allow(clippy::too_many_arguments)]
+fn property_setup(
+    numbers: &PyReadonlyArray1<'_, i64>,
+    positions: &PyReadonlyArray2<'_, f64>,
+    charge: i32,
+    uhf: u8,
+    params: Option<String>,
+    efield: Option<[f64; 3]>,
+    scf_max_cycles: Option<usize>,
+    scf_energy_tol: Option<f64>,
+    scf_density_tol: Option<f64>,
+    scf_residual_tol: Option<f64>,
+    mixer: Option<String>,
+    etemp: Option<f64>,
+    solvent: Option<String>,
+    solvent_params: Option<String>,
+    cpcmx: Option<String>,
+    cpcmx_mode: Option<String>,
+    property: Option<&str>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
+) -> PyResult<(GxtbCalculator, Molecule, GeneratedScfOptions)> {
+    let params_dir = resolve_params(params.clone())?;
+    let (calculator, molecule, mut options) = molecular_setup(
+        numbers,
+        positions,
+        charge,
+        uhf,
+        params,
+        efield,
+        scf_max_cycles,
+        scf_energy_tol,
+        scf_density_tol,
+        scf_residual_tol,
+        mixer,
+        etemp,
+        solvent,
+        solvent_params,
+        keep_degenerate_state,
+        saddle_check.clone(),
+        descend_saddle,
+    )?;
+    apply_cpcmx(&mut options, &params_dir, cpcmx.as_deref(), cpcmx_mode.as_deref())?;
+    warn_conductor_property(numbers.py(), &options, property)?;
+    Ok((calculator, molecule, options))
+}
+
+/// The `warnings.warn` line of a property that a post-SCF CPCM-X request
+/// evaluates on the conductor density alone.
+fn warn_conductor_property(
+    py: Python<'_>,
+    options: &GeneratedScfOptions,
+    property: Option<&str>,
+) -> PyResult<()> {
+    if let Some(property) = property
+        && crate::solvation::cpcmx_post::requested(options)
+    {
+        let line = crate::solvation::restoring_strength::conductor_note(property);
+        py.import("warnings")?.call_method1("warn", (line,))?;
+    }
+    Ok(())
 }
 
 /// Calculator + molecule + SCF options for a PERIODIC feature entry point.
@@ -3066,6 +3450,32 @@ fn periodic_setup(
     Ok((calculator, molecule, options))
 }
 
+/// Put a molecule of a uniform-magnetic-field property on a crystal lattice
+/// and its Born–von Kármán torus. Without `cell` the molecule is unchanged.
+fn on_crystal(
+    molecule: Molecule,
+    options: &mut GeneratedScfOptions,
+    cell: Option<&PyReadonlyArray2<'_, f64>>,
+    kpoints: Option<[usize; 3]>,
+) -> PyResult<Molecule> {
+    let Some(cell) = cell else {
+        if kpoints.is_some() {
+            return Err(PyValueError::new_err("kpoints needs a cell"));
+        }
+        return Ok(molecule);
+    };
+    if options.electric_field.is_some() || options.solvation.is_some() {
+        return Err(PyValueError::new_err(
+            "a periodic cell cannot be combined with a solvent or an electric field here",
+        ));
+    }
+    let molecule = molecule.with_cell(lattice_from_array(cell)?);
+    if kpoints.is_some_and(|grid| grid != [1; 3]) {
+        options.kpoint_grid = kpoints;
+    }
+    Ok(kpoint_supercell(molecule, kpoints)?.0)
+}
+
 /// Refuse a non-positive BvK replication before anything expensive runs.
 fn check_replication(replication: [usize; 3]) -> PyResult<()> {
     if replication.contains(&0) {
@@ -3116,7 +3526,7 @@ fn check_replication(replication: [usize; 3]) -> PyResult<()> {
     nn_model = None,
     scf_max_cycles = None, scf_energy_tol = None, scf_density_tol = None,
     scf_residual_tol = None, mixer = None, etemp = None, solvent = None,
-    solvent_params = None, cpcmx = None, cpcmx_mode = None))]
+    solvent_params = None, cpcmx = None, cpcmx_mode = None, time_odd_exchange = false, keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
 #[allow(clippy::too_many_arguments)]
 fn hyperpolarizability<'py>(
     py: Python<'py>,
@@ -3142,6 +3552,10 @@ fn hyperpolarizability<'py>(
     solvent_params: Option<String>,
     cpcmx: Option<String>,
     cpcmx_mode: Option<String>,
+    time_odd_exchange: bool,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     let (calculator, molecule, mut options) = molecular_setup(
         &numbers,
@@ -3158,6 +3572,9 @@ fn hyperpolarizability<'py>(
         etemp,
         solvent,
         solvent_params,
+        keep_degenerate_state,
+        saddle_check.clone(),
+        descend_saddle,
     )?;
     if cpcmx.is_some() || cpcmx_mode.is_some() {
         apply_cpcmx(&mut options, &resolve_params(params)?, cpcmx.as_deref(), cpcmx_mode.as_deref())?;
@@ -3169,14 +3586,19 @@ fn hyperpolarizability<'py>(
     // `nn_model=` on `get_hyperpolarizability` rather than silently returning
     // baseline g-xTB under an NN label; the keyword is what lets that refusal
     // go away honestly.
-    let model = load_nn_model(nn_model.as_deref())?;
+    let model = load_nn_model(nn_model.as_deref(), &elements_of(&numbers))?;
     if let Some(model) = model.as_ref() {
         crate::nn::install_shifts(model, &molecule, &mut options).map_err(to_py_err)?;
+    }
+    warn_unverified("hyperpolarizability", nn_model.as_deref(), &options)?;
+    if process != "static" {
+        warn_unverified("hyperpolarizability at a frequency", nn_model.as_deref(), &options)?;
     }
     // Validate the process and incident frequencies before starting the SCF.
     use crate::response::dynamic_beta::{BetaFrequencies, DynamicBetaOptions};
     let beta_options = DynamicBetaOptions {
         damping,
+        time_odd_exchange,
         ..DynamicBetaOptions::default()
     };
     beta_options.validate().map_err(to_py_err)?;
@@ -3218,7 +3640,8 @@ fn hyperpolarizability<'py>(
                      frequency belongs to (\"shg\", \"eope\", \"or\", \"sfg\", \"dfg\")",
                 ));
             }
-            damping.map(|_| BetaFrequencies::static_limit())
+            // A damped or time-odd static request needs the dynamic driver.
+            (damping.is_some() || time_odd_exchange).then(BetaFrequencies::static_limit)
         }
         "shg" => Some(BetaFrequencies::second_harmonic(one("shg")?)),
         "eope" => Some(BetaFrequencies::electro_optic(one("eope")?)),
@@ -3241,6 +3664,7 @@ fn hyperpolarizability<'py>(
     };
     let out = PyDict::new(py);
     out.set_item("process", process)?;
+    out.set_item("time_odd_exchange", time_odd_exchange)?;
     if let Some(frequencies) = frequencies {
         // A finite-frequency process: the 2n+1 assembly on the paired
         // first-order legs, the only route there is at finite w.
@@ -3276,10 +3700,14 @@ fn hyperpolarizability<'py>(
         out.set_item("vector_z", beta.vector_z())?;
         out.set_item("max_cg_residual", beta.max_cg_residual)?;
         out.set_item("field_step", 0.0)?;
-        let route = if beta.damping.is_some() {
+        let route = if crate::solvation::cpcmx_post::requested(&options) {
+            if beta.frequencies.is_static() && beta.damping.is_none() {
+                "AnalyticPostScfTaylor"
+            } else {
+                "PostScfQuasiEnergy"
+            }
+        } else if beta.damping.is_some() {
             "DampedDensityResponse"
-        } else if crate::solvation::cpcmx_post::requested(&options) {
-            "AnalyticPostScfTaylor"
         } else if beta.frequencies.is_static() && options.resolved_electronic_kt() > 0.0 {
             "AnalyticThermalEquilibrium"
         } else if options.resolved_electronic_kt() > 0.0 {
@@ -3424,7 +3852,8 @@ fn hyperpolarizability<'py>(
     process = "static", omega = None, damping = None, efield = None,
     scf_max_cycles = None, scf_energy_tol = None, scf_density_tol = None,
     scf_residual_tol = None, mixer = None, etemp = None, solvent = None,
-    solvent_params = None, nn_model = None, cpcmx = None, cpcmx_mode = None))]
+    solvent_params = None, nn_model = None, cpcmx = None, cpcmx_mode = None,
+    time_odd_exchange = false, keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
 #[allow(clippy::too_many_arguments)]
 fn second_hyperpolarizability<'py>(
     py: Python<'py>,
@@ -3448,6 +3877,10 @@ fn second_hyperpolarizability<'py>(
     nn_model: Option<String>,
     cpcmx: Option<String>,
     cpcmx_mode: Option<String>,
+    time_odd_exchange: bool,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     use crate::response::dynamic_hyperpolarizability::{DynamicGammaOptions, GammaFrequencies};
     let (calculator, molecule, mut options) = molecular_setup(
@@ -3465,12 +3898,19 @@ fn second_hyperpolarizability<'py>(
         etemp,
         solvent,
         solvent_params,
+        keep_degenerate_state,
+        saddle_check.clone(),
+        descend_saddle,
     )?;
     if cpcmx.is_some() || cpcmx_mode.is_some() {
         apply_cpcmx(&mut options, &resolve_params(params)?, cpcmx.as_deref(), cpcmx_mode.as_deref())?;
     }
-    if let Some(model) = load_nn_model(nn_model.as_deref())? {
+    if let Some(model) = load_nn_model(nn_model.as_deref(), &elements_of(&numbers))? {
         crate::nn::install_shifts(&model, &molecule, &mut options).map_err(to_py_err)?;
+    }
+    warn_unverified("second_hyperpolarizability", nn_model.as_deref(), &options)?;
+    if process != "static" {
+        warn_unverified("second_hyperpolarizability at a frequency", nn_model.as_deref(), &options)?;
     }
     // The SAME resolution the CLI does, and for the same reason: a static
     // request carrying a frequency, or a named process without one, is two
@@ -3514,6 +3954,7 @@ fn second_hyperpolarizability<'py>(
     };
     let gamma_options = DynamicGammaOptions {
         damping,
+        time_odd_exchange,
         ..DynamicGammaOptions::default()
     };
     let (built, lines) = capture_solver_warnings(|| {
@@ -3538,6 +3979,7 @@ fn second_hyperpolarizability<'py>(
         .collect();
     out.set_item("tensor", tensor)?;
     out.set_item("process", process)?;
+    out.set_item("time_odd_exchange", time_odd_exchange)?;
     // The label is the standard notation with the numbers substituted, so a
     // caller can print the result and see WHICH gamma it is.
     if let Some(imaginary) = gamma.tensor_imaginary {
@@ -3545,10 +3987,14 @@ fn second_hyperpolarizability<'py>(
         out.set_item("damping", gamma.damping)?;
         out.set_item("isotropic_average_imaginary", gamma.isotropic_average_imaginary())?;
     }
-    let route = if gamma.damping.is_some() {
+    let route = if crate::solvation::cpcmx_post::requested(&options) {
+        if gamma.frequencies.is_static() && gamma.damping.is_none() {
+            "AnalyticPostScfTaylor"
+        } else {
+            "PostScfQuasiEnergy"
+        }
+    } else if gamma.damping.is_some() {
         "DampedDensityResponse"
-    } else if crate::solvation::cpcmx_post::requested(&options) {
-        "AnalyticPostScfTaylor"
     } else if gamma.frequencies.is_static() && options.resolved_electronic_kt() > 0.0 {
         "AnalyticThermalEquilibrium"
     } else if options.resolved_electronic_kt() > 0.0 {
@@ -3614,13 +4060,17 @@ fn second_hyperpolarizability<'py>(
 /// FOURTH nuclear derivative or a second difference of analytic Hessians.
 /// `route=` requests one; `analytic` (the default) falls back with the reason
 /// in `messages` where it does not apply.
+///
+/// `nn_model=` takes the constants of the NN-xTB energy, the network's own
+/// derivatives included.
 #[pyfunction]
 #[pyo3(signature = (numbers, positions, charge = 0, uhf = 0, params = None,
     mode_step = crate::anharmonic::DEFAULT_MODE_STEP, richardson = false,
     minimum_frequency_cm = None, include_quartic = None, route = None, efield = None,
     scf_max_cycles = None, scf_energy_tol = None, scf_density_tol = None,
     scf_residual_tol = None, mixer = None, etemp = None, solvent = None,
-    solvent_params = None, cpcmx = None, cpcmx_mode = None))]
+    solvent_params = None, cpcmx = None, cpcmx_mode = None,
+    nn_model = None, keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
 #[allow(clippy::too_many_arguments)]
 fn anharmonic<'py>(
     py: Python<'py>,
@@ -3645,6 +4095,10 @@ fn anharmonic<'py>(
     solvent_params: Option<String>,
     cpcmx: Option<String>,
     cpcmx_mode: Option<String>,
+    nn_model: Option<String>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     let (calculator, molecule, mut options) = molecular_setup(
         &numbers,
@@ -3661,6 +4115,9 @@ fn anharmonic<'py>(
         etemp,
         solvent,
         solvent_params,
+        keep_degenerate_state,
+        saddle_check.clone(),
+        descend_saddle,
     )?;
     apply_cpcmx(
         &mut options,
@@ -3684,7 +4141,13 @@ fn anharmonic<'py>(
         anharmonic_options.route =
             crate::anharmonic::AnharmonicRoute::parse(value).map_err(to_py_err)?;
     }
+    let model = load_nn_model(nn_model.as_deref(), &elements_of(&numbers))?;
+    warn_unverified("anharmonic", nn_model.as_deref(), &options)?;
     let (built, solver_lines) = capture_solver_warnings(|| {
+        let options = match &model {
+            Some(model) => crate::nn::following::following_options(model, &molecule, &options)?,
+            None => options.clone(),
+        };
         crate::anharmonic::anharmonic_report(&calculator, &molecule, &options, &anharmonic_options)
     });
     let report = built.map_err(to_py_err)?;
@@ -3766,9 +4229,10 @@ fn anharmonic<'py>(
 /// * default — the ANALYTIC 2n+1 tensor of design §7 (strain response):
 ///   `V*C_IJ = E_frozen^(eps,eps) + Tr[F^(I)P^(J)] - Tr[S^(I)W^(J)]` over the
 ///   six Voigt strain CPHF solves. No finite difference in the value, so
-///   `strain_step` is inert on this route. Closed shell, gas phase, cold
-///   EEQ-BC basis, no external field and no electronic temperature; any other
-///   configuration falls back to the route below with the reason in
+///   `strain_step` is inert on this route. Gas phase, cold EEQ-BC basis, no
+///   external field and no electronic temperature; closed shell or (v0.6.0)
+///   an unrestricted (open-shell) cell. Any
+///   other configuration falls back to the route below with the reason in
 ///   `route_reason`.
 /// * `finite_difference=True` — the CROSS GATE (design §15(a)): central finite
 ///   differences of the ANALYTIC stress over the six Voigt strain probes.
@@ -3794,7 +4258,7 @@ fn anharmonic<'py>(
     scf_max_cycles = None,
     scf_energy_tol = None, scf_density_tol = None, scf_residual_tol = None,
     mixer = None, etemp = None, kpoints = None,
-    response_max_iterations = None, response_tolerance = None, response_accept_residual = None, response_divergence_factor = None, response_min_denominator = None, response_preconditioner_floor = None))]
+    response_max_iterations = None, response_tolerance = None, response_accept_residual = None, response_divergence_factor = None, response_min_denominator = None, response_preconditioner_floor = None, nn_model = None))]
 #[allow(clippy::too_many_arguments)]
 fn elastic_constants<'py>(
     py: Python<'py>,
@@ -3820,6 +4284,7 @@ fn elastic_constants<'py>(
     response_divergence_factor: Option<f64>,
     response_min_denominator: Option<f64>,
     response_preconditioner_floor: Option<f64>,
+    nn_model: Option<String>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let (calculator, molecule, options) = periodic_setup(
         &numbers,
@@ -3837,6 +4302,7 @@ fn elastic_constants<'py>(
     )?;
     // `kpoints` (0.4.1): the N1×N2×N3 supercell at Γ (`kpoint_supercell`).
     let (molecule, cells) = kpoint_supercell(molecule, kpoints)?;
+    let options = with_nn_model("elastic_constants", nn_model.as_deref(), &molecule, options)?;
     let mut elastic_options = crate::elastic::ElasticOptions {
         solver: response_solver_config(ResponseSolverOverrides {
             max_iterations: response_max_iterations,
@@ -4001,7 +4467,7 @@ fn elastic_constants<'py>(
 #[pyfunction]
 #[pyo3(signature = (numbers, positions, cell, charge = 0, uhf = 0, params = None,
     strain_step = None, route = None, scf_max_cycles = None, scf_energy_tol = None,
-    scf_density_tol = None, scf_residual_tol = None, mixer = None, etemp = None, kpoints = None))]
+    scf_density_tol = None, scf_residual_tol = None, mixer = None, etemp = None, kpoints = None, nn_model = None))]
 #[allow(clippy::too_many_arguments)]
 fn third_order_elastic_constants<'py>(
     py: Python<'py>,
@@ -4020,6 +4486,7 @@ fn third_order_elastic_constants<'py>(
     mixer: Option<String>,
     etemp: Option<f64>,
     kpoints: Option<[usize; 3]>,
+    nn_model: Option<String>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let (calculator, molecule, options) = periodic_setup(
         &numbers,
@@ -4037,6 +4504,7 @@ fn third_order_elastic_constants<'py>(
     )?;
     // `kpoints` (0.4.1): the N1×N2×N3 supercell at Γ (`kpoint_supercell`).
     let (molecule, cells) = kpoint_supercell(molecule, kpoints)?;
+    let options = with_nn_model("third_order_elastic_constants", nn_model.as_deref(), &molecule, options)?;
     let mut third_options = crate::elastic::third_order::ThirdOrderElasticOptions::default();
     third_options.route = high_order_elastic_route(route.as_deref(), strain_step)?;
     let report = crate::elastic::third_order::third_order_elastic_report(
@@ -4127,7 +4595,7 @@ fn high_order_elastic_route(
 #[pyfunction]
 #[pyo3(signature = (numbers, positions, cell, charge = 0, uhf = 0, params = None,
     strain_step = None, route = None, scf_max_cycles = None, scf_energy_tol = None,
-    scf_density_tol = None, scf_residual_tol = None, mixer = None, etemp = None, kpoints = None))]
+    scf_density_tol = None, scf_residual_tol = None, mixer = None, etemp = None, kpoints = None, nn_model = None))]
 #[allow(clippy::too_many_arguments)]
 fn fourth_order_elastic_constants<'py>(
     py: Python<'py>,
@@ -4146,6 +4614,7 @@ fn fourth_order_elastic_constants<'py>(
     mixer: Option<String>,
     etemp: Option<f64>,
     kpoints: Option<[usize; 3]>,
+    nn_model: Option<String>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let (calculator, molecule, options) = periodic_setup(
         &numbers,
@@ -4163,6 +4632,7 @@ fn fourth_order_elastic_constants<'py>(
     )?;
     // `kpoints` (0.4.1): the N1×N2×N3 supercell at Γ (`kpoint_supercell`).
     let (molecule, cells) = kpoint_supercell(molecule, kpoints)?;
+    let options = with_nn_model("fourth_order_elastic_constants", nn_model.as_deref(), &molecule, options)?;
     let mut third_options = crate::elastic::third_order::ThirdOrderElasticOptions::default();
     third_options.route = high_order_elastic_route(route.as_deref(), strain_step)?;
     let report = crate::elastic::third_order::fourth_order_elastic_report(
@@ -4214,7 +4684,7 @@ fn fourth_order_elastic_constants<'py>(
 #[pyfunction]
 #[pyo3(signature = (numbers, positions, cell, replication = [1, 1, 1], charge = 0,
     uhf = 0, params = None, scf_max_cycles = None, scf_energy_tol = None,
-    scf_density_tol = None, scf_residual_tol = None, mixer = None, etemp = None))]
+    scf_density_tol = None, scf_residual_tol = None, mixer = None, etemp = None, nn_model = None))]
 #[allow(clippy::too_many_arguments)]
 fn phonons<'py>(
     py: Python<'py>,
@@ -4231,6 +4701,7 @@ fn phonons<'py>(
     scf_residual_tol: Option<f64>,
     mixer: Option<String>,
     etemp: Option<f64>,
+    nn_model: Option<String>,
 ) -> PyResult<Bound<'py, PyDict>> {
     check_replication(replication)?;
     let (calculator, molecule, options) = periodic_setup(
@@ -4247,6 +4718,7 @@ fn phonons<'py>(
         mixer,
         etemp,
     )?;
+    let options = with_nn_model("phonons", nn_model.as_deref(), &molecule, options)?;
     let (report, _fc) =
         crate::phonon::band::phonon_grid_report(&calculator, &molecule, &options, replication)
             .map_err(to_py_err)?;
@@ -4314,7 +4786,7 @@ fn phonon_grid_into_dict(
 #[pyo3(signature = (numbers, positions, cell, path, replication = [1, 1, 1],
     points_per_segment = 20, nac = None, epsilon = None, charge = 0, uhf = 0,
     params = None, scf_max_cycles = None, scf_energy_tol = None,
-    scf_density_tol = None, scf_residual_tol = None, mixer = None, etemp = None))]
+    scf_density_tol = None, scf_residual_tol = None, mixer = None, etemp = None, nn_model = None))]
 #[allow(clippy::too_many_arguments)]
 fn phonon_band<'py>(
     py: Python<'py>,
@@ -4335,6 +4807,7 @@ fn phonon_band<'py>(
     scf_residual_tol: Option<f64>,
     mixer: Option<String>,
     etemp: Option<f64>,
+    nn_model: Option<String>,
 ) -> PyResult<Bound<'py, PyDict>> {
     use crate::phonon::band::BornChargeSource;
     check_replication(replication)?;
@@ -4375,6 +4848,7 @@ fn phonon_band<'py>(
         mixer,
         etemp,
     )?;
+    let options = with_nn_model("phonon_band", nn_model.as_deref(), &molecule, options)?;
     let (grid, fc) =
         crate::phonon::band::phonon_grid_report(&calculator, &molecule, &options, replication)
             .map_err(to_py_err)?;
@@ -4474,7 +4948,7 @@ fn phonon_band<'py>(
     scf_density_tol = None, scf_residual_tol = None, mixer = None, etemp = None,
     source = "model", response_max_iterations = None, response_tolerance = None,
     response_accept_residual = None, response_divergence_factor = None,
-    response_min_denominator = None, response_preconditioner_floor = None))]
+    response_min_denominator = None, response_preconditioner_floor = None, nn_model = None))]
 #[allow(clippy::too_many_arguments)]
 fn born_charges<'py>(
     py: Python<'py>,
@@ -4498,6 +4972,7 @@ fn born_charges<'py>(
     response_divergence_factor: Option<f64>,
     response_min_denominator: Option<f64>,
     response_preconditioner_floor: Option<f64>,
+    nn_model: Option<String>,
 ) -> PyResult<Bound<'py, PyDict>> {
     use crate::dfpt::report::BornChargeSource;
     check_replication(replication)?;
@@ -4516,6 +4991,7 @@ fn born_charges<'py>(
         mixer,
         etemp,
     )?;
+    let options = with_nn_model("born_charges", nn_model.as_deref(), &molecule, options)?;
     let out = PyDict::new(py);
     out.set_item("source", route.as_str())?;
     out.set_item("replication", replication.to_vec())?;
@@ -4645,7 +5121,7 @@ fn born_charges<'py>(
     scf_density_tol = None, scf_residual_tol = None, mixer = None, etemp = None,
     response_max_iterations = None, response_tolerance = None,
     response_accept_residual = None, response_divergence_factor = None,
-    response_min_denominator = None, response_preconditioner_floor = None))]
+    response_min_denominator = None, response_preconditioner_floor = None, nn_model = None))]
 #[allow(clippy::too_many_arguments)]
 fn dielectric_at_q<'py>(
     py: Python<'py>,
@@ -4669,6 +5145,7 @@ fn dielectric_at_q<'py>(
     response_divergence_factor: Option<f64>,
     response_min_denominator: Option<f64>,
     response_preconditioner_floor: Option<f64>,
+    nn_model: Option<String>,
 ) -> PyResult<Bound<'py, PyDict>> {
     check_replication(replication)?;
     let (calculator, molecule, options) = periodic_setup(
@@ -4685,6 +5162,7 @@ fn dielectric_at_q<'py>(
         mixer,
         etemp,
     )?;
+    let options = with_nn_model("dielectric_at_q", nn_model.as_deref(), &molecule, options)?;
     let solver_config = response_solver_config(ResponseSolverOverrides {
         max_iterations: response_max_iterations,
         tolerance: response_tolerance,
@@ -4768,7 +5246,7 @@ fn dielectric_at_q<'py>(
     scf_density_tol = None, scf_residual_tol = None, mixer = None, etemp = None,
     response_max_iterations = None, response_tolerance = None,
     response_accept_residual = None, response_divergence_factor = None,
-    response_min_denominator = None, response_preconditioner_floor = None))]
+    response_min_denominator = None, response_preconditioner_floor = None, nn_model = None))]
 #[allow(clippy::too_many_arguments)]
 fn periodic_hyperpolarizability<'py>(
     py: Python<'py>,
@@ -4791,6 +5269,7 @@ fn periodic_hyperpolarizability<'py>(
     response_divergence_factor: Option<f64>,
     response_min_denominator: Option<f64>,
     response_preconditioner_floor: Option<f64>,
+    nn_model: Option<String>,
 ) -> PyResult<Bound<'py, PyDict>> {
     check_replication(replication)?;
     let (calculator, molecule, options) = periodic_setup(
@@ -4807,6 +5286,7 @@ fn periodic_hyperpolarizability<'py>(
         mixer,
         etemp,
     )?;
+    let options = with_nn_model("periodic_hyperpolarizability", nn_model.as_deref(), &molecule, options)?;
     let solver_config = response_solver_config(ResponseSolverOverrides {
         max_iterations: response_max_iterations,
         tolerance: response_tolerance,
@@ -5002,6 +5482,109 @@ fn periodic_raman<'py>(
     Ok(out)
 }
 
+/// The quantum metric of the occupied bands of an insulator on the `k` grid
+/// `replication`, and the independent-particle optical conductivity at the
+/// frequencies `omegas` (Eh) with the half width `width` (Eh).
+#[pyfunction]
+#[pyo3(signature = (numbers, positions, cell, replication, omegas = Vec::new(), width = 0.01,
+    charge = 0, uhf = 0, params = None, scf_max_cycles = None, scf_energy_tol = None,
+    scf_density_tol = None, scf_residual_tol = None, mixer = None, etemp = None,
+    nn_model = None))]
+#[allow(clippy::too_many_arguments)]
+fn quantum_metric<'py>(
+    py: Python<'py>,
+    numbers: PyReadonlyArray1<'py, i64>,
+    positions: PyReadonlyArray2<'py, f64>,
+    cell: PyReadonlyArray2<'py, f64>,
+    replication: [usize; 3],
+    omegas: Vec<f64>,
+    width: f64,
+    charge: i32,
+    uhf: u8,
+    params: Option<String>,
+    scf_max_cycles: Option<usize>,
+    scf_energy_tol: Option<f64>,
+    scf_density_tol: Option<f64>,
+    scf_residual_tol: Option<f64>,
+    mixer: Option<String>,
+    etemp: Option<f64>,
+    nn_model: Option<String>,
+) -> PyResult<Bound<'py, PyDict>> {
+    check_replication(replication)?;
+    if !(width.is_finite() && width > 0.0) || omegas.iter().any(|w| !w.is_finite()) {
+        return Err(PyValueError::new_err(
+            "quantum_metric: the frequencies must be finite and the width positive",
+        ));
+    }
+    let (calculator, molecule, options) = periodic_setup(
+        &numbers,
+        &positions,
+        &cell,
+        charge,
+        uhf,
+        params,
+        scf_max_cycles,
+        scf_energy_tol,
+        scf_density_tol,
+        scf_residual_tol,
+        mixer,
+        etemp,
+    )?;
+    let options = with_nn_model("quantum_metric", nn_model.as_deref(), &molecule, options)?;
+    let report = crate::dfpt::quantum_metric::quantum_metric_report(
+        &calculator,
+        &molecule,
+        &options,
+        replication,
+    )
+    .map_err(to_py_err)?;
+    let result = &report.result;
+    let out = PyDict::new(py);
+    out.set_item("metric", tensor3x3(&result.metric))?;
+    out.set_item("covariant", tensor3x3(&result.covariant))?;
+    out.set_item("spread", tensor3x3(&result.spread))?;
+    out.set_item(
+        "conductivity_moment",
+        tensor3x3(&result.conductivity_moment()),
+    )?;
+    let points = &result.points;
+    out.set_item(
+        "k_points",
+        points.iter().map(|p| p.k.to_vec()).collect::<Vec<_>>(),
+    )?;
+    out.set_item(
+        "k_metric",
+        points
+            .iter()
+            .map(|p| tensor3x3(&p.metric))
+            .collect::<Vec<_>>(),
+    )?;
+    out.set_item(
+        "k_curvature",
+        points
+            .iter()
+            .map(|p| p.curvature.to_vec())
+            .collect::<Vec<_>>(),
+    )?;
+    out.set_item("k_gap", points.iter().map(|p| p.gap).collect::<Vec<_>>())?;
+    out.set_item("omegas", omegas.clone())?;
+    out.set_item("width", width)?;
+    out.set_item(
+        "conductivity",
+        omegas
+            .iter()
+            .map(|&omega| tensor3x3(&result.conductivity(omega, width)))
+            .collect::<Vec<_>>(),
+    )?;
+    out.set_item("electrons", result.electrons)?;
+    out.set_item("volume", result.volume)?;
+    out.set_item("direct_gap", result.direct_gap)?;
+    out.set_item("operator_hermiticity", result.operator_hermiticity)?;
+    out.set_item("replication", replication.to_vec())?;
+    set_report_log(&out, &report.messages, &report.warnings)?;
+    Ok(out)
+}
+
 /// The six `response_*` solver keywords (module docs, "The response-solver
 /// keywords") drive the CG loop.
 #[pyfunction]
@@ -5010,7 +5593,7 @@ fn periodic_raman<'py>(
     scf_density_tol = None, scf_residual_tol = None, mixer = None, etemp = None,
     response_max_iterations = None, response_tolerance = None,
     response_accept_residual = None, response_divergence_factor = None,
-    response_min_denominator = None, response_preconditioner_floor = None))]
+    response_min_denominator = None, response_preconditioner_floor = None, nn_model = None))]
 #[allow(clippy::too_many_arguments)]
 fn dielectric_tensor<'py>(
     py: Python<'py>,
@@ -5033,6 +5616,7 @@ fn dielectric_tensor<'py>(
     response_divergence_factor: Option<f64>,
     response_min_denominator: Option<f64>,
     response_preconditioner_floor: Option<f64>,
+    nn_model: Option<String>,
 ) -> PyResult<Bound<'py, PyDict>> {
     check_replication(replication)?;
     let (calculator, molecule, options) = periodic_setup(
@@ -5049,6 +5633,7 @@ fn dielectric_tensor<'py>(
         mixer,
         etemp,
     )?;
+    let options = with_nn_model("dielectric_tensor", nn_model.as_deref(), &molecule, options)?;
     let solver_config = response_solver_config(ResponseSolverOverrides {
         max_iterations: response_max_iterations,
         tolerance: response_tolerance,
@@ -5117,7 +5702,7 @@ fn dielectric_tensor<'py>(
 #[pyfunction]
 #[pyo3(signature = (numbers, positions, cell, replication = [1, 1, 1], charge = 0,
     uhf = 0, params = None, scf_max_cycles = None, scf_energy_tol = None,
-    scf_density_tol = None, scf_residual_tol = None, mixer = None, etemp = None))]
+    scf_density_tol = None, scf_residual_tol = None, mixer = None, etemp = None, nn_model = None))]
 #[allow(clippy::too_many_arguments)]
 fn berry_polarization<'py>(
     py: Python<'py>,
@@ -5134,6 +5719,7 @@ fn berry_polarization<'py>(
     scf_residual_tol: Option<f64>,
     mixer: Option<String>,
     etemp: Option<f64>,
+    nn_model: Option<String>,
 ) -> PyResult<Bound<'py, PyDict>> {
     check_replication(replication)?;
     let (calculator, molecule, options) = periodic_setup(
@@ -5150,6 +5736,7 @@ fn berry_polarization<'py>(
         mixer,
         etemp,
     )?;
+    let options = with_nn_model("berry_polarization", nn_model.as_deref(), &molecule, options)?;
     let report = crate::dfpt::report::berry_polarization_report(
         &calculator,
         &molecule,
@@ -5969,7 +6556,7 @@ fn wannier_flow<'py>(
     step = None, route = None, threshold = 1.0e-10,
     return_tensor = true, charge = 0, uhf = 0, params = None,
     scf_max_cycles = None, scf_energy_tol = None, scf_density_tol = None,
-    scf_residual_tol = None, mixer = None, etemp = None))]
+    scf_residual_tol = None, mixer = None, etemp = None, nn_model = None))]
 #[allow(clippy::too_many_arguments)]
 fn cubic_force_constants<'py>(
     py: Python<'py>,
@@ -5990,6 +6577,7 @@ fn cubic_force_constants<'py>(
     scf_residual_tol: Option<f64>,
     mixer: Option<String>,
     etemp: Option<f64>,
+    nn_model: Option<String>,
 ) -> PyResult<Bound<'py, PyDict>> {
     check_replication(replication)?;
     let (calculator, molecule, options) = periodic_setup(
@@ -6006,6 +6594,7 @@ fn cubic_force_constants<'py>(
         mixer,
         etemp,
     )?;
+    let options = with_nn_model("cubic_force_constants", nn_model.as_deref(), &molecule, options)?;
     let route = match (route.as_deref(), step) {
         (None | Some("analytic"), None) => crate::phonon::cubic::CubicRoute::Analytic,
         (None | Some("analytic"), Some(_)) => {
@@ -6125,7 +6714,7 @@ fn decode_probe(value: &Bound<'_, PyAny>) -> PyResult<crate::phonon::probe::Disp
 #[pyo3(signature = (numbers, positions, cell, probes, replication = [1, 1, 1],
     step = crate::phonon::cubic::DEFAULT_CUBIC_STEP, charge = 0, uhf = 0, params = None,
     scf_max_cycles = None, scf_energy_tol = None, scf_density_tol = None,
-    scf_residual_tol = None, mixer = None, etemp = None))]
+    scf_residual_tol = None, mixer = None, etemp = None, nn_model = None))]
 #[allow(clippy::too_many_arguments)]
 fn cubic_force_constants_along<'py>(
     py: Python<'py>,
@@ -6144,6 +6733,7 @@ fn cubic_force_constants_along<'py>(
     scf_residual_tol: Option<f64>,
     mixer: Option<String>,
     etemp: Option<f64>,
+    nn_model: Option<String>,
 ) -> PyResult<Bound<'py, PyDict>> {
     check_replication(replication)?;
     let decoded = probes
@@ -6164,6 +6754,7 @@ fn cubic_force_constants_along<'py>(
         mixer,
         etemp,
     )?;
+    let options = with_nn_model("cubic_force_constants_along", nn_model.as_deref(), &molecule, options)?;
     let block = crate::phonon::cubic::periodic_cubic_force_constants_for(
         &calculator,
         &molecule,
@@ -6214,7 +6805,7 @@ fn cubic_force_constants_along<'py>(
 #[pyo3(signature = (numbers, positions, cell, pairs, replication = [1, 1, 1],
     step = crate::phonon::quartic::DEFAULT_QUARTIC_STEP, charge = 0, uhf = 0, params = None,
     scf_max_cycles = None, scf_energy_tol = None, scf_density_tol = None,
-    scf_residual_tol = None, mixer = None, etemp = None))]
+    scf_residual_tol = None, mixer = None, etemp = None, nn_model = None))]
 #[allow(clippy::too_many_arguments)]
 fn quartic_force_constants_along<'py>(
     py: Python<'py>,
@@ -6233,6 +6824,7 @@ fn quartic_force_constants_along<'py>(
     scf_residual_tol: Option<f64>,
     mixer: Option<String>,
     etemp: Option<f64>,
+    nn_model: Option<String>,
 ) -> PyResult<Bound<'py, PyDict>> {
     check_replication(replication)?;
     let mut decoded = Vec::with_capacity(pairs.len());
@@ -6264,6 +6856,7 @@ fn quartic_force_constants_along<'py>(
         mixer,
         etemp,
     )?;
+    let options = with_nn_model("quartic_force_constants_along", nn_model.as_deref(), &molecule, options)?;
     let block = crate::phonon::quartic::periodic_quartic_force_constants_for(
         &calculator,
         &molecule,
@@ -6335,7 +6928,7 @@ fn quartic_force_constants_along<'py>(
 #[pyo3(signature = (numbers, positions, field, full_phase = false, tmag = true,
     zero_field_reference = true, spin_zeeman = true, charge = 0, uhf = 0, params = None,
     scf_max_cycles = None, scf_energy_tol = None, scf_density_tol = None,
-    scf_residual_tol = None, mixer = None, etemp = None))]
+    scf_residual_tol = None, mixer = None, etemp = None, keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
 #[allow(clippy::too_many_arguments)]
 fn magnetic_field<'py>(
     py: Python<'py>,
@@ -6355,6 +6948,9 @@ fn magnetic_field<'py>(
     scf_residual_tol: Option<f64>,
     mixer: Option<String>,
     etemp: Option<f64>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     use crate::magnetic::{LondonPhaseModel, MagneticFieldRequest, MagneticModel};
     let (calculator, molecule, mut options) = molecular_setup(
@@ -6372,6 +6968,9 @@ fn magnetic_field<'py>(
         etemp,
         None,
         None,
+        keep_degenerate_state,
+        saddle_check.clone(),
+        descend_saddle,
     )?;
     let mut request = MagneticFieldRequest::new(field);
     if full_phase {
@@ -6488,7 +7087,7 @@ fn magnetic_field<'py>(
 #[pyo3(signature = (numbers, positions, field, full_phase = false, tmag = true,
     spin_zeeman = true, charge = 0, uhf = 0, params = None,
     scf_max_cycles = None, scf_energy_tol = None, scf_density_tol = None,
-    scf_residual_tol = None, mixer = None, etemp = None))]
+    scf_residual_tol = None, mixer = None, etemp = None, keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
 #[allow(clippy::too_many_arguments)]
 fn magnetic_field_gradient<'py>(
     py: Python<'py>,
@@ -6507,6 +7106,9 @@ fn magnetic_field_gradient<'py>(
     scf_residual_tol: Option<f64>,
     mixer: Option<String>,
     etemp: Option<f64>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     use crate::magnetic::{LondonPhaseModel, MagneticFieldRequest, MagneticModel};
     let (calculator, molecule, mut options) = molecular_setup(
@@ -6524,6 +7126,9 @@ fn magnetic_field_gradient<'py>(
         etemp,
         None,
         None,
+        keep_degenerate_state,
+        saddle_check.clone(),
+        descend_saddle,
     )?;
     let mut request = MagneticFieldRequest::new(field);
     if full_phase {
@@ -6704,7 +7309,7 @@ fn magnetic_field_gradient<'py>(
     cation_multiplicity = 2, anion_multiplicity = 2, charge = 0, uhf = 0, params = None,
     scf_max_cycles = None, scf_energy_tol = None, scf_density_tol = None,
     scf_residual_tol = None, mixer = None, etemp = None, solvent = None,
-    solvent_params = None))]
+    solvent_params = None, cpcmx = None, cpcmx_mode = None, keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
 #[allow(clippy::too_many_arguments)]
 fn conceptual_dft<'py>(
     py: Python<'py>,
@@ -6724,6 +7329,11 @@ fn conceptual_dft<'py>(
     etemp: Option<f64>,
     solvent: Option<String>,
     solvent_params: Option<String>,
+    cpcmx: Option<String>,
+    cpcmx_mode: Option<String>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     use crate::conceptual::finite_difference::ChargeStepOptions;
     use crate::conceptual::{ConceptualRouteRequest, conceptual_dft_report};
@@ -6743,7 +7353,7 @@ fn conceptual_dft<'py>(
             )));
         }
     };
-    let (calculator, molecule, scf_options) = molecular_setup(
+    let (calculator, molecule, scf_options) = property_setup(
         &numbers,
         &positions,
         charge,
@@ -6758,6 +7368,12 @@ fn conceptual_dft<'py>(
         etemp,
         solvent,
         solvent_params,
+        cpcmx,
+        cpcmx_mode,
+        Some("conceptual_dft (orbital and response descriptors)"),
+        keep_degenerate_state,
+        saddle_check.clone(),
+        descend_saddle,
     )?;
     let report =
         conceptual_dft_report(&calculator, &molecule, &scf_options, request).map_err(to_py_err)?;
@@ -6898,7 +7514,7 @@ fn conceptual_dft<'py>(
     kernel_coupling = "self-consistent", charge = 0, uhf = 0, params = None,
     scf_max_cycles = None, scf_energy_tol = None, scf_density_tol = None,
     scf_residual_tol = None, mixer = None, etemp = None, solvent = None,
-    solvent_params = None))]
+    solvent_params = None, cpcmx = None, cpcmx_mode = None, keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
 #[allow(clippy::too_many_arguments)]
 fn spin_conceptual_dft<'py>(
     py: Python<'py>,
@@ -6917,6 +7533,11 @@ fn spin_conceptual_dft<'py>(
     etemp: Option<f64>,
     solvent: Option<String>,
     solvent_params: Option<String>,
+    cpcmx: Option<String>,
+    cpcmx_mode: Option<String>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     use crate::conceptual::spin::{
         SpinConceptualRoute, SpinConceptualRouteRequest, SpinKernelCoupling, spin_conceptual_report,
@@ -6948,7 +7569,7 @@ fn spin_conceptual_dft<'py>(
             )));
         }
     };
-    let (calculator, molecule, scf_options) = molecular_setup(
+    let (calculator, molecule, scf_options) = property_setup(
         &numbers,
         &positions,
         charge,
@@ -6963,6 +7584,12 @@ fn spin_conceptual_dft<'py>(
         etemp,
         solvent,
         solvent_params,
+        cpcmx,
+        cpcmx_mode,
+        Some("spin_conceptual_dft (orbital and response descriptors)"),
+        keep_degenerate_state,
+        saddle_check.clone(),
+        descend_saddle,
     )?;
     let report =
         spin_conceptual_report(&calculator, &molecule, &scf_options, request).map_err(to_py_err)?;
@@ -7107,7 +7734,7 @@ fn spin_conceptual_dft<'py>(
 ///
 /// Three analytic supercell Hessians at uniform dilation -e/0/+e with
 /// eigenvector-overlap mode tracking. Modes the tracker cannot follow are
-/// reported with a `skip_reason` and a `null` gamma instead of a fabricated
+/// reported with a `skip_reason` and a `null` gamma instead of a made-up
 /// number.
 ///
 /// Returns a dict: `q_points` (list of {q, modes: [{frequency_cm, gruneisen,
@@ -7118,7 +7745,7 @@ fn spin_conceptual_dft<'py>(
 #[pyo3(signature = (numbers, positions, cell, replication = [1, 1, 1],
     bulk_modulus_gpa = None, charge = 0, uhf = 0, params = None,
     scf_max_cycles = None, scf_energy_tol = None, scf_density_tol = None,
-    scf_residual_tol = None, mixer = None, etemp = None))]
+    scf_residual_tol = None, mixer = None, etemp = None, nn_model = None))]
 #[allow(clippy::too_many_arguments)]
 fn gruneisen<'py>(
     py: Python<'py>,
@@ -7136,6 +7763,7 @@ fn gruneisen<'py>(
     scf_residual_tol: Option<f64>,
     mixer: Option<String>,
     etemp: Option<f64>,
+    nn_model: Option<String>,
 ) -> PyResult<Bound<'py, PyDict>> {
     check_replication(replication)?;
     if let Some(value) = bulk_modulus_gpa
@@ -7159,6 +7787,7 @@ fn gruneisen<'py>(
         mixer,
         etemp,
     )?;
+    let options = with_nn_model("gruneisen", nn_model.as_deref(), &molecule, options)?;
     let report = crate::phonon::gruneisen::gruneisen_report(
         &calculator,
         &molecule,
@@ -7239,7 +7868,7 @@ fn gruneisen<'py>(
     temperatures = None, imaginary = None, dos = true, dos_bins = None,
     dos_smearing_cm = None, charge = 0, uhf = 0, params = None,
     scf_max_cycles = None, scf_energy_tol = None, scf_density_tol = None,
-    scf_residual_tol = None, mixer = None, etemp = None))]
+    scf_residual_tol = None, mixer = None, etemp = None, nn_model = None))]
 #[allow(clippy::too_many_arguments)]
 fn phonon_thermodynamics<'py>(
     py: Python<'py>,
@@ -7261,6 +7890,7 @@ fn phonon_thermodynamics<'py>(
     scf_residual_tol: Option<f64>,
     mixer: Option<String>,
     etemp: Option<f64>,
+    nn_model: Option<String>,
 ) -> PyResult<Bound<'py, PyDict>> {
     use crate::phonon::thermo::{DosOptions, ImaginaryModePolicy, ThermoOptions};
     check_replication(replication)?;
@@ -7278,6 +7908,7 @@ fn phonon_thermodynamics<'py>(
         mixer,
         etemp,
     )?;
+    let options = with_nn_model("phonon_thermodynamics", nn_model.as_deref(), &molecule, options)?;
     let policy = match imaginary.as_deref() {
         None | Some("refuse") => ImaginaryModePolicy::Refuse,
         Some("exclude") => ImaginaryModePolicy::Exclude,
@@ -7395,7 +8026,7 @@ fn phonon_thermodynamics<'py>(
     scf_max_cycles = None,
     scf_energy_tol = None, scf_density_tol = None, scf_residual_tol = None,
     mixer = None, etemp = None, kpoints = None,
-    response_max_iterations = None, response_tolerance = None, response_accept_residual = None, response_divergence_factor = None, response_min_denominator = None, response_preconditioner_floor = None))]
+    response_max_iterations = None, response_tolerance = None, response_accept_residual = None, response_divergence_factor = None, response_min_denominator = None, response_preconditioner_floor = None, nn_model = None))]
 #[allow(clippy::too_many_arguments)]
 fn elastic_moduli<'py>(
     py: Python<'py>,
@@ -7421,6 +8052,7 @@ fn elastic_moduli<'py>(
     response_divergence_factor: Option<f64>,
     response_min_denominator: Option<f64>,
     response_preconditioner_floor: Option<f64>,
+    nn_model: Option<String>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let (calculator, molecule, options) = periodic_setup(
         &numbers,
@@ -7438,6 +8070,7 @@ fn elastic_moduli<'py>(
     )?;
     // `kpoints` (0.4.1): the N1×N2×N3 supercell at Γ (`kpoint_supercell`).
     let (molecule, cells) = kpoint_supercell(molecule, kpoints)?;
+    let options = with_nn_model("elastic_moduli", nn_model.as_deref(), &molecule, options)?;
     let mut elastic_options = crate::elastic::ElasticOptions {
         solver: response_solver_config(ResponseSolverOverrides {
             max_iterations: response_max_iterations,
@@ -7557,7 +8190,7 @@ fn elastic_moduli<'py>(
     replication = [1, 1, 1], charge = 0, uhf = 0, params = None, born_source = None,
     declaration = None, points = None, stop_cm = None, scf_max_cycles = None,
     scf_energy_tol = None, scf_density_tol = None, scf_residual_tol = None,
-    mixer = None, etemp = None))]
+    mixer = None, etemp = None, nn_model = None))]
 #[allow(clippy::too_many_arguments)]
 fn crystal_ir<'py>(
     py: Python<'py>,
@@ -7580,6 +8213,7 @@ fn crystal_ir<'py>(
     scf_residual_tol: Option<f64>,
     mixer: Option<String>,
     etemp: Option<f64>,
+    nn_model: Option<String>,
 ) -> PyResult<Bound<'py, PyDict>> {
     use crate::phonon::crystal_ir as cir;
     let (calculator, molecule, options) = periodic_setup(
@@ -7596,6 +8230,7 @@ fn crystal_ir<'py>(
         mixer,
         etemp,
     )?;
+    let options = with_nn_model("crystal_ir", nn_model.as_deref(), &molecule, options)?;
     let source = match born_source.as_deref() {
         None => crate::phonon::dielectric::BornSource::Model,
         Some(name) => crate::phonon::dielectric::BornSource::parse(name).map_err(to_py_err)?,
@@ -7885,7 +8520,7 @@ fn electron_phonon<'py>(
 #[pyo3(signature = (numbers, positions, cell, replication = [2, 2, 2], route = None,
     strain_step = None, columns = None, rotation_probe = None, charge = 0, uhf = 0,
     params = None, scf_max_cycles = None, scf_energy_tol = None, scf_density_tol = None,
-    scf_residual_tol = None, mixer = None, etemp = None))]
+    scf_residual_tol = None, mixer = None, etemp = None, nn_model = None))]
 #[allow(clippy::too_many_arguments)]
 fn electrostriction<'py>(
     py: Python<'py>,
@@ -7906,6 +8541,7 @@ fn electrostriction<'py>(
     scf_residual_tol: Option<f64>,
     mixer: Option<String>,
     etemp: Option<f64>,
+    nn_model: Option<String>,
 ) -> PyResult<Bound<'py, PyDict>> {
     use crate::dfpt::electrostriction as es;
     let (calculator, molecule, options) = periodic_setup(
@@ -7922,6 +8558,7 @@ fn electrostriction<'py>(
         mixer,
         etemp,
     )?;
+    let options = with_nn_model("electrostriction", nn_model.as_deref(), &molecule, options)?;
     let mut electro = es::ElectrostrictionOptions {
         replication,
         ..es::ElectrostrictionOptions::default()
@@ -8038,7 +8675,7 @@ fn electrostriction<'py>(
     inner_step = None, outer_step = None, columns = None, directions = None,
     relax_ions = false, electrostriction_replication = None, charge = 0, uhf = 0,
     params = None, scf_max_cycles = None, scf_energy_tol = None, scf_density_tol = None,
-    scf_residual_tol = None, mixer = None, etemp = None))]
+    scf_residual_tol = None, mixer = None, etemp = None, nn_model = None))]
 #[allow(clippy::too_many_arguments)]
 fn piezo_higher<'py>(
     py: Python<'py>,
@@ -8062,6 +8699,7 @@ fn piezo_higher<'py>(
     scf_residual_tol: Option<f64>,
     mixer: Option<String>,
     etemp: Option<f64>,
+    nn_model: Option<String>,
 ) -> PyResult<Bound<'py, PyDict>> {
     use crate::elastic::piezo_higher as ph;
     let (calculator, molecule, options) = periodic_setup(
@@ -8078,6 +8716,7 @@ fn piezo_higher<'py>(
         mixer,
         etemp,
     )?;
+    let options = with_nn_model("piezo_higher", nn_model.as_deref(), &molecule, options)?;
     let mut higher = ph::PiezoHigherOptions {
         replication,
         relax_ions,
@@ -8268,7 +8907,7 @@ fn shear_index(name: &str) -> crate::Result<usize> {
 #[pyo3(signature = (numbers, positions, cell, replication = [1, 1, 1], charge = 0,
     uhf = 0, params = None, scales = None, temperatures = None, form = None,
     scf_max_cycles = None, scf_energy_tol = None, scf_density_tol = None,
-    scf_residual_tol = None, mixer = None, etemp = None))]
+    scf_residual_tol = None, mixer = None, etemp = None, nn_model = None))]
 #[allow(clippy::too_many_arguments)]
 fn quasi_harmonic<'py>(
     py: Python<'py>,
@@ -8288,6 +8927,7 @@ fn quasi_harmonic<'py>(
     scf_residual_tol: Option<f64>,
     mixer: Option<String>,
     etemp: Option<f64>,
+    nn_model: Option<String>,
 ) -> PyResult<Bound<'py, PyDict>> {
     use crate::phonon::qha;
     let (calculator, molecule, options) = periodic_setup(
@@ -8304,6 +8944,7 @@ fn quasi_harmonic<'py>(
         mixer,
         etemp,
     )?;
+    let options = with_nn_model("quasi_harmonic", nn_model.as_deref(), &molecule, options)?;
     let mut qha_options = qha::QhaOptions {
         replication,
         ..qha::QhaOptions::default()
@@ -8433,7 +9074,7 @@ fn quasi_harmonic<'py>(
     polar_samples = None, directions = None, strain = None, scf_max_cycles = None,
     scf_energy_tol = None, scf_density_tol = None, scf_residual_tol = None,
     mixer = None, etemp = None, kpoints = None,
-    response_max_iterations = None, response_tolerance = None, response_accept_residual = None, response_divergence_factor = None, response_min_denominator = None, response_preconditioner_floor = None))]
+    response_max_iterations = None, response_tolerance = None, response_accept_residual = None, response_divergence_factor = None, response_min_denominator = None, response_preconditioner_floor = None, nn_model = None))]
 #[allow(clippy::too_many_arguments)]
 fn christoffel_velocities<'py>(
     py: Python<'py>,
@@ -8462,6 +9103,7 @@ fn christoffel_velocities<'py>(
     response_divergence_factor: Option<f64>,
     response_min_denominator: Option<f64>,
     response_preconditioner_floor: Option<f64>,
+    nn_model: Option<String>,
 ) -> PyResult<Bound<'py, PyDict>> {
     use crate::elastic::christoffel as ch;
     let (calculator, molecule, options) = periodic_setup(
@@ -8480,6 +9122,7 @@ fn christoffel_velocities<'py>(
     )?;
     // `kpoints` (0.4.1): the N1×N2×N3 supercell at Γ (`kpoint_supercell`).
     let (molecule, cells) = kpoint_supercell(molecule, kpoints)?;
+    let options = with_nn_model("christoffel_velocities", nn_model.as_deref(), &molecule, options)?;
     let mut elastic_options = crate::elastic::ElasticOptions {
         solver: response_solver_config(ResponseSolverOverrides {
             max_iterations: response_max_iterations,
@@ -8606,7 +9249,7 @@ fn christoffel_velocities<'py>(
 #[pyo3(signature = (numbers, positions, cell, scales = None, charge = 0, uhf = 0,
     params = None, scf_max_cycles = None, scf_energy_tol = None,
     scf_density_tol = None, scf_residual_tol = None, mixer = None,
-    etemp = None, kpoints = None))]
+    etemp = None, kpoints = None, nn_model = None))]
 #[allow(clippy::too_many_arguments)]
 fn equation_of_state<'py>(
     py: Python<'py>,
@@ -8624,6 +9267,7 @@ fn equation_of_state<'py>(
     mixer: Option<String>,
     etemp: Option<f64>,
     kpoints: Option<[usize; 3]>,
+    nn_model: Option<String>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let (calculator, molecule, options) = periodic_setup(
         &numbers,
@@ -8641,6 +9285,7 @@ fn equation_of_state<'py>(
     )?;
     // `kpoints` (0.4.1): the N1×N2×N3 supercell at Γ (`kpoint_supercell`).
     let (molecule, cells) = kpoint_supercell(molecule, kpoints)?;
+    let options = with_nn_model("equation_of_state", nn_model.as_deref(), &molecule, options)?;
     let mut eos_options = crate::elastic::eos::EosOptions::default();
     if let Some(values) = scales {
         eos_options.scales = values;
@@ -8744,7 +9389,7 @@ fn equation_of_state<'py>(
 #[pyo3(signature = (numbers, positions, cell, replication = [1, 1, 1], step = None,
     route = None, threshold = 1.0e-10, save = None, charge = 0, uhf = 0, params = None,
     scf_max_cycles = None, scf_energy_tol = None, scf_density_tol = None,
-    scf_residual_tol = None, mixer = None, etemp = None))]
+    scf_residual_tol = None, mixer = None, etemp = None, nn_model = None))]
 #[allow(clippy::too_many_arguments)]
 fn quartic_force_constants<'py>(
     py: Python<'py>,
@@ -8765,6 +9410,7 @@ fn quartic_force_constants<'py>(
     scf_residual_tol: Option<f64>,
     mixer: Option<String>,
     etemp: Option<f64>,
+    nn_model: Option<String>,
 ) -> PyResult<Bound<'py, PyDict>> {
     check_replication(replication)?;
     let (calculator, molecule, options) = periodic_setup(
@@ -8781,6 +9427,7 @@ fn quartic_force_constants<'py>(
         mixer,
         etemp,
     )?;
+    let options = with_nn_model("quartic_force_constants", nn_model.as_deref(), &molecule, options)?;
     // Decoded AFTER the setup so an invalid structure is reported first, and
     // BEFORE any SCF so a step the analytic route would ignore costs nothing.
     let route = match (route.as_deref(), step) {
@@ -8892,7 +9539,7 @@ fn quartic_force_constants<'py>(
 #[pyo3(signature = (numbers, positions, cell, epsilon_infinity, replication = [1, 1, 1],
     born = None, charge = 0, uhf = 0, params = None, scf_max_cycles = None,
     scf_energy_tol = None, scf_density_tol = None, scf_residual_tol = None,
-    mixer = None, etemp = None))]
+    mixer = None, etemp = None, nn_model = None))]
 #[allow(clippy::too_many_arguments)]
 fn static_dielectric<'py>(
     py: Python<'py>,
@@ -8911,6 +9558,7 @@ fn static_dielectric<'py>(
     scf_residual_tol: Option<f64>,
     mixer: Option<String>,
     etemp: Option<f64>,
+    nn_model: Option<String>,
 ) -> PyResult<Bound<'py, PyDict>> {
     check_replication(replication)?;
     let (calculator, molecule, options) = periodic_setup(
@@ -8927,6 +9575,7 @@ fn static_dielectric<'py>(
         mixer,
         etemp,
     )?;
+    let options = with_nn_model("static_dielectric", nn_model.as_deref(), &molecule, options)?;
     // The same ONE driver the CLI calls (design §11c).
     let source = crate::phonon::dielectric::BornSource::parse(born.as_deref().unwrap_or("model"))
         .map_err(to_py_err)?;
@@ -9011,7 +9660,7 @@ fn static_dielectric<'py>(
 #[pyo3(signature = (numbers, positions, charge = 0, uhf = 0, params = None,
     efield = None, scf_max_cycles = None, scf_energy_tol = None,
     scf_density_tol = None, scf_residual_tol = None, mixer = None, etemp = None,
-    solvent = None, solvent_params = None))]
+    solvent = None, solvent_params = None, cpcmx = None, cpcmx_mode = None, nn_model = None, keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
 #[allow(clippy::too_many_arguments)]
 fn electronic_structure<'py>(
     py: Python<'py>,
@@ -9029,8 +9678,14 @@ fn electronic_structure<'py>(
     etemp: Option<f64>,
     solvent: Option<String>,
     solvent_params: Option<String>,
+    cpcmx: Option<String>,
+    cpcmx_mode: Option<String>,
+    nn_model: Option<String>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let (calculator, molecule, options) = molecular_setup(
+    let (calculator, molecule, options) = property_setup(
         &numbers,
         &positions,
         charge,
@@ -9045,7 +9700,14 @@ fn electronic_structure<'py>(
         etemp,
         solvent,
         solvent_params,
+        cpcmx,
+        cpcmx_mode,
+        Some("electronic_structure"),
+        keep_degenerate_state,
+        saddle_check.clone(),
+        descend_saddle,
     )?;
+    let options = with_nn_model("electronic_structure", nn_model.as_deref(), &molecule, options)?;
     let state = calculator
         .generate_scf_state(&molecule, options.clone())
         .map_err(to_py_err)?;
@@ -9164,7 +9826,7 @@ fn electronic_structure<'py>(
 #[pyo3(signature = (numbers, positions, order, convention = "detraced", origin = None,
     charge = 0, uhf = 0, params = None, efield = None, scf_max_cycles = None,
     scf_energy_tol = None, scf_density_tol = None, scf_residual_tol = None,
-    mixer = None, etemp = None, solvent = None, solvent_params = None))]
+    mixer = None, etemp = None, solvent = None, solvent_params = None, cpcmx = None, cpcmx_mode = None, nn_model = None, keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
 #[allow(clippy::too_many_arguments)]
 fn molecular_multipole<'py>(
     py: Python<'py>,
@@ -9185,9 +9847,15 @@ fn molecular_multipole<'py>(
     etemp: Option<f64>,
     solvent: Option<String>,
     solvent_params: Option<String>,
+    cpcmx: Option<String>,
+    cpcmx_mode: Option<String>,
+    nn_model: Option<String>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     let convention = parse_multipole_convention(convention)?;
-    let (calculator, molecule, options) = molecular_setup(
+    let (calculator, molecule, options) = property_setup(
         &numbers,
         &positions,
         charge,
@@ -9202,7 +9870,14 @@ fn molecular_multipole<'py>(
         etemp,
         solvent,
         solvent_params,
+        cpcmx,
+        cpcmx_mode,
+        Some("molecular_multipole"),
+        keep_degenerate_state,
+        saddle_check.clone(),
+        descend_saddle,
     )?;
+    let options = with_nn_model("molecular_multipole", nn_model.as_deref(), &molecule, options)?;
     let state = calculator
         .generate_scf_state(&molecule, options)
         .map_err(to_py_err)?;
@@ -9244,7 +9919,7 @@ fn molecular_multipole<'py>(
 /// Rank 1 IS the APT (agrees to 1e-16); rank 2 is available in the
 /// `"detraced"` and `"buckingham"` conventions (the stored AES quadrupoles
 /// are traceless, so the raw Cartesian rank-2 derivative is refused rather
-/// than fabricated).
+/// than made up).
 ///
 /// Returns a dict: `order`, `convention`, `origin`, `derivatives` (shape
 /// (3N,) + (3,)*n: `derivatives[3*atom+axis]` is the moment's derivative),
@@ -9253,7 +9928,7 @@ fn molecular_multipole<'py>(
 #[pyo3(signature = (numbers, positions, order, convention = "detraced", origin = None,
     charge = 0, uhf = 0, params = None, scf_max_cycles = None,
     scf_energy_tol = None, scf_density_tol = None, scf_residual_tol = None,
-    mixer = None, etemp = None))]
+    mixer = None, etemp = None, keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
 #[allow(clippy::too_many_arguments)]
 fn multipole_gradient<'py>(
     py: Python<'py>,
@@ -9271,6 +9946,9 @@ fn multipole_gradient<'py>(
     scf_residual_tol: Option<f64>,
     mixer: Option<String>,
     etemp: Option<f64>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     let convention = parse_multipole_convention(convention)?;
     let (calculator, molecule, options) = molecular_setup(
@@ -9288,6 +9966,9 @@ fn multipole_gradient<'py>(
         etemp,
         None,
         None,
+        keep_degenerate_state,
+        saddle_check.clone(),
+        descend_saddle,
     )?;
     let result = crate::multipole::molecular_multipole_gradient(
         &calculator,
@@ -9339,7 +10020,7 @@ fn multipole_gradient<'py>(
     scf_residual_tol = None, mixer = None, etemp = None,
     response_max_iterations = None, response_tolerance = None,
     response_accept_residual = None, response_divergence_factor = None,
-    response_min_denominator = None, response_preconditioner_floor = None))]
+    response_min_denominator = None, response_preconditioner_floor = None, keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
 #[allow(clippy::too_many_arguments)]
 fn orbital_energy_gradients<'py>(
     py: Python<'py>,
@@ -9360,6 +10041,9 @@ fn orbital_energy_gradients<'py>(
     response_divergence_factor: Option<f64>,
     response_min_denominator: Option<f64>,
     response_preconditioner_floor: Option<f64>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     let (calculator, molecule, options) = molecular_setup(
         &numbers,
@@ -9376,6 +10060,9 @@ fn orbital_energy_gradients<'py>(
         etemp,
         None,
         None,
+        keep_degenerate_state,
+        saddle_check.clone(),
+        descend_saddle,
     )?;
     let solver_config = response_solver_config(ResponseSolverOverrides {
         max_iterations: response_max_iterations,
@@ -9429,7 +10116,7 @@ fn orbital_energy_gradients<'py>(
 #[pyfunction]
 #[pyo3(signature = (numbers, positions, charge = 0, uhf = 0, params = None,
     scf_max_cycles = None, scf_energy_tol = None, scf_density_tol = None,
-    scf_residual_tol = None, mixer = None, etemp = None))]
+    scf_residual_tol = None, mixer = None, etemp = None, keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
 #[allow(clippy::too_many_arguments)]
 fn frontier_gap_gradient<'py>(
     py: Python<'py>,
@@ -9444,6 +10131,9 @@ fn frontier_gap_gradient<'py>(
     scf_residual_tol: Option<f64>,
     mixer: Option<String>,
     etemp: Option<f64>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     let (calculator, molecule, options) = molecular_setup(
         &numbers,
@@ -9460,6 +10150,9 @@ fn frontier_gap_gradient<'py>(
         etemp,
         None,
         None,
+        keep_degenerate_state,
+        saddle_check.clone(),
+        descend_saddle,
     )?;
     let result =
         crate::response::orbital_response::frontier_gap_gradient(&calculator, &molecule, &options)
@@ -9546,7 +10239,7 @@ fn matrix_to_array<'py>(
 #[pyo3(signature = (numbers, positions, charge = 0, uhf = 1, params = None,
     efield = None, scf_max_cycles = None, scf_energy_tol = None,
     scf_density_tol = None, scf_residual_tol = None, mixer = None, etemp = None,
-    solvent = None, solvent_params = None))]
+    solvent = None, solvent_params = None, cpcmx = None, cpcmx_mode = None, nn_model = None, keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
 #[allow(clippy::too_many_arguments)]
 fn hyperfine<'py>(
     py: Python<'py>,
@@ -9564,8 +10257,14 @@ fn hyperfine<'py>(
     etemp: Option<f64>,
     solvent: Option<String>,
     solvent_params: Option<String>,
+    cpcmx: Option<String>,
+    cpcmx_mode: Option<String>,
+    nn_model: Option<String>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let (calculator, molecule, options) = molecular_setup(
+    let (calculator, molecule, options) = property_setup(
         &numbers,
         &positions,
         charge,
@@ -9580,7 +10279,14 @@ fn hyperfine<'py>(
         etemp,
         solvent,
         solvent_params,
+        cpcmx,
+        cpcmx_mode,
+        Some("hyperfine"),
+        keep_degenerate_state,
+        saddle_check.clone(),
+        descend_saddle,
     )?;
+    let options = with_nn_model("hyperfine", nn_model.as_deref(), &molecule, options)?;
     let generated = calculator
         .generate_scf_state(&molecule, options)
         .map_err(to_py_err)?;
@@ -9657,16 +10363,20 @@ fn hyperfine<'py>(
 /// `"Unrestricted { alpha_electrons, beta_electrons }"`), `converged`,
 /// `warnings`.
 ///
+/// `cell` (bohr) and `kpoints` select a periodic insulator, reported per
+/// primitive cell.
+///
 /// `uhf` defaults to `0` — a CLOSED SHELL — like every other molecular entry
 /// point here (it used to default to `1`, which made
-/// `magnetizability(numbers, positions)` and `GxTB.get_magnetizability` on
+/// `magnetizability(numbers, positions, keep_degenerate_state)` and `GxTB.get_magnetizability` on
 /// an even-electron molecule describe different systems, and the parity gate
 /// caught it as a multiplicity refusal).
 #[pyfunction]
 #[pyo3(signature = (numbers, positions, charge = 0, uhf = 0, params = None,
     tmag = true, scf_max_cycles = None, scf_energy_tol = None,
     scf_density_tol = None, scf_residual_tol = None, mixer = None, etemp = None,
-    solvent = None, solvent_params = None, efield = None))]
+    solvent = None, solvent_params = None, efield = None,
+    cell = None, kpoints = None, cpcmx = None, cpcmx_mode = None, nn_model = None, keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
 #[allow(clippy::too_many_arguments)]
 fn magnetizability<'py>(
     py: Python<'py>,
@@ -9685,9 +10395,17 @@ fn magnetizability<'py>(
     solvent: Option<String>,
     solvent_params: Option<String>,
     efield: Option<[f64; 3]>,
+    cell: Option<PyReadonlyArray2<'py, f64>>,
+    kpoints: Option<[usize; 3]>,
+    cpcmx: Option<String>,
+    cpcmx_mode: Option<String>,
+    nn_model: Option<String>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     use crate::magnetic::{CM3_PER_MOL_PER_AU, ExchangeAntisym, MagneticModel};
-    let (calculator, molecule, options) = molecular_setup(
+    let (calculator, molecule, options) = property_setup(
         &numbers,
         &positions,
         charge,
@@ -9702,7 +10420,16 @@ fn magnetizability<'py>(
         etemp,
         solvent,
         solvent_params,
+        cpcmx,
+        cpcmx_mode,
+        None,
+        keep_degenerate_state,
+        saddle_check.clone(),
+        descend_saddle,
     )?;
+    let mut options = with_nn_model("magnetizability", nn_model.as_deref(), &molecule, options)?;
+
+    let molecule = on_crystal(molecule, &mut options, cell.as_ref(), kpoints)?;
     let generated = calculator
         .generate_scf_state(&molecule, options.clone())
         .map_err(to_py_err)?;
@@ -9711,13 +10438,15 @@ fn magnetizability<'py>(
     } else {
         MagneticModel::LondonPhaseInheritance
     };
-    let result = crate::magnetic::magnetizability(
+    let mut result = crate::magnetic::magnetizability(
         &generated,
         &options,
         model,
         ExchangeAntisym::TracePairing,
     )
     .map_err(to_py_err)?;
+    crate::magnetic::add_restoring_magnetizability(&calculator, &molecule, &options, &mut result)
+        .map_err(to_py_err)?;
     let isotropic = (result.chi[0][0] + result.chi[1][1] + result.chi[2][2]) / 3.0;
     let out = PyDict::new(py);
     out.set_item("chi", tensor3x3(&result.chi))?;
@@ -9738,13 +10467,117 @@ fn magnetizability<'py>(
     Ok(out)
 }
 
-/// Analytic pure magnetic hypermagnetizability `X(B,B,B,B) = -d^4E/dB^4`.
-/// Gaussian magnetic atomic units; molecular restricted or collinear UHF.
+/// Analytic nuclear derivative `dchi/dR` of the static magnetizability.
+///
+/// `derivative[atom][axis]` is the 3x3 tensor `dchi_ab/dR` in atomic units
+/// per bohr, with the reference, model and conventions of `magnetizability`.
+/// `cell` (bohr) and `kpoints` select a periodic insulator: the value is per
+/// primitive cell, and an atom moves together with its lattice images.
+///
+/// Returns a dict: `derivative` (N,3,3,3), `isotropic` (N,3),
+/// `translation_residual`, `stationarity_residual`, `solve_count`, `model`,
+/// `reference`, `route`, `converged`, `max_residual`, `warnings`.
 #[pyfunction]
 #[pyo3(signature = (numbers, positions, charge = 0, uhf = 0, params = None,
     tmag = true, scf_max_cycles = None, scf_energy_tol = None,
     scf_density_tol = None, scf_residual_tol = None, mixer = None, etemp = None,
-    solvent = None, solvent_params = None))]
+    solvent = None, solvent_params = None, efield = None,
+    cell = None, kpoints = None, cpcmx = None, cpcmx_mode = None, keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
+#[allow(clippy::too_many_arguments)]
+fn magnetizability_gradient<'py>(
+    py: Python<'py>,
+    numbers: PyReadonlyArray1<'py, i64>,
+    positions: PyReadonlyArray2<'py, f64>,
+    charge: i32,
+    uhf: u8,
+    params: Option<String>,
+    tmag: bool,
+    scf_max_cycles: Option<usize>,
+    scf_energy_tol: Option<f64>,
+    scf_density_tol: Option<f64>,
+    scf_residual_tol: Option<f64>,
+    mixer: Option<String>,
+    etemp: Option<f64>,
+    solvent: Option<String>,
+    solvent_params: Option<String>,
+    efield: Option<[f64; 3]>,
+    cell: Option<PyReadonlyArray2<'py, f64>>,
+    kpoints: Option<[usize; 3]>,
+    cpcmx: Option<String>,
+    cpcmx_mode: Option<String>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
+) -> PyResult<Bound<'py, PyDict>> {
+    use crate::magnetic::MagneticModel;
+    let (calculator, molecule, mut options) = property_setup(
+        &numbers,
+        &positions,
+        charge,
+        uhf,
+        params,
+        efield,
+        scf_max_cycles,
+        scf_energy_tol,
+        scf_density_tol,
+        scf_residual_tol,
+        mixer,
+        etemp,
+        solvent,
+        solvent_params,
+        cpcmx,
+        cpcmx_mode,
+        Some("magnetizability_gradient"),
+        keep_degenerate_state,
+        saddle_check.clone(),
+        descend_saddle,
+    )?;
+
+    let molecule = on_crystal(molecule, &mut options, cell.as_ref(), kpoints)?;
+    let generated = calculator
+        .generate_scf_state(&molecule, options.clone())
+        .map_err(to_py_err)?;
+    let model = if tmag {
+        MagneticModel::LondonPhasePlusTmag
+    } else {
+        MagneticModel::LondonPhaseInheritance
+    };
+    let result =
+        crate::magnetic::magnetizability_geometry_gradient(&calculator, &generated, model)
+            .map_err(to_py_err)?;
+    let out = PyDict::new(py);
+    let per_atom: Vec<Vec<Vec<Vec<f64>>>> = result
+        .derivative
+        .chunks(3)
+        .map(|axes| axes.iter().map(tensor3x3).collect())
+        .collect();
+    out.set_item("derivative", per_atom)?;
+    let isotropic: Vec<Vec<f64>> = result.isotropic.iter().map(|x| x.to_vec()).collect();
+    out.set_item("isotropic", isotropic)?;
+    out.set_item("translation_residual", result.translation_residual)?;
+    out.set_item("stationarity_residual", result.stationarity_residual)?;
+    out.set_item("solve_count", result.solve_count)?;
+    out.set_item("model", format!("{:?}", result.model))?;
+    out.set_item("reference", format!("{:?}", result.reference))?;
+    out.set_item("route", result.route)?;
+    set_solve_report(
+        py,
+        Some(&out),
+        Some(result.converged),
+        Some(result.max_cg_residual),
+        &result.warnings,
+    )?;
+    Ok(out)
+}
+
+/// Analytic pure magnetic hypermagnetizability `X(B,B,B,B) = -d^4E/dB^4`.
+/// Gaussian magnetic atomic units; restricted or collinear UHF. `cell` (bohr)
+/// and `kpoints` select a periodic insulator, reported per primitive cell.
+#[pyfunction]
+#[pyo3(signature = (numbers, positions, charge = 0, uhf = 0, params = None,
+    tmag = true, scf_max_cycles = None, scf_energy_tol = None,
+    scf_density_tol = None, scf_residual_tol = None, mixer = None, etemp = None,
+    solvent = None, solvent_params = None, cell = None, kpoints = None, cpcmx = None, cpcmx_mode = None, nn_model = None, keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
 #[allow(clippy::too_many_arguments)]
 fn hypermagnetizability<'py>(
     py: Python<'py>,
@@ -9762,8 +10595,16 @@ fn hypermagnetizability<'py>(
     etemp: Option<f64>,
     solvent: Option<String>,
     solvent_params: Option<String>,
+    cell: Option<PyReadonlyArray2<'py, f64>>,
+    kpoints: Option<[usize; 3]>,
+    cpcmx: Option<String>,
+    cpcmx_mode: Option<String>,
+    nn_model: Option<String>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let (calculator, molecule, options) = molecular_setup(
+    let (calculator, molecule, options) = property_setup(
         &numbers,
         &positions,
         charge,
@@ -9778,7 +10619,16 @@ fn hypermagnetizability<'py>(
         etemp,
         solvent,
         solvent_params,
+        cpcmx,
+        cpcmx_mode,
+        Some("hypermagnetizability"),
+        keep_degenerate_state,
+        saddle_check.clone(),
+        descend_saddle,
     )?;
+    let mut options = with_nn_model("hypermagnetizability", nn_model.as_deref(), &molecule, options)?;
+
+    let molecule = on_crystal(molecule, &mut options, cell.as_ref(), kpoints)?;
     let model = if tmag {
         crate::magnetic::MagneticModel::LondonPhasePlusTmag
     } else {
@@ -9959,7 +10809,7 @@ fn ecd_spectrum<'py>(
 #[pyo3(signature = (numbers, positions, charge = 0, uhf = 0, params = None, origin = None,
     fwhm = 10.0, start = 0.0, stop = 4000.0, points = 2001, profile = "lorentzian",
     scf_max_cycles = None, scf_energy_tol = None, scf_density_tol = None,
-    scf_residual_tol = None, mixer = None, etemp = None, solvent = None, solvent_params = None))]
+    scf_residual_tol = None, mixer = None, etemp = None, solvent = None, solvent_params = None, cpcmx = None, cpcmx_mode = None, keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
 #[allow(clippy::too_many_arguments)]
 fn vcd<'py>(
     py: Python<'py>,
@@ -9982,6 +10832,11 @@ fn vcd<'py>(
     etemp: Option<f64>,
     solvent: Option<String>,
     solvent_params: Option<String>,
+    cpcmx: Option<String>,
+    cpcmx_mode: Option<String>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     let broadening = crate::magnetic::CdBroadening {
         start,
@@ -9991,7 +10846,7 @@ fn vcd<'py>(
         profile: crate::magnetic::CdLineShape::parse(profile).map_err(to_py_err)?,
     };
     broadening.validate().map_err(to_py_err)?;
-    let (calculator, molecule, options) = molecular_setup(
+    let (calculator, molecule, options) = property_setup(
         &numbers,
         &positions,
         charge,
@@ -10006,6 +10861,12 @@ fn vcd<'py>(
         etemp,
         solvent,
         solvent_params,
+        cpcmx,
+        cpcmx_mode,
+        None,
+        keep_degenerate_state,
+        saddle_check.clone(),
+        descend_saddle,
     )?;
     let (built, lines) = capture_solver_warnings(|| {
         crate::magnetic::vibrational_circular_dichroism(
@@ -10130,11 +10991,14 @@ fn vcd<'py>(
 /// `uhf` defaults to `0` — a CLOSED SHELL — like every other molecular entry
 /// point here; a collinear open shell (`uhf > 0`) is assembled per spin
 /// channel (open-shell Cotton-Mouton, landed). It used to default to `1`, which
-/// made `cotton_mouton(numbers, positions)` and `GxTB.get_cotton_mouton`
+/// made `cotton_mouton(numbers, positions, keep_degenerate_state)` and `GxTB.get_cotton_mouton`
 /// describe different systems.
 #[pyfunction]
 #[pyo3(signature = (numbers, positions, charge = 0, uhf = 0, params = None, tmag = true,
-    temperature = None, response_max_iterations = None, response_tolerance = None, response_accept_residual = None, response_divergence_factor = None, response_min_denominator = None, response_preconditioner_floor = None))]
+    temperature = None, response_max_iterations = None, response_tolerance = None, response_accept_residual = None, response_divergence_factor = None, response_min_denominator = None, response_preconditioner_floor = None,
+    efield = None, scf_max_cycles = None, scf_energy_tol = None, scf_density_tol = None,
+    scf_residual_tol = None, mixer = None, etemp = None, solvent = None, solvent_params = None,
+    cpcmx = None, cpcmx_mode = None, nn_model = None, keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
 fn cotton_mouton<'py>(
     py: Python<'py>,
     numbers: PyReadonlyArray1<'py, i64>,
@@ -10150,6 +11014,21 @@ fn cotton_mouton<'py>(
     response_divergence_factor: Option<f64>,
     response_min_denominator: Option<f64>,
     response_preconditioner_floor: Option<f64>,
+    efield: Option<[f64; 3]>,
+    scf_max_cycles: Option<usize>,
+    scf_energy_tol: Option<f64>,
+    scf_density_tol: Option<f64>,
+    scf_residual_tol: Option<f64>,
+    mixer: Option<String>,
+    etemp: Option<f64>,
+    solvent: Option<String>,
+    solvent_params: Option<String>,
+    cpcmx: Option<String>,
+    cpcmx_mode: Option<String>,
+    nn_model: Option<String>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     use crate::magnetic::MagneticModel;
     if let Some(kelvin) = temperature {
@@ -10160,10 +11039,29 @@ fn cotton_mouton<'py>(
             )));
         }
     }
-    let (calculator, molecule, options) = molecular_setup(
-        &numbers, &positions, charge, uhf, params, None, None, None, None, None, None, None, None,
-        None,
+    let (calculator, molecule, options) = property_setup(
+        &numbers,
+        &positions,
+        charge,
+        uhf,
+        params,
+        efield,
+        scf_max_cycles,
+        scf_energy_tol,
+        scf_density_tol,
+        scf_residual_tol,
+        mixer,
+        etemp,
+        solvent,
+        solvent_params,
+        cpcmx,
+        cpcmx_mode,
+        Some("cotton_mouton"),
+        keep_degenerate_state,
+        saddle_check.clone(),
+        descend_saddle,
     )?;
+    let options = with_nn_model("cotton_mouton", nn_model.as_deref(), &molecule, options)?;
     let model = if tmag {
         MagneticModel::LondonPhasePlusTmag
     } else {
@@ -10259,115 +11157,6 @@ fn cotton_mouton<'py>(
     Ok(out)
 }
 
-/// The ROKS reference of an open-shell molecule and its analytic nuclear
-/// gradient (theory §31.2, §31.2a, §31.9; MRSF the ROKS reference and its gradient). `uhf` is the
-/// number of unpaired electrons (>= 1); the reference is the high-spin one.
-/// `etemp` selects the restricted Mermin functional (the energy is then the
-/// free energy); the gas phase, ALPB and NN shifts carry the gradient, and
-/// CPCM-X is a typed refusal for the gradient.
-///
-/// `hessian = true` adds the analytic ROKS Hessian (theory §31.10; molecules,
-/// integer occupations, gas phase — the rest is refused by name).
-///
-/// Returns a dict with: energy (total Eh), energy_electronic,
-/// uhf_energy_electronic, gradient (N, 3) Eh/bohr, n_closed, n_open, cycles,
-/// converged, gradient_max, multiplier_asymmetry, and hessian (None, or
-/// {hessian (3N, 3N) Eh/bohr^2 as computed, frozen (the frozen-(P, W) part),
-/// asymmetry, max_residual}).
-#[pyfunction]
-#[pyo3(signature = (numbers, positions, charge = 0, uhf = 2, params = None, tolerance = 1e-9,
-    scf_max_cycles = None, scf_energy_tol = None, scf_density_tol = None,
-    scf_residual_tol = None, mixer = None, etemp = None, solvent = None, solvent_params = None,
-    hessian = false))]
-#[allow(clippy::too_many_arguments)]
-fn roks<'py>(
-    py: Python<'py>,
-    numbers: PyReadonlyArray1<'py, i64>,
-    positions: PyReadonlyArray2<'py, f64>,
-    charge: i32,
-    uhf: u8,
-    params: Option<String>,
-    tolerance: f64,
-    scf_max_cycles: Option<usize>,
-    scf_energy_tol: Option<f64>,
-    scf_density_tol: Option<f64>,
-    scf_residual_tol: Option<f64>,
-    mixer: Option<String>,
-    etemp: Option<f64>,
-    solvent: Option<String>,
-    solvent_params: Option<String>,
-    hessian: bool,
-) -> PyResult<Bound<'py, PyDict>> {
-    if uhf == 0 {
-        return Err(PyValueError::new_err(
-            "roks needs an open shell (uhf >= 1 unpaired electrons)",
-        ));
-    }
-    let (calculator, molecule, options) = molecular_setup(
-        &numbers,
-        &positions,
-        charge,
-        uhf,
-        params,
-        None,
-        scf_max_cycles,
-        scf_energy_tol,
-        scf_density_tol,
-        scf_residual_tol,
-        mixer,
-        etemp,
-        solvent,
-        solvent_params,
-    )?;
-    let (reference, gradient) = crate::integrals::restricted_open_shell_gradient(
-        &calculator,
-        &molecule,
-        &options,
-        tolerance,
-        crate::integrals::RoksDriver::Both,
-    )
-    .map_err(to_py_err)?;
-    let out = PyDict::new(py);
-    out.set_item("energy", gradient.energy_total)?;
-    out.set_item("energy_electronic", reference.free_energy_electronic)?;
-    out.set_item("uhf_energy_electronic", reference.uhf_energy_electronic)?;
-    let rows: Vec<Vec<f64>> = gradient.gradient.iter().map(|g| g.to_vec()).collect();
-    out.set_item(
-        "gradient",
-        PyArray2::from_vec2(py, &rows).map_err(|err| PyValueError::new_err(err.to_string()))?,
-    )?;
-    out.set_item("n_closed", reference.n_closed)?;
-    out.set_item("n_open", reference.n_open)?;
-    out.set_item("cycles", reference.cycles)?;
-    out.set_item("converged", reference.converged)?;
-    out.set_item("gradient_max", reference.gradient_max)?;
-    out.set_item("multiplier_asymmetry", reference.multiplier_asymmetry)?;
-    if hessian {
-        let result = crate::response::mrsf::hessian::restricted_open_shell_hessian(
-            &calculator,
-            &molecule,
-            &options,
-            tolerance,
-        )
-        .map_err(to_py_err)?;
-        let square = |m: &crate::matrix::Matrix| -> PyResult<Bound<'py, PyArray2<f64>>> {
-            let rows: Vec<Vec<f64>> = (0..m.nrows())
-                .map(|a| (0..m.ncols()).map(|b| m[(a, b)]).collect())
-                .collect();
-            PyArray2::from_vec2(py, &rows).map_err(|err| PyValueError::new_err(err.to_string()))
-        };
-        let entry = PyDict::new(py);
-        entry.set_item("hessian", square(&result.matrix)?)?;
-        entry.set_item("frozen", square(&result.frozen)?)?;
-        entry.set_item("asymmetry", result.asymmetry)?;
-        entry.set_item("max_residual", result.max_residual)?;
-        out.set_item("hessian", entry)?;
-    } else {
-        out.set_item("hessian", py.None())?;
-    }
-    Ok(out)
-}
-
 /// `"S<k>"` / `"T<k>"` (0-based within the channel: S0 is the lowest
 /// singlet, T0 the lowest triplet) as `(channel, root)`.
 fn parse_mrsf_state(label: &str) -> PyResult<(crate::response::mrsf::tda::MrsfChannel, usize)> {
@@ -10390,14 +11179,14 @@ fn parse_mrsf_state(label: &str) -> PyResult<(crate::response::mrsf::tda::MrsfCh
 ///   hessian_state  -- None, or a state label as above: its analytic
 ///                     Hessian (theory §31.10)
 ///
-/// Molecules only. The reference is the M_s = 1 ROKS TRIPLET of the input's
+/// The reference is the M_s = 1 ROKS TRIPLET of the input's
 /// electron count: uhf = 0 (the default) gives a SINGLET input (closed shell
 /// or not; its ground state is S0), uhf = 2 the triplet itself, and both run
 /// on the same triplet; an odd electron count (a doublet or quartet) is
-/// outside MRSF and refused. Cells,
-/// divide and conquer, etemp > 0 and quintets are typed refusals, and the
-/// gradient and the Hessian also refuse solvation and NN shifts; the Hessian
-/// refuses a root within 1e-6 Eh of another root of its channel.
+/// outside MRSF and refused. `efield`, ALPB (`solvent`) and CPCM-X (`cpcmx`)
+/// act on the reference and its derivatives; `cell` runs the states at Γ. A
+/// k mesh (use a supercell), divide and conquer, etemp > 0, NN shifts and
+/// quintets are typed refusals; the Hessian also refuses a root within 1e-6 Eh of another root of its channel.
 ///
 /// Returns a dict with: reference_energy_electronic, input_multiplicity (1
 /// or 3), reference_multiplicity (3), channel (list of
@@ -10415,7 +11204,9 @@ fn parse_mrsf_state(label: &str) -> PyResult<(crate::response::mrsf::tda::MrsfCh
 #[pyfunction]
 #[pyo3(signature = (numbers, positions, charge = 0, uhf = 0, params = None, n_states = 3,
     kernel = None, coupling = None, gradient_state = None, tolerance = None,
-    hessian_state = None))]
+    hessian_state = None, *, cell = None, pbc = None, efield = None, scf_max_cycles = None,
+    scf_energy_tol = None, scf_density_tol = None, scf_residual_tol = None, mixer = None,
+    solvent = None, solvent_params = None, cpcmx = None, cpcmx_mode = None, keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
 #[allow(clippy::too_many_arguments)]
 fn mrsf<'py>(
     py: Python<'py>,
@@ -10430,16 +11221,62 @@ fn mrsf<'py>(
     gradient_state: Option<String>,
     tolerance: Option<f64>,
     hessian_state: Option<String>,
+    cell: Option<PyReadonlyArray2<'py, f64>>,
+    pbc: Option<[bool; 3]>,
+    efield: Option<[f64; 3]>,
+    scf_max_cycles: Option<usize>,
+    scf_energy_tol: Option<f64>,
+    scf_density_tol: Option<f64>,
+    scf_residual_tol: Option<f64>,
+    mixer: Option<String>,
+    solvent: Option<String>,
+    solvent_params: Option<String>,
+    cpcmx: Option<String>,
+    cpcmx_mode: Option<String>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     use crate::response::mrsf::tda::{
         MrsfChannel, MrsfRequest, parse_mrsf_coupling, parse_mrsf_kernel,
     };
     // uhf = 0 (a singlet, run on the triplet of the same electron count) or
     // 2 (the triplet itself): the library maps the singlet (theory §31.1).
-    let (calculator, molecule, options) = molecular_setup(
-        &numbers, &positions, charge, uhf, params, None, None, None, None, None, None, None, None,
+    if cell.is_none() && pbc.is_some() {
+        return Err(PyValueError::new_err("mrsf: pbc= requires cell="));
+    }
+    let (calculator, mut molecule, mut options) = molecular_setup(
+        &numbers,
+        &positions,
+        charge,
+        uhf,
+        params.clone(),
+        efield,
+        scf_max_cycles,
+        scf_energy_tol,
+        scf_density_tol,
+        scf_residual_tol,
+        mixer,
         None,
+        solvent,
+        solvent_params,
+        keep_degenerate_state,
+        saddle_check.clone(),
+        descend_saddle,
     )?;
+    if cpcmx.is_some() || cpcmx_mode.is_some() {
+        apply_cpcmx(
+            &mut options,
+            &resolve_params(params)?,
+            cpcmx.as_deref(),
+            cpcmx_mode.as_deref(),
+        )?;
+    }
+    if let Some(cell) = cell.as_ref() {
+        let periodicity =
+            crate::molecule::Periodicity::new(pbc.unwrap_or([true; 3])).map_err(to_py_err)?;
+        molecule = molecule.with_cell(lattice_from_array_with_periodicity(cell, periodicity)?);
+    }
     let mut request = MrsfRequest {
         n_states,
         ..MrsfRequest::default()
@@ -10645,13 +11482,15 @@ fn mrsf<'py>(
     Ok(out)
 }
 
-/// Isotropic molecular Faraday coefficients with spin conservation.
+/// Isotropic Faraday coefficients with spin conservation, for a molecule or,
+/// with `cell` (bohr) and `kpoints`, per primitive cell of an insulator.
 /// Returns complete TDA or RPA bands, with a fixed collinear spin population.
 #[pyfunction]
 #[pyo3(signature = (numbers, positions, n_states = 5, charge = 0, uhf = 0, params = None,
     scf_max_cycles = None, scf_energy_tol = None, scf_density_tol = None, scf_residual_tol = None,
     mixer = None, etemp = None, solvent = None, solvent_params = None,
-    method = None, tolerance = 1e-6, efield = None, unrestricted = false))]
+    method = None, tolerance = 1e-6, efield = None, unrestricted = false,
+    cell = None, kpoints = None, cpcmx = None, cpcmx_mode = None, nn_model = None, keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
 #[allow(clippy::too_many_arguments)]
 fn mcd<'py>(
     py: Python<'py>,
@@ -10673,6 +11512,14 @@ fn mcd<'py>(
     tolerance: f64,
     efield: Option<[f64; 3]>,
     unrestricted: bool,
+    cell: Option<PyReadonlyArray2<'py, f64>>,
+    kpoints: Option<[usize; 3]>,
+    cpcmx: Option<String>,
+    cpcmx_mode: Option<String>,
+    nn_model: Option<String>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     if uhf == u8::MAX {
         return Err(PyValueError::new_err("uhf+1 must fit the spin multiplicity"));
@@ -10686,7 +11533,7 @@ fn mcd<'py>(
             )));
         }
     };
-    let (calculator, molecule, mut options) = molecular_setup(
+    let (calculator, molecule, options) = property_setup(
         &numbers,
         &positions,
         charge,
@@ -10701,7 +11548,16 @@ fn mcd<'py>(
         etemp,
         solvent,
         solvent_params,
+        cpcmx,
+        cpcmx_mode,
+        Some("mcd"),
+        keep_degenerate_state,
+        saddle_check.clone(),
+        descend_saddle,
     )?;
+    let mut options = with_nn_model("mcd", nn_model.as_deref(), &molecule, options)?;
+
+    let molecule = on_crystal(molecule, &mut options, cell.as_ref(), kpoints)?;
     options.force_unrestricted = unrestricted;
     let td = crate::TdOptions {
         n_states,
@@ -10735,12 +11591,14 @@ fn mcd<'py>(
     Ok(result)
 }
 
-/// Length-gauge ECD from the molecular pair-midpoint London spin-conserving RPA.
+/// Length-gauge ECD from the London spin-conserving RPA or TDA, for a molecule
+/// or, with `cell` (bohr) and `kpoints`, per primitive cell of an insulator.
 #[pyfunction]
 #[pyo3(signature = (numbers, positions, n_states = 5, method = None, charge = 0, uhf = 0,
     params = None, scf_max_cycles = None, scf_energy_tol = None, scf_density_tol = None,
     scf_residual_tol = None, mixer = None, etemp = None, solvent = None, solvent_params = None,
-    tolerance = 1e-6, efield = None, unrestricted = false, phase_model = "pair-midpoint"))]
+    tolerance = 1e-6, efield = None, unrestricted = false, phase_model = "pair-midpoint",
+    cell = None, kpoints = None, cpcmx = None, cpcmx_mode = None, nn_model = None, keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
 fn td_ecd_giao<'py>(
     py: Python<'py>,
     numbers: PyReadonlyArray1<'py, i64>,
@@ -10762,6 +11620,14 @@ fn td_ecd_giao<'py>(
     efield: Option<[f64; 3]>,
     unrestricted: bool,
     phase_model: &str,
+    cell: Option<PyReadonlyArray2<'py, f64>>,
+    kpoints: Option<[usize; 3]>,
+    cpcmx: Option<String>,
+    cpcmx_mode: Option<String>,
+    nn_model: Option<String>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     use crate::magnetic::field::LondonPhaseModel;
     use crate::response::{TdMethod, TdOptions, TdSpin};
@@ -10794,10 +11660,30 @@ fn td_ecd_giao<'py>(
         tolerance,
         ..Default::default()
     };
-    let (calculator, molecule, mut scf) = molecular_setup(
-        &numbers, &positions, charge, uhf, params, efield, scf_max_cycles,
-        scf_energy_tol, scf_density_tol, scf_residual_tol, mixer, etemp, solvent, solvent_params,
+    let (calculator, molecule, scf) = property_setup(
+        &numbers,
+        &positions,
+        charge,
+        uhf,
+        params,
+        efield,
+        scf_max_cycles,
+        scf_energy_tol,
+        scf_density_tol,
+        scf_residual_tol,
+        mixer,
+        etemp,
+        solvent,
+        solvent_params,
+        cpcmx,
+        cpcmx_mode,
+        Some("td_ecd_giao"),
+        keep_degenerate_state,
+        saddle_check.clone(),
+        descend_saddle,
     )?;
+    let mut scf = with_nn_model("td_ecd_giao", nn_model.as_deref(), &molecule, scf)?;
+    let molecule = on_crystal(molecule, &mut scf, cell.as_ref(), kpoints)?;
     scf.force_unrestricted = unrestricted;
     let (solution, warnings) = capture_solver_warnings(|| {
         crate::magnetic::td_ecd_giao_with_phase(&calculator, &molecule, &scf, &td, phase)
@@ -10814,6 +11700,7 @@ fn td_ecd_giao<'py>(
         data.set_item("magnetic_vertex", line.magnetic_vertex)?;
         data.set_item("rotatory_length_giao", line.rotatory_length_giao)?;
         data.set_item("rotatory_length_giao_cgs", line.rotatory_length_giao_cgs)?;
+        data.set_item("rotatory_derivative", line.rotatory_derivative)?;
         states.append(data)?;
     }
     out.set_item("states", states)?;
@@ -10859,7 +11746,7 @@ fn td_ecd_giao<'py>(
     zeta = None, provenance = None, model = None, efield = None,
     scf_max_cycles = None, scf_energy_tol = None, scf_density_tol = None,
     scf_residual_tol = None, mixer = None, etemp = None, solvent = None,
-    solvent_params = None))]
+    solvent_params = None, cpcmx = None, cpcmx_mode = None, keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
 #[allow(clippy::too_many_arguments)]
 fn spin_orbit<'py>(
     py: Python<'py>,
@@ -10880,11 +11767,16 @@ fn spin_orbit<'py>(
     etemp: Option<f64>,
     solvent: Option<String>,
     solvent_params: Option<String>,
+    cpcmx: Option<String>,
+    cpcmx_mode: Option<String>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     // The zeta source, resolved BEFORE the SCF and by the same rule the CLI
     // applies: exactly one of a table and a model.
     let zeta_model = zeta_model_from_python("spin_orbit", zeta, provenance, model)?;
-    let (calculator, molecule, options) = molecular_setup(
+    let (calculator, molecule, options) = property_setup(
         &numbers,
         &positions,
         charge,
@@ -10899,6 +11791,12 @@ fn spin_orbit<'py>(
         etemp,
         solvent,
         solvent_params,
+        cpcmx,
+        cpcmx_mode,
+        Some("spin_orbit"),
+        keep_degenerate_state,
+        saddle_check.clone(),
+        descend_saddle,
     )?;
     let (solved, lines) = capture_solver_warnings(|| {
         let mut generated = calculator.generate_scf_state(&molecule, options.clone())?;
@@ -10976,7 +11874,7 @@ fn spin_orbit<'py>(
 #[pyo3(signature = (numbers, positions, charge = 0, uhf = 0, params = None, zeta = None,
     provenance = None, model = None, tmag = true, scf_max_cycles = None,
     scf_energy_tol = None, scf_density_tol = None, scf_residual_tol = None, mixer = None,
-    etemp = None, solvent = None, solvent_params = None))]
+    etemp = None, solvent = None, solvent_params = None, cpcmx = None, cpcmx_mode = None, keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
 #[allow(clippy::too_many_arguments)]
 fn g_tensor<'py>(
     py: Python<'py>,
@@ -10997,6 +11895,11 @@ fn g_tensor<'py>(
     etemp: Option<f64>,
     solvent: Option<String>,
     solvent_params: Option<String>,
+    cpcmx: Option<String>,
+    cpcmx_mode: Option<String>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     use crate::magnetic::MagneticModel;
     let zeta_model = zeta_model_from_python("g_tensor", zeta, provenance, model)?;
@@ -11005,7 +11908,7 @@ fn g_tensor<'py>(
     } else {
         MagneticModel::LondonPhaseInheritance
     };
-    let (calculator, molecule, options) = molecular_setup(
+    let (calculator, molecule, options) = property_setup(
         &numbers,
         &positions,
         charge,
@@ -11020,6 +11923,12 @@ fn g_tensor<'py>(
         etemp,
         solvent,
         solvent_params,
+        cpcmx,
+        cpcmx_mode,
+        Some("g_tensor"),
+        keep_degenerate_state,
+        saddle_check.clone(),
+        descend_saddle,
     )?;
     let (solved, lines) = capture_solver_warnings(|| {
         let generated = calculator.generate_scf_state(&molecule, options.clone())?;
@@ -11087,7 +11996,7 @@ fn g_tensor<'py>(
 #[pyo3(signature = (numbers, positions, charge = 0, uhf = 0, params = None, zeta = None,
     provenance = None, model = None, tmag = true, scf_max_cycles = None,
     scf_energy_tol = None, scf_density_tol = None, scf_residual_tol = None, mixer = None,
-    etemp = None, solvent = None, solvent_params = None))]
+    etemp = None, solvent = None, solvent_params = None, cpcmx = None, cpcmx_mode = None, nn_model = None, keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
 #[allow(clippy::too_many_arguments)]
 fn magnetoelectric<'py>(
     py: Python<'py>,
@@ -11108,6 +12017,12 @@ fn magnetoelectric<'py>(
     etemp: Option<f64>,
     solvent: Option<String>,
     solvent_params: Option<String>,
+    cpcmx: Option<String>,
+    cpcmx_mode: Option<String>,
+    nn_model: Option<String>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     use crate::magnetic::MagneticModel;
     let zeta_model = zeta_model_from_python("magnetoelectric", zeta, provenance, model)?;
@@ -11116,7 +12031,7 @@ fn magnetoelectric<'py>(
     } else {
         MagneticModel::LondonPhaseInheritance
     };
-    let (calculator, molecule, options) = molecular_setup(
+    let (calculator, molecule, options) = property_setup(
         &numbers,
         &positions,
         charge,
@@ -11131,7 +12046,14 @@ fn magnetoelectric<'py>(
         etemp,
         solvent,
         solvent_params,
+        cpcmx,
+        cpcmx_mode,
+        Some("magnetoelectric"),
+        keep_degenerate_state,
+        saddle_check.clone(),
+        descend_saddle,
     )?;
+    let options = with_nn_model("magnetoelectric", nn_model.as_deref(), &molecule, options)?;
     let (solved, lines) = capture_solver_warnings(|| {
         let mut generated = calculator.generate_scf_state(&molecule, options.clone())?;
         crate::spin::magnetoelectric_response(
@@ -11195,7 +12117,7 @@ fn magnetoelectric<'py>(
 #[pyo3(signature = (numbers, positions, omegas, origin = None, near_resonance_window = 1.0e-2,
     charge = 0, uhf = 0, params = None, scf_max_cycles = None, scf_energy_tol = None,
     scf_density_tol = None, scf_residual_tol = None, mixer = None, etemp = None,
-    solvent = None, solvent_params = None))]
+    solvent = None, solvent_params = None, cpcmx = None, cpcmx_mode = None, nn_model = None, keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
 #[allow(clippy::too_many_arguments)]
 fn optical_activity<'py>(
     py: Python<'py>,
@@ -11215,13 +12137,19 @@ fn optical_activity<'py>(
     etemp: Option<f64>,
     solvent: Option<String>,
     solvent_params: Option<String>,
+    cpcmx: Option<String>,
+    cpcmx_mode: Option<String>,
+    nn_model: Option<String>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<Vec<Bound<'py, PyDict>>> {
     if omegas.is_empty() {
         return Err(PyValueError::new_err(
             "optical_activity: pass at least one frequency (Eh) in `omegas`",
         ));
     }
-    let (calculator, molecule, options) = molecular_setup(
+    let (calculator, molecule, options) = property_setup(
         &numbers,
         &positions,
         charge,
@@ -11236,7 +12164,14 @@ fn optical_activity<'py>(
         etemp,
         solvent,
         solvent_params,
+        cpcmx,
+        cpcmx_mode,
+        Some("optical_activity"),
+        keep_degenerate_state,
+        saddle_check.clone(),
+        descend_saddle,
     )?;
+    let options = with_nn_model("optical_activity", nn_model.as_deref(), &molecule, options)?;
     let dynamic = crate::response::dynamic_polarizability::DynamicPolarizabilityOptions {
         near_resonance_window,
         ..Default::default()
@@ -11295,7 +12230,7 @@ fn optical_activity<'py>(
 #[pyo3(signature = (numbers, positions, omega, origin = None, near_resonance_window = 1.0e-2,
     charge = 0, uhf = 0, params = None, scf_max_cycles = None, scf_energy_tol = None,
     scf_density_tol = None, scf_residual_tol = None, mixer = None, etemp = None,
-    solvent = None, solvent_params = None))]
+    solvent = None, solvent_params = None, cpcmx = None, cpcmx_mode = None, keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
 #[allow(clippy::too_many_arguments)]
 fn roa<'py>(
     py: Python<'py>,
@@ -11315,8 +12250,13 @@ fn roa<'py>(
     etemp: Option<f64>,
     solvent: Option<String>,
     solvent_params: Option<String>,
+    cpcmx: Option<String>,
+    cpcmx_mode: Option<String>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let (calculator, molecule, options) = molecular_setup(
+    let (calculator, molecule, options) = property_setup(
         &numbers,
         &positions,
         charge,
@@ -11331,6 +12271,12 @@ fn roa<'py>(
         etemp,
         solvent,
         solvent_params,
+        cpcmx,
+        cpcmx_mode,
+        Some("roa"),
+        keep_degenerate_state,
+        saddle_check.clone(),
+        descend_saddle,
     )?;
     let dynamic = crate::response::dynamic_polarizability::DynamicPolarizabilityOptions {
         near_resonance_window,
@@ -11448,7 +12394,7 @@ fn roa<'py>(
     uhf = 0, params = None, zeta = None, provenance = None, model = None,
     scf_max_cycles = None, scf_energy_tol = None, scf_density_tol = None,
     scf_residual_tol = None, mixer = None, etemp = None, solvent = None,
-    solvent_params = None))]
+    solvent_params = None, cpcmx = None, cpcmx_mode = None, keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
 #[allow(clippy::too_many_arguments)]
 fn magneto_optical<'py>(
     py: Python<'py>,
@@ -11470,6 +12416,11 @@ fn magneto_optical<'py>(
     etemp: Option<f64>,
     solvent: Option<String>,
     solvent_params: Option<String>,
+    cpcmx: Option<String>,
+    cpcmx_mode: Option<String>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<Vec<Bound<'py, PyDict>>> {
     if omegas.is_empty() {
         return Err(PyValueError::new_err(
@@ -11477,7 +12428,7 @@ fn magneto_optical<'py>(
         ));
     }
     let zeta_model = zeta_model_from_python("magneto_optical", zeta, provenance, model)?;
-    let (calculator, molecule, options) = molecular_setup(
+    let (calculator, molecule, options) = property_setup(
         &numbers,
         &positions,
         charge,
@@ -11492,6 +12443,12 @@ fn magneto_optical<'py>(
         etemp,
         solvent,
         solvent_params,
+        cpcmx,
+        cpcmx_mode,
+        Some("magneto_optical"),
+        keep_degenerate_state,
+        saddle_check.clone(),
+        descend_saddle,
     )?;
     let dynamic = crate::response::dynamic_polarizability::DynamicPolarizabilityOptions {
         near_resonance_window,
@@ -11568,7 +12525,7 @@ fn magneto_optical<'py>(
     scf_max_cycles = None, scf_energy_tol = None, scf_density_tol = None,
     scf_residual_tol = None, mixer = None, etemp = None, solvent = None,
     solvent_params = None, spinor_scf_max_cycles = None, response_max_iterations = None,
-    response_tolerance = None))]
+    response_tolerance = None, cpcmx = None, cpcmx_mode = None, keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
 #[allow(clippy::too_many_arguments)]
 fn spinor_dynamic_polarizability<'py>(
     py: Python<'py>,
@@ -11593,6 +12550,11 @@ fn spinor_dynamic_polarizability<'py>(
     spinor_scf_max_cycles: Option<usize>,
     response_max_iterations: Option<usize>,
     response_tolerance: Option<f64>,
+    cpcmx: Option<String>,
+    cpcmx_mode: Option<String>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<Vec<Bound<'py, PyDict>>> {
     if omegas.is_empty() {
         return Err(PyValueError::new_err(
@@ -11613,7 +12575,7 @@ fn spinor_dynamic_polarizability<'py>(
     })?;
     let zeta_model =
         zeta_model_from_python("spinor_dynamic_polarizability", zeta, provenance, model)?;
-    let (calculator, molecule, options) = molecular_setup(
+    let (calculator, molecule, options) = property_setup(
         &numbers,
         &positions,
         charge,
@@ -11628,6 +12590,12 @@ fn spinor_dynamic_polarizability<'py>(
         etemp,
         solvent,
         solvent_params,
+        cpcmx,
+        cpcmx_mode,
+        Some("spinor_dynamic_polarizability"),
+        keep_degenerate_state,
+        saddle_check.clone(),
+        descend_saddle,
     )?;
     let dynamic = crate::response::dynamic_polarizability::DynamicPolarizabilityOptions {
         near_resonance_window,
@@ -11702,7 +12670,7 @@ fn spinor_dynamic_polarizability<'py>(
 #[pyo3(signature = (numbers, positions, site_a, site_b, uhf, unpaired = None, charge = 0,
     params = None, scf_max_cycles = None, scf_energy_tol = None, scf_density_tol = None,
     scf_residual_tol = None, mixer = None, etemp = None, solvent = None,
-    solvent_params = None))]
+    solvent_params = None, cpcmx = None, cpcmx_mode = None, keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
 #[allow(clippy::too_many_arguments)]
 fn broken_symmetry_exchange<'py>(
     py: Python<'py>,
@@ -11722,8 +12690,13 @@ fn broken_symmetry_exchange<'py>(
     etemp: Option<f64>,
     solvent: Option<String>,
     solvent_params: Option<String>,
+    cpcmx: Option<String>,
+    cpcmx_mode: Option<String>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let (calculator, molecule, options) = molecular_setup(
+    let (calculator, molecule, options) = property_setup(
         &numbers,
         &positions,
         charge,
@@ -11738,6 +12711,12 @@ fn broken_symmetry_exchange<'py>(
         etemp,
         solvent,
         solvent_params,
+        cpcmx,
+        cpcmx_mode,
+        None,
+        keep_degenerate_state,
+        saddle_check.clone(),
+        descend_saddle,
     )?;
     let result = crate::spin::broken_symmetry_exchange(
         &calculator,
@@ -12139,7 +13118,7 @@ fn dmi<'py>(
     zeta = None, provenance = None, model = None, efield = None,
     scf_max_cycles = None, scf_energy_tol = None, scf_density_tol = None,
     scf_residual_tol = None, mixer = None, etemp = None, solvent = None,
-    solvent_params = None))]
+    solvent_params = None, cpcmx = None, cpcmx_mode = None, keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
 #[allow(clippy::too_many_arguments)]
 fn magnetic_anisotropy<'py>(
     py: Python<'py>,
@@ -12161,9 +13140,14 @@ fn magnetic_anisotropy<'py>(
     etemp: Option<f64>,
     solvent: Option<String>,
     solvent_params: Option<String>,
+    cpcmx: Option<String>,
+    cpcmx_mode: Option<String>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     let zeta_model = zeta_model_from_python("magnetic_anisotropy", zeta, provenance, model)?;
-    let (calculator, molecule, options) = molecular_setup(
+    let (calculator, molecule, options) = property_setup(
         &numbers,
         &positions,
         charge,
@@ -12178,6 +13162,12 @@ fn magnetic_anisotropy<'py>(
         etemp,
         solvent,
         solvent_params,
+        cpcmx,
+        cpcmx_mode,
+        Some("magnetic_anisotropy"),
+        keep_degenerate_state,
+        saddle_check.clone(),
+        descend_saddle,
     )?;
     let (solved, lines) = capture_solver_warnings(|| {
         let mut generated = calculator.generate_scf_state(&molecule, options.clone())?;
@@ -12265,7 +13255,7 @@ fn magnetic_anisotropy<'py>(
     efield = None, scf_max_cycles = None, scf_energy_tol = None,
     scf_density_tol = None, scf_residual_tol = None, mixer = None, etemp = None,
     solvent = None, solvent_params = None, zeeman_gap = 0.0,
-    polish_max_cycles = None, response_max_iterations = None))]
+    polish_max_cycles = None, response_max_iterations = None, cpcmx = None, cpcmx_mode = None, keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
 #[allow(clippy::too_many_arguments)]
 fn magnon<'py>(
     py: Python<'py>,
@@ -12286,8 +13276,13 @@ fn magnon<'py>(
     zeeman_gap: f64,
     polish_max_cycles: Option<usize>,
     response_max_iterations: Option<usize>,
+    cpcmx: Option<String>,
+    cpcmx_mode: Option<String>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let (calculator, molecule, options) = molecular_setup(
+    let (calculator, molecule, options) = property_setup(
         &numbers,
         &positions,
         charge,
@@ -12302,6 +13297,12 @@ fn magnon<'py>(
         etemp,
         solvent,
         solvent_params,
+        cpcmx,
+        cpcmx_mode,
+        Some("magnon"),
+        keep_degenerate_state,
+        saddle_check.clone(),
+        descend_saddle,
     )?;
     if molecule.cell().is_some() {
         return Err(to_py_err(crate::GxtbError::NotImplemented {
@@ -12369,23 +13370,25 @@ fn magnon<'py>(
 ///
 /// Report-only by default (`follow_unstable=False`): internal-real,
 /// external-spin and external-complex channels on a restricted reference,
-/// unrestricted-internal on UHF. With `follow_unstable=True`, every unstable
-/// channel is descended (rotated guess + re-converged SCF, energy drop
-/// enforced) up to `max_descents` times and the trajectory is reported.
-/// Molecular and Γ-point cells; a complex instability is a typed refusal
-/// (a real SCF cannot follow it).
+/// unrestricted-internal, external-complex and external-generalized on UHF.
+/// With `follow_unstable=True`, every unstable internal channel is descended
+/// (rotated guess + re-converged SCF, energy drop enforced) up to
+/// `max_descents` times and the trajectory is reported. `follow_external=True`
+/// does the same and then follows the lowest external instability into the
+/// spinor SCF. Molecular and Γ-point cells.
 ///
 /// Returns a dict: `stable` (bool), `unrestricted` (bool), `stabilized`
 /// (bool), `channels` (list of {channel, lowest, verdict, resolution,
-/// dominant, converged, max_residual, warnings}), `descents` (list of
-/// {channel, eigenvalue, theta, energy_before, energy_after}),
+/// dominant, rotation_residual, converged, max_residual, warnings}),
+/// `descents` (list of {channel, eigenvalue, theta, energy_before,
+/// energy_after}), `generalized` (the spinor solution or None),
 /// plus the design §2.2 report (`converged`, `max_residual`, `warnings`).
 #[pyfunction]
 #[pyo3(signature = (numbers, positions, charge = 0, uhf = 0, params = None,
     efield = None, cell = None, scf_max_cycles = None, scf_energy_tol = None,
     scf_density_tol = None, scf_residual_tol = None, mixer = None, etemp = None,
     solvent = None, solvent_params = None, follow_unstable = false, max_descents = None,
-    step_angle = None, tolerance = None, kpoints = None))]
+    step_angle = None, tolerance = None, kpoints = None, follow_external = false, cpcmx = None, cpcmx_mode = None, nn_model = None, keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
 #[allow(clippy::too_many_arguments)]
 fn stability<'py>(
     py: Python<'py>,
@@ -12409,11 +13412,18 @@ fn stability<'py>(
     step_angle: Option<f64>,
     tolerance: Option<f64>,
     kpoints: Option<[usize; 3]>,
+    follow_external: bool,
+    cpcmx: Option<String>,
+    cpcmx_mode: Option<String>,
+    nn_model: Option<String>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     use crate::response::stability::{
         StabilityOptions, StabilizeOptions, StabilizeReport, stability_from_state, stabilize,
     };
-    let (calculator, molecule, options) = molecular_setup(
+    let (calculator, molecule, options) = property_setup(
         &numbers,
         &positions,
         charge,
@@ -12428,7 +13438,14 @@ fn stability<'py>(
         etemp,
         solvent,
         solvent_params,
+        cpcmx,
+        cpcmx_mode,
+        None,
+        keep_degenerate_state,
+        saddle_check.clone(),
+        descend_saddle,
     )?;
+    let options = with_nn_model("stability", nn_model.as_deref(), &molecule, options)?;
     let molecule = match cell {
         Some(cell_view) => {
             let view = cell_view.as_array();
@@ -12464,9 +13481,10 @@ fn stability<'py>(
     }
     // Report-only unless asked: following re-converges the SCF, so it is
     // behind the flag on every surface.
-    let report = if follow_unstable {
+    let report = if follow_unstable || follow_external {
         let mut stab_options = StabilizeOptions {
             analysis: analysis_options,
+            follow_external,
             ..StabilizeOptions::default()
         };
         if let Some(n) = max_descents {
@@ -12488,6 +13506,7 @@ fn stability<'py>(
             initial: analysis.clone(),
             descents: Vec::new(),
             final_analysis: analysis.clone(),
+            generalized: None,
             stabilized: analysis.stable,
             converged: analysis.converged,
             warnings: analysis.warnings.clone(),
@@ -12519,9 +13538,18 @@ fn stability<'py>(
             item.set_item("from", d.from)?;
             item.set_item("to", d.to)?;
             item.set_item("amplitude", d.amplitude)?;
+            item.set_item(
+                "spin",
+                match d.channel {
+                    crate::response::SpinChannel::Restricted => "restricted",
+                    crate::response::SpinChannel::Alpha => "alpha",
+                    crate::response::SpinChannel::Beta => "beta",
+                },
+            )?;
             dominant.append(item)?;
         }
         entry.set_item("dominant", dominant)?;
+        entry.set_item("rotation_residual", rep.rotation_residual)?;
         entry.set_item("warnings", rep.warnings.clone())?;
         channels.append(entry)?;
     }
@@ -12537,6 +13565,38 @@ fn stability<'py>(
         descents.append(item)?;
     }
     out.set_item("descents", descents)?;
+    let generalized = match &report.generalized {
+        Some(solution) => {
+            let item = PyDict::new(py);
+            item.set_item("channel", solution.channel.id())?;
+            item.set_item("eigenvalue", solution.eigenvalue)?;
+            item.set_item("theta", solution.theta)?;
+            item.set_item("energy_before", solution.energy_before)?;
+            item.set_item("energy_after", solution.energy_after)?;
+            item.set_item("spin_squared", solution.spin_squared)?;
+            item.set_item(
+                "atomic_moments",
+                solution
+                    .atomic_moments
+                    .iter()
+                    .map(|moment| moment.to_vec())
+                    .collect::<Vec<_>>(),
+            )?;
+            item.set_item(
+                "imaginary_density_max_abs",
+                solution.imaginary_density_max_abs,
+            )?;
+            item.set_item(
+                "orbital_energies",
+                solution.spinor.orbital_energies.clone(),
+            )?;
+            item.set_item("cycles", solution.spinor.cycles)?;
+            item.set_item("converged", solution.converged)?;
+            Some(item)
+        }
+        None => None,
+    };
+    out.set_item("generalized", generalized)?;
     set_solve_report(
         py,
         Some(&out),
@@ -12616,6 +13676,20 @@ fn run_bands_dos<'py>(
         band_options,
     )
     .map_err(to_py_err)?;
+    let out = band_channel_dict(py, &report)?;
+    out.set_item(
+        "beta",
+        report.beta.as_ref().map(|beta| band_channel_dict(py, beta)).transpose()?,
+    )?;
+    set_report_log(&out, &report.messages, &report.warnings)?;
+    Ok(out)
+}
+
+/// One spin channel of a band report (or a closed shell).
+fn band_channel_dict<'py>(
+    py: Python<'py>,
+    report: &crate::periodic::band_report::BandsDosReport,
+) -> PyResult<Bound<'py, PyDict>> {
     let out = PyDict::new(py);
     out.set_item("kpoint_grid", report.kpoint_grid.to_vec())?;
     out.set_item("fermi_level", report.fermi_level)?;
@@ -12675,7 +13749,6 @@ fn run_bands_dos<'py>(
         }
         None => out.set_item("dos", py.None())?,
     }
-    set_report_log(&out, &report.messages, &report.warnings)?;
     Ok(out)
 }
 
@@ -12692,7 +13765,10 @@ fn run_bands_dos<'py>(
 /// sampled grid; NEGATIVE means bands cross E_F), `kpoints_fractional`,
 /// `kpoint_weights`, `scf_band_energies`, `band_path` ({spec, distances,
 /// kpoints_cartesian, kpoints_fractional, energies, ticks}), `dos` (None),
-/// `messages`, `warnings`.
+/// `beta`, `messages`, `warnings`. With `uhf` > 0 (unpaired electrons per
+/// primitive cell) every key but the last two describes the alpha channel and
+/// `beta` is a dict of the same keys for the beta channel; otherwise `beta` is
+/// None.
 #[pyfunction]
 #[pyo3(signature = (numbers, positions, cell, path, kpoints = [2, 2, 2],
     points_per_segment = None, save = None, charge = 0, uhf = 0, params = None,
@@ -12829,7 +13905,7 @@ fn dos<'py>(
 #[pyo3(signature = (numbers, positions, path, charge = 0, uhf = 0, params = None,
     efield = None, scf_max_cycles = None, scf_energy_tol = None,
     scf_density_tol = None, scf_residual_tol = None, mixer = None, etemp = None,
-    solvent = None, solvent_params = None))]
+    solvent = None, solvent_params = None, cpcmx = None, cpcmx_mode = None, keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
 #[allow(clippy::too_many_arguments)]
 fn write_molden(
     numbers: PyReadonlyArray1<'_, i64>,
@@ -12847,8 +13923,13 @@ fn write_molden(
     etemp: Option<f64>,
     solvent: Option<String>,
     solvent_params: Option<String>,
+    cpcmx: Option<String>,
+    cpcmx_mode: Option<String>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<String> {
-    let (calculator, molecule, options) = molecular_setup(
+    let (calculator, molecule, options) = property_setup(
         &numbers,
         &positions,
         charge,
@@ -12863,6 +13944,12 @@ fn write_molden(
         etemp,
         solvent,
         solvent_params,
+        cpcmx,
+        cpcmx_mode,
+        Some("write_molden"),
+        keep_degenerate_state,
+        saddle_check.clone(),
+        descend_saddle,
     )?;
     let generated = calculator
         .generate_scf_state(&molecule, options.clone())
@@ -12896,11 +13983,9 @@ fn write_molden(
 /// Raw response derivatives: `U^F`, `dP/dF` and (when available) `dP/dR`.
 /// Molecular only (the field coupling uses the position operator).
 ///
-/// `dP/dR` is WITHHELD, with the reason in `messages`, under an NN model (the
-/// `d(shift)/dR` chain is not in this pipeline, so it would disagree with the
-/// consistent forces) and for open shells (the UCPHF geometry-response export
-/// is deferred). `U^F` / `dP/dF` are exact under an NN model: the shifts do not
-/// depend on the field.
+/// `dP/dR` is WITHHELD, with the reason in `messages`, for open shells (the
+/// UCPHF geometry-response export is deferred). With `nn_model` it carries the
+/// derivative of the network's shifts.
 ///
 /// Returns a dict: `polarizability` (3, 3), `isotropic`, `dp_dfield`
 /// (3, nao, nao), `u_restricted` / `u_alpha` / `u_beta` (3, nocc, nvirt or
@@ -12910,7 +13995,7 @@ fn write_molden(
 #[pyo3(signature = (numbers, positions, charge = 0, uhf = 0, params = None,
     save_prefix = None, nn_model = None, efield = None, scf_max_cycles = None,
     scf_energy_tol = None, scf_density_tol = None, scf_residual_tol = None,
-    mixer = None, etemp = None, solvent = None, solvent_params = None))]
+    mixer = None, etemp = None, solvent = None, solvent_params = None, cpcmx = None, cpcmx_mode = None, keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
 #[allow(clippy::too_many_arguments)]
 fn response_derivatives<'py>(
     py: Python<'py>,
@@ -12930,8 +14015,13 @@ fn response_derivatives<'py>(
     etemp: Option<f64>,
     solvent: Option<String>,
     solvent_params: Option<String>,
+    cpcmx: Option<String>,
+    cpcmx_mode: Option<String>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let (calculator, molecule, mut options) = molecular_setup(
+    let (calculator, molecule, options) = property_setup(
         &numbers,
         &positions,
         charge,
@@ -12946,20 +14036,17 @@ fn response_derivatives<'py>(
         etemp,
         solvent,
         solvent_params,
+        cpcmx,
+        cpcmx_mode,
+        Some("response_derivatives"),
+        keep_degenerate_state,
+        saddle_check.clone(),
+        descend_saddle,
     )?;
-    let model = load_nn_model(nn_model.as_deref())?;
-    if let Some(model) = model.as_ref() {
-        crate::nn::install_shifts(model, &molecule, &mut options).map_err(to_py_err)?;
-    }
+    let options = with_nn_model("response_derivatives", nn_model.as_deref(), &molecule, options)?;
     let prefix = save_prefix.as_ref().map(std::path::Path::new);
     let (built, solver_lines) = capture_solver_warnings(|| {
-        crate::response::derivatives::response_derivatives(
-            &calculator,
-            &molecule,
-            &options,
-            prefix,
-            model.is_some(),
-        )
+        crate::response::derivatives::response_derivatives(&calculator, &molecule, &options, prefix)
     });
     let report = built.map_err(to_py_err)?;
     let out = PyDict::new(py);
@@ -13037,7 +14124,7 @@ fn response_derivatives<'py>(
     preset = None, central_angstrom = None, buffer_angstrom = None,
     smooth = None, efield = None, scf_max_cycles = None, scf_energy_tol = None,
     scf_density_tol = None, scf_residual_tol = None, mixer = None, etemp = None,
-    solvent = None, solvent_params = None))]
+    solvent = None, solvent_params = None, cpcmx = None, cpcmx_mode = None, keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
 #[allow(clippy::too_many_arguments)]
 fn divide_conquer<'py>(
     py: Python<'py>,
@@ -13059,12 +14146,17 @@ fn divide_conquer<'py>(
     etemp: Option<f64>,
     solvent: Option<String>,
     solvent_params: Option<String>,
+    cpcmx: Option<String>,
+    cpcmx_mode: Option<String>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     // `etemp` reaches the SCF options in Kelvin like everywhere else in this
     // module; DC additionally needs the SAME temperature as its global filling
     // temperature (Hartree), which is what `dc_report` takes.
     let electronic_kt = etemp.map(|kelvin| kelvin * crate::scf::KT_PER_KELVIN);
-    let (calculator, molecule, mut options) = molecular_setup(
+    let (calculator, molecule, mut options) = property_setup(
         &numbers,
         &positions,
         charge,
@@ -13079,6 +14171,12 @@ fn divide_conquer<'py>(
         etemp,
         solvent,
         solvent_params,
+        cpcmx,
+        cpcmx_mode,
+        Some("divide_conquer"),
+        keep_degenerate_state,
+        saddle_check.clone(),
+        descend_saddle,
     )?;
     options.include_derivative_buffers = true;
     let report = crate::dc::dc_report(
@@ -13185,7 +14283,7 @@ fn voigt6x6(rows: &[[f64; 6]; 6]) -> Vec<Vec<f64>> {
     strain_step = 1.0e-3, relax_ions = false, strain_charge = false,
     columns = None, charge = 0, uhf = 0, params = None, scf_max_cycles = None,
     scf_energy_tol = None, scf_density_tol = None, scf_residual_tol = None,
-    mixer = None, etemp = None))]
+    mixer = None, etemp = None, nn_model = None))]
 #[allow(clippy::too_many_arguments)]
 fn piezoelectric_tensor<'py>(
     py: Python<'py>,
@@ -13206,6 +14304,7 @@ fn piezoelectric_tensor<'py>(
     scf_residual_tol: Option<f64>,
     mixer: Option<String>,
     etemp: Option<f64>,
+    nn_model: Option<String>,
 ) -> PyResult<Bound<'py, PyDict>> {
     check_replication(replication)?;
     let (calculator, molecule, options) = periodic_setup(
@@ -13222,6 +14321,7 @@ fn piezoelectric_tensor<'py>(
         mixer,
         etemp,
     )?;
+    let options = with_nn_model("piezoelectric_tensor", nn_model.as_deref(), &molecule, options)?;
     let piezo_options = crate::elastic::piezo::PiezoOptions {
         replication,
         strain_step,
@@ -13334,7 +14434,7 @@ fn piezoelectric_tensor<'py>(
     scf_density_tol = None, scf_residual_tol = None, mixer = None, etemp = None,
     solvent = None, solvent_params = None, response_max_iterations = None, response_tolerance = None,
     response_accept_residual = None, response_divergence_factor = None,
-    response_min_denominator = None, response_preconditioner_floor = None))]
+    response_min_denominator = None, response_preconditioner_floor = None, cpcmx = None, cpcmx_mode = None, nn_model = None, keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
 #[allow(clippy::too_many_arguments)]
 fn spin_susceptibility<'py>(
     py: Python<'py>,
@@ -13358,8 +14458,14 @@ fn spin_susceptibility<'py>(
     response_divergence_factor: Option<f64>,
     response_min_denominator: Option<f64>,
     response_preconditioner_floor: Option<f64>,
+    cpcmx: Option<String>,
+    cpcmx_mode: Option<String>,
+    nn_model: Option<String>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let (calculator, molecule, options) = molecular_setup(
+    let (calculator, molecule, options) = property_setup(
         &numbers,
         &positions,
         charge,
@@ -13374,7 +14480,14 @@ fn spin_susceptibility<'py>(
         etemp,
         solvent,
         solvent_params,
+        cpcmx,
+        cpcmx_mode,
+        Some("spin_susceptibility"),
+        keep_degenerate_state,
+        saddle_check.clone(),
+        descend_saddle,
     )?;
+    let options = with_nn_model("spin_susceptibility", nn_model.as_deref(), &molecule, options)?;
     let solver_config = response_solver_config(ResponseSolverOverrides {
         max_iterations: response_max_iterations,
         tolerance: response_tolerance,
@@ -13438,7 +14551,7 @@ fn spin_susceptibility<'py>(
     scf_density_tol = None, scf_residual_tol = None, mixer = None, etemp = None,
     solvent = None, solvent_params = None, response_max_iterations = None, response_tolerance = None,
     response_accept_residual = None, response_divergence_factor = None,
-    response_min_denominator = None, response_preconditioner_floor = None))]
+    response_min_denominator = None, response_preconditioner_floor = None, cpcmx = None, cpcmx_mode = None, nn_model = None, keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
 #[allow(clippy::too_many_arguments)]
 fn pauli_susceptibility<'py>(
     py: Python<'py>,
@@ -13462,8 +14575,14 @@ fn pauli_susceptibility<'py>(
     response_divergence_factor: Option<f64>,
     response_min_denominator: Option<f64>,
     response_preconditioner_floor: Option<f64>,
+    cpcmx: Option<String>,
+    cpcmx_mode: Option<String>,
+    nn_model: Option<String>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let (calculator, molecule, options) = molecular_setup(
+    let (calculator, molecule, options) = property_setup(
         &numbers,
         &positions,
         charge,
@@ -13478,7 +14597,14 @@ fn pauli_susceptibility<'py>(
         etemp,
         solvent,
         solvent_params,
+        cpcmx,
+        cpcmx_mode,
+        Some("pauli_susceptibility"),
+        keep_degenerate_state,
+        saddle_check.clone(),
+        descend_saddle,
     )?;
+    let options = with_nn_model("pauli_susceptibility", nn_model.as_deref(), &molecule, options)?;
     let solver_config = response_solver_config(ResponseSolverOverrides {
         max_iterations: response_max_iterations,
         tolerance: response_tolerance,
@@ -13542,7 +14668,7 @@ fn pauli_susceptibility<'py>(
     scf_density_tol = None, scf_residual_tol = None, mixer = None, etemp = None,
     solvent = None, solvent_params = None, response_max_iterations = None, response_tolerance = None,
     response_accept_residual = None, response_divergence_factor = None,
-    response_min_denominator = None, response_preconditioner_floor = None))]
+    response_min_denominator = None, response_preconditioner_floor = None, cpcmx = None, cpcmx_mode = None, nn_model = None, keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
 #[allow(clippy::too_many_arguments)]
 fn fermi_contact_couplings<'py>(
     py: Python<'py>,
@@ -13566,8 +14692,14 @@ fn fermi_contact_couplings<'py>(
     response_divergence_factor: Option<f64>,
     response_min_denominator: Option<f64>,
     response_preconditioner_floor: Option<f64>,
+    cpcmx: Option<String>,
+    cpcmx_mode: Option<String>,
+    nn_model: Option<String>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let (calculator, molecule, options) = molecular_setup(
+    let (calculator, molecule, options) = property_setup(
         &numbers,
         &positions,
         charge,
@@ -13582,7 +14714,14 @@ fn fermi_contact_couplings<'py>(
         etemp,
         solvent,
         solvent_params,
+        cpcmx,
+        cpcmx_mode,
+        Some("fermi_contact_couplings"),
+        keep_degenerate_state,
+        saddle_check.clone(),
+        descend_saddle,
     )?;
+    let options = with_nn_model("fermi_contact_couplings", nn_model.as_deref(), &molecule, options)?;
     let solver_config = response_solver_config(ResponseSolverOverrides {
         max_iterations: response_max_iterations,
         tolerance: response_tolerance,
@@ -13660,7 +14799,8 @@ fn fermi_contact_couplings<'py>(
 /// magnetizability uses) with the PSO, pair-midpoint DSO and GIAO cross terms,
 /// on the pair-midpoint London Hamiltonian with the declared `T^mag` model
 /// extension. `tmag=False` is refused: without `T^mag` a nuclear moment couples
-/// to nothing, and zeros are not a shielding.
+/// to nothing, and zeros are not a shielding. `cell` (bohr) and `kpoints`
+/// select a bulk insulator and return the nuclei of one primitive cell.
 ///
 /// `[experimental]`: gated by identities (the interchange route through the
 /// moment responses, translation invariance, the one-centre closed form, a
@@ -13678,7 +14818,7 @@ fn fermi_contact_couplings<'py>(
     solvent = None, solvent_params = None, response_max_iterations = None,
     response_tolerance = None, response_accept_residual = None,
     response_divergence_factor = None, response_min_denominator = None,
-    response_preconditioner_floor = None))]
+    response_preconditioner_floor = None, cell = None, kpoints = None, cpcmx = None, cpcmx_mode = None, nn_model = None, keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
 #[allow(clippy::too_many_arguments)]
 fn nmr_shieldings<'py>(
     py: Python<'py>,
@@ -13702,9 +14842,17 @@ fn nmr_shieldings<'py>(
     response_divergence_factor: Option<f64>,
     response_min_denominator: Option<f64>,
     response_preconditioner_floor: Option<f64>,
+    cell: Option<PyReadonlyArray2<'py, f64>>,
+    kpoints: Option<[usize; 3]>,
+    cpcmx: Option<String>,
+    cpcmx_mode: Option<String>,
+    nn_model: Option<String>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     use crate::magnetic::MagneticModel;
-    let (calculator, molecule, options) = molecular_setup(
+    let (calculator, molecule, options) = property_setup(
         &numbers,
         &positions,
         charge,
@@ -13719,7 +14867,16 @@ fn nmr_shieldings<'py>(
         etemp,
         solvent,
         solvent_params,
+        cpcmx,
+        cpcmx_mode,
+        None,
+        keep_degenerate_state,
+        saddle_check.clone(),
+        descend_saddle,
     )?;
+    let mut options = with_nn_model("nmr_shieldings", nn_model.as_deref(), &molecule, options)?;
+
+    let molecule = on_crystal(molecule, &mut options, cell.as_ref(), kpoints)?;
     let solver_config = response_solver_config(ResponseSolverOverrides {
         max_iterations: response_max_iterations,
         tolerance: response_tolerance,
@@ -13735,7 +14892,20 @@ fn nmr_shieldings<'py>(
     };
     let (solved, lines) = capture_solver_warnings(|| {
         let generated = calculator.generate_scf_state(&molecule, options.clone())?;
-        crate::magnetic::nmr_shieldings_with_config(&generated, &options, model, &solver_config)
+        let mut result = crate::magnetic::nmr_shieldings_with_config(
+            &generated,
+            &options,
+            model,
+            &solver_config,
+        )?;
+        crate::magnetic::add_restoring_shieldings(
+            &calculator,
+            &molecule,
+            &options,
+            &solver_config,
+            &mut result,
+        )?;
+        Ok::<_, crate::error::GxtbError>(result)
     });
     let result = solved.map_err(to_py_err)?;
     let iso = |t: &[[f64; 3]; 3]| (t[0][0] + t[1][1] + t[2][2]) / 3.0;
@@ -13807,7 +14977,7 @@ fn nmr_shieldings<'py>(
     solvent = None, solvent_params = None, response_max_iterations = None,
     response_tolerance = None, response_accept_residual = None,
     response_divergence_factor = None, response_min_denominator = None,
-    response_preconditioner_floor = None))]
+    response_preconditioner_floor = None, cpcmx = None, cpcmx_mode = None, nn_model = None, keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
 #[allow(clippy::too_many_arguments)]
 fn spin_spin_couplings<'py>(
     py: Python<'py>,
@@ -13831,8 +15001,14 @@ fn spin_spin_couplings<'py>(
     response_divergence_factor: Option<f64>,
     response_min_denominator: Option<f64>,
     response_preconditioner_floor: Option<f64>,
+    cpcmx: Option<String>,
+    cpcmx_mode: Option<String>,
+    nn_model: Option<String>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let (calculator, molecule, options) = molecular_setup(
+    let (calculator, molecule, options) = property_setup(
         &numbers,
         &positions,
         charge,
@@ -13847,7 +15023,14 @@ fn spin_spin_couplings<'py>(
         etemp,
         solvent,
         solvent_params,
+        cpcmx,
+        cpcmx_mode,
+        Some("spin_spin_couplings"),
+        keep_degenerate_state,
+        saddle_check.clone(),
+        descend_saddle,
     )?;
+    let options = with_nn_model("spin_spin_couplings", nn_model.as_deref(), &molecule, options)?;
     let solver_config = response_solver_config(ResponseSolverOverrides {
         max_iterations: response_max_iterations,
         tolerance: response_tolerance,
@@ -13940,6 +15123,117 @@ fn spin_spin_couplings<'py>(
     Ok(out)
 }
 
+/// The coupled dipole response of a molecule at the frequencies `omegas` with
+/// the half width `width` (both Eh) from one Lanczos space: no unoccupied sum
+/// over states and no solve per frequency.
+#[pyfunction]
+#[pyo3(signature = (numbers, positions, omegas, width = 0.01, vectors = 600, tolerance = 1.0e-6,
+    time_odd_exchange = false, charge = 0, uhf = 0, params = None, efield = None,
+    scf_max_cycles = None, scf_energy_tol = None, scf_density_tol = None,
+    scf_residual_tol = None, mixer = None, etemp = None, solvent = None, solvent_params = None,
+    nn_model = None, keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
+#[allow(clippy::too_many_arguments)]
+fn lanczos_spectrum<'py>(
+    py: Python<'py>,
+    numbers: PyReadonlyArray1<'py, i64>,
+    positions: PyReadonlyArray2<'py, f64>,
+    omegas: Vec<f64>,
+    width: f64,
+    vectors: usize,
+    tolerance: f64,
+    time_odd_exchange: bool,
+    charge: i32,
+    uhf: u8,
+    params: Option<String>,
+    efield: Option<[f64; 3]>,
+    scf_max_cycles: Option<usize>,
+    scf_energy_tol: Option<f64>,
+    scf_density_tol: Option<f64>,
+    scf_residual_tol: Option<f64>,
+    mixer: Option<String>,
+    etemp: Option<f64>,
+    solvent: Option<String>,
+    solvent_params: Option<String>,
+    nn_model: Option<String>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
+) -> PyResult<Bound<'py, PyDict>> {
+    let (calculator, molecule, options) = molecular_setup(
+        &numbers,
+        &positions,
+        charge,
+        uhf,
+        params,
+        efield,
+        scf_max_cycles,
+        scf_energy_tol,
+        scf_density_tol,
+        scf_residual_tol,
+        mixer,
+        etemp,
+        solvent,
+        solvent_params,
+        keep_degenerate_state,
+        saddle_check.clone(),
+        descend_saddle,
+    )?;
+    let mut options = with_nn_model("lanczos_spectrum", nn_model.as_deref(), &molecule, options)?;
+    options.include_derivative_buffers = false;
+    let frequencies: Vec<(f64, f64)> = omegas.iter().map(|&omega| (omega, width)).collect();
+    let (solved, warnings) = capture_solver_warnings(|| {
+        let mut generated = calculator.generate_scf_state(&molecule, options.clone())?;
+        crate::response::lanczos_spectrum::lanczos_spectrum(
+            &mut generated,
+            &options,
+            &frequencies,
+            &crate::response::lanczos_spectrum::LanczosSpectrumOptions {
+                vectors,
+                tolerance,
+                time_odd_exchange,
+            },
+        )
+    });
+    let spectrum = solved.map_err(to_py_err)?;
+    let (mut real, mut imaginary, mut section, mut residuals) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    for &(omega, width) in &frequencies {
+        let [re, im] = spectrum.polarizability(omega, width).map_err(to_py_err)?;
+        real.push(tensor3x3(&re));
+        imaginary.push(tensor3x3(&im));
+        section.push(spectrum.cross_section(omega, width).map_err(to_py_err)?);
+        residuals.push(spectrum.residual_at(omega, width));
+    }
+    let out = PyDict::new(py);
+    out.set_item("omegas", omegas)?;
+    out.set_item("width", width)?;
+    out.set_item("tensor", real)?;
+    out.set_item("tensor_imaginary", imaginary)?;
+    out.set_item("cross_section", section)?;
+    out.set_item("residuals", residuals)?;
+    out.set_item("poles", spectrum.poles.clone())?;
+    out.set_item(
+        "weights",
+        spectrum
+            .weights
+            .iter()
+            .map(|w| w.to_vec())
+            .collect::<Vec<_>>(),
+    )?;
+    out.set_item("static_polarizability", tensor3x3(&spectrum.moment(-1)))?;
+    out.set_item("oscillator_strength_sum", tensor3x3(&spectrum.moment(0)))?;
+    out.set_item("vectors", spectrum.vectors)?;
+    out.set_item("dimension", spectrum.dimension)?;
+    set_solve_report(
+        py,
+        Some(&out),
+        Some(spectrum.converged),
+        Some(spectrum.residual),
+        &warnings,
+    )?;
+    Ok(out)
+}
+
 /// The frequency-dependent polarizability `α(ω)` (design §10 (dynamic polarizability)), one entry
 /// per requested frequency. Molecular, closed or open shell.
 ///
@@ -13976,7 +15270,7 @@ fn spin_spin_couplings<'py>(
     response_max_iterations = None, response_tolerance = None,
     response_accept_residual = None, response_divergence_factor = None,
     response_min_denominator = None, response_preconditioner_floor = None, damping = None,
-    cpcmx = None, cpcmx_mode = None))]
+    cpcmx = None, cpcmx_mode = None, time_odd_exchange = false, nn_model = None, keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
 #[allow(clippy::too_many_arguments)]
 fn dynamic_polarizability<'py>(
     py: Python<'py>,
@@ -14005,13 +15299,18 @@ fn dynamic_polarizability<'py>(
     damping: Option<f64>,
     cpcmx: Option<String>,
     cpcmx_mode: Option<String>,
+    time_odd_exchange: bool,
+    nn_model: Option<String>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<Vec<Bound<'py, PyDict>>> {
     if omegas.is_empty() {
         return Err(PyValueError::new_err(
             "dynamic_polarizability: pass at least one frequency (Eh) in `omegas`",
         ));
     }
-    let (calculator, molecule, mut options) = molecular_setup(
+    let (calculator, molecule, options) = molecular_setup(
         &numbers,
         &positions,
         charge,
@@ -14026,7 +15325,11 @@ fn dynamic_polarizability<'py>(
         etemp,
         solvent,
         solvent_params,
+        keep_degenerate_state,
+        saddle_check.clone(),
+        descend_saddle,
     )?;
+    let mut options = with_nn_model("dynamic_polarizability", nn_model.as_deref(), &molecule, options)?;
     if cpcmx.is_some() || cpcmx_mode.is_some() {
         apply_cpcmx(&mut options, &resolve_params(params)?, cpcmx.as_deref(), cpcmx_mode.as_deref())?;
     }
@@ -14040,6 +15343,7 @@ fn dynamic_polarizability<'py>(
     })?;
     let dynamic = crate::response::dynamic_polarizability::DynamicPolarizabilityOptions {
         near_resonance_window,
+        time_odd_exchange,
         ..Default::default()
     };
     dynamic.validate().map_err(to_py_err)?;
@@ -14068,6 +15372,7 @@ fn dynamic_polarizability<'py>(
     for alpha in &results {
         let entry = PyDict::new(py);
         entry.set_item("omega", alpha.omega)?;
+        entry.set_item("time_odd_exchange", time_odd_exchange)?;
         entry.set_item(
             "tensor",
             PyArray2::from_vec2(py, &tensor3x3(&alpha.tensor))
@@ -14112,7 +15417,7 @@ fn dynamic_polarizability<'py>(
 /// temperature and SCF density tolerance) and hands it to
 /// `output::orbitals::write_orbital_report_json`; returns the path written.
 ///
-/// This is NOT "serialise what `calculate(orbitals=True)` returned". The file
+/// This is NOT "serialise what `calculate(orbitals=True, keep_degenerate_state)` returned". The file
 /// additionally carries the per-channel FERMI LEVEL, the `kt` the occupations
 /// were filled at, the frontier indices and the MEASURED deviation between the
 /// report's density and the SCF's — and the writer REFUSES to create the file
@@ -14121,7 +15426,7 @@ fn dynamic_polarizability<'py>(
 /// caller re-serialising the arrays gets neither the provenance nor the
 /// refusal, which is why this goes through the library writer instead.
 ///
-/// Molecular only, for the same reason `calculate(orbitals=True)` and ASE's
+/// Molecular only, for the same reason `calculate(orbitals=True, keep_degenerate_state)` and ASE's
 /// `get_orbitals` are: this entry point takes no cell, so a periodic system's
 /// MOs are `bands` / `dos`, and the CLI's `--orbitals-save` on a periodic
 /// input exports that run's Γ report.
@@ -14129,7 +15434,7 @@ fn dynamic_polarizability<'py>(
 #[pyo3(signature = (numbers, positions, path, charge = 0, uhf = 0, params = None,
     efield = None, scf_max_cycles = None, scf_energy_tol = None,
     scf_density_tol = None, scf_residual_tol = None, mixer = None, etemp = None,
-    solvent = None, solvent_params = None))]
+    solvent = None, solvent_params = None, cpcmx = None, cpcmx_mode = None, nn_model = None, keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
 #[allow(clippy::too_many_arguments)]
 fn save_orbitals(
     numbers: PyReadonlyArray1<'_, i64>,
@@ -14147,8 +15452,14 @@ fn save_orbitals(
     etemp: Option<f64>,
     solvent: Option<String>,
     solvent_params: Option<String>,
+    cpcmx: Option<String>,
+    cpcmx_mode: Option<String>,
+    nn_model: Option<String>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<String> {
-    let (calculator, molecule, options) = molecular_setup(
+    let (calculator, molecule, options) = property_setup(
         &numbers,
         &positions,
         charge,
@@ -14163,7 +15474,14 @@ fn save_orbitals(
         etemp,
         solvent,
         solvent_params,
+        cpcmx,
+        cpcmx_mode,
+        Some("save_orbitals"),
+        keep_degenerate_state,
+        saddle_check.clone(),
+        descend_saddle,
     )?;
+    let options = with_nn_model("save_orbitals", nn_model.as_deref(), &molecule, options)?;
     let generated = calculator
         .generate_scf_state(&molecule, options.clone())
         .map_err(to_py_err)?;
@@ -14207,6 +15525,145 @@ struct ResponseSolverOverrides {
     divergence_factor: Option<f64>,
     min_denominator: Option<f64>,
     preconditioner_floor: Option<f64>,
+}
+
+/// The lists of `excitation_shifts=`.
+fn excitation_shift_lists(
+    lists: std::collections::BTreeMap<String, Vec<f64>>,
+) -> PyResult<crate::response::diffuse::ExcitationShifts> {
+    let mut shifts = crate::response::diffuse::ExcitationShifts::default();
+    for (name, values) in lists {
+        *match name.as_str() {
+            "particle" => &mut shifts.particle,
+            "hole" => &mut shifts.hole,
+            "added" => &mut shifts.added,
+            "singlet" => &mut shifts.singlet,
+            "triplet" => &mut shifts.triplet,
+            _ => {
+                return Err(PyValueError::new_err(format!(
+                    "unknown list '{name}' in excitation_shifts (use particle, hole, added, \
+                     singlet or triplet)"
+                )));
+            }
+        } = values;
+    }
+    Ok(shifts)
+}
+
+/// The result of `excitations(diffuse=True)` without its solver report.
+fn excited_gradient_dict<'py>(
+    py: Python<'py>,
+    state: usize,
+    gradient: &crate::ExcitedStateGradient,
+) -> PyResult<Bound<'py, PyDict>> {
+    let entry = PyDict::new(py);
+    entry.set_item("state", state)?;
+    for (key, rows) in [
+        ("excitation_gradient", &gradient.excitation_gradient),
+        ("total_gradient", &gradient.total_gradient),
+    ] {
+        let rows: Vec<Vec<f64>> = rows.iter().map(|row| row.to_vec()).collect();
+        entry.set_item(
+            key,
+            PyArray2::from_vec2(py, &rows).map_err(|err| PyValueError::new_err(err.to_string()))?,
+        )?;
+    }
+    entry.set_item("z_residual", gradient.z_residual)?;
+    Ok(entry)
+}
+
+fn diffuse_excitations_dict<'py>(
+    py: Python<'py>,
+    result: &crate::response::diffuse::DiffuseExcitations,
+) -> PyResult<Bound<'py, PyDict>> {
+    use crate::response::diffuse::{DiffuseExcitedState, DiffuseOrbital, DiffuseShellLabel};
+    let out = PyDict::new(py);
+    let column = |value: fn(&DiffuseExcitedState) -> f64| {
+        PyArray1::from_vec(py, result.states.iter().map(value).collect())
+    };
+    let rows = |row: &dyn Fn(&DiffuseExcitedState) -> Vec<f64>| {
+        let rows: Vec<Vec<f64>> = result.states.iter().map(row).collect();
+        PyArray2::from_vec2(py, &rows).map_err(|err| PyValueError::new_err(err.to_string()))
+    };
+    out.set_item("energies", column(|s| s.omega))?;
+    out.set_item("energies_ev", column(|s| s.omega_ev()))?;
+    out.set_item("oscillator_strengths", column(|s| s.oscillator_strength))?;
+    out.set_item("transition_dipoles", rows(&|s| s.transition_dipole.to_vec())?)?;
+    out.set_item("added_fraction", column(|s| s.added_fraction))?;
+    let dominant = pyo3::types::PyList::empty(py);
+    for state in &result.states {
+        let entries = pyo3::types::PyList::empty(py);
+        for transition in &state.dominant {
+            let entry = PyDict::new(py);
+            let (to, channel) = match transition.to {
+                DiffuseOrbital::Parent(index) => (index, "restricted"),
+                DiffuseOrbital::Added(index) => (index, "added"),
+            };
+            entry.set_item("from", transition.from)?;
+            entry.set_item("to", to)?;
+            entry.set_item("amplitude", transition.amplitude)?;
+            entry.set_item("channel", channel)?;
+            entries.append(entry)?;
+        }
+        dominant.append(entries)?;
+    }
+    out.set_item("dominant", dominant)?;
+    let method = match result.method {
+        crate::response::TdMethod::Tda => "tda",
+        crate::response::TdMethod::Rpa => "rpa",
+    };
+    let spin = match result.spin {
+        crate::response::TdSpin::Singlet => "singlet",
+        crate::response::TdSpin::Triplet => "triplet",
+    };
+    out.set_item("method", method)?;
+    out.set_item("spin", spin)?;
+    out.set_item("n_occupied", result.n_occupied)?;
+    out.set_item("n_virtual", result.n_virtual)?;
+    out.set_item("added_functions", result.added_functions)?;
+    out.set_item("dropped_functions", result.dropped_functions)?;
+    let labels = |shells: &[DiffuseShellLabel]| -> Vec<(usize, usize)> {
+        shells
+            .iter()
+            .map(|shell| (shell.atom, shell.angular_momentum))
+            .collect()
+    };
+    out.set_item("parent_shells", labels(&result.parent_shells))?;
+    out.set_item("added_shells", labels(&result.added_shells))?;
+    let derivatives = PyDict::new(py);
+    derivatives.set_item("particle", rows(&|s| s.shift_derivatives.particle.clone())?)?;
+    derivatives.set_item("hole", rows(&|s| s.shift_derivatives.hole.clone())?)?;
+    derivatives.set_item("added", rows(&|s| s.shift_derivatives.added.clone())?)?;
+    derivatives.set_item("singlet", rows(&|s| s.shift_derivatives.singlet.clone())?)?;
+    derivatives.set_item("triplet", rows(&|s| s.shift_derivatives.triplet.clone())?)?;
+    out.set_item("shift_derivatives", derivatives)?;
+    Ok(out)
+}
+
+/// `diffuse=` and `memory_limit_mib=` of the polarizability and the spectra.
+fn diffuse_options(
+    diffuse: bool,
+    memory_limit_mib: Option<u64>,
+    solver: &crate::response::ResponseSolverConfig,
+) -> PyResult<Option<crate::response::diffuse::DiffuseOptions>> {
+    if !diffuse {
+        return match memory_limit_mib {
+            Some(_) => Err(PyValueError::new_err("memory_limit_mib requires diffuse=True")),
+            None => Ok(None),
+        };
+    }
+    let memory_limit_bytes = memory_limit_mib
+        .map(|mebibytes| {
+            mebibytes.checked_mul(1 << 20).ok_or_else(|| {
+                PyValueError::new_err("memory_limit_mib exceeds the 64-bit byte range")
+            })
+        })
+        .transpose()?;
+    Ok(Some(crate::response::diffuse::DiffuseOptions {
+        solver: *solver,
+        memory_limit_bytes,
+        ..Default::default()
+    }))
 }
 
 /// [`crate::response::ResponseSolverConfig`] with the overrides the caller
@@ -14690,7 +16147,7 @@ fn dc_stress<'py>(
     response_accept_residual = None, response_divergence_factor = None,
     response_min_denominator = None, response_preconditioner_floor = None,
     allow_unconverged = false, scf_max_cycles = None, scf_energy_tol = None,
-    scf_density_tol = None, scf_residual_tol = None, mixer = None, etemp = None))]
+    scf_density_tol = None, scf_residual_tol = None, mixer = None, etemp = None, nn_model = None, keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
 #[allow(clippy::too_many_arguments)]
 fn hyper_raman<'py>(
     py: Python<'py>,
@@ -14714,6 +16171,10 @@ fn hyper_raman<'py>(
     scf_residual_tol: Option<f64>,
     mixer: Option<String>,
     etemp: Option<f64>,
+    nn_model: Option<String>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     let (calculator, molecule, options) = molecular_setup(
         &numbers,
@@ -14730,7 +16191,11 @@ fn hyper_raman<'py>(
         etemp,
         None,
         None,
+        keep_degenerate_state,
+        saddle_check.clone(),
+        descend_saddle,
     )?;
+    let options = with_nn_model("hyper_raman", nn_model.as_deref(), &molecule, options)?;
     let requested = match coordinates {
         Some(list) => list,
         None => (0..3 * molecule.len()).collect(),
@@ -14811,7 +16276,7 @@ fn hyper_raman<'py>(
     response_accept_residual = None, response_divergence_factor = None,
     response_min_denominator = None, response_preconditioner_floor = None,
     allow_unconverged = false, scf_max_cycles = None, scf_energy_tol = None,
-    scf_density_tol = None, scf_residual_tol = None, mixer = None, etemp = None, solvent = None, solvent_params = None, cpcmx = None, cpcmx_mode = None))]
+    scf_density_tol = None, scf_residual_tol = None, mixer = None, etemp = None, solvent = None, solvent_params = None, cpcmx = None, cpcmx_mode = None, nn_model = None, keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
 #[allow(clippy::too_many_arguments)]
 fn analytic_quartic_force_constants<'py>(
     py: Python<'py>,
@@ -14839,8 +16304,12 @@ fn analytic_quartic_force_constants<'py>(
     solvent_params: Option<String>,
     cpcmx: Option<String>,
     cpcmx_mode: Option<String>,
+    nn_model: Option<String>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let (calculator, molecule, mut options) = molecular_setup(
+    let (calculator, molecule, options) = molecular_setup(
         &numbers,
         &positions,
         charge,
@@ -14855,7 +16324,11 @@ fn analytic_quartic_force_constants<'py>(
         etemp,
         solvent,
         solvent_params,
+        keep_degenerate_state,
+        saddle_check.clone(),
+        descend_saddle,
     )?;
+    let mut options = with_nn_model("analytic_quartic_force_constants", nn_model.as_deref(), &molecule, options)?;
     apply_cpcmx(
         &mut options,
         &resolve_params(params)?,
@@ -14920,6 +16393,158 @@ fn analytic_quartic_force_constants<'py>(
     Ok(out)
 }
 
+/// MIXED analytic third or fourth derivatives over pattern, strain and field
+/// slots (v0.6.0), on a molecule (`cell=None`) or a periodic cell, closed or
+/// open shell, through the engines' own screens.
+///
+/// `tuples` is text: tuples separated by `;`, slots by `,`. A slot is
+/// `c<i>` (Cartesian coordinate `3*atom + axis`), `p<i>` (row `i` of
+/// `patterns`, a list of `(nat, 3)` displacement patterns; use either `c` or
+/// `p`, not both), `e<v>` (engineering Voigt strain, `v` in 0..6 =
+/// `xx yy zz yz xz xy`, the `--elastic` convention) or `f<a>` (unit electric
+/// field along axis `a`). Three slots per tuple give third derivatives, four
+/// give fourth; one order per call. Values are Eh per unit of each slot
+/// variable (bohr for `c`, the strain amplitude for `e`, au field for `f`),
+/// assembled in the slot order given and not symmetrized.
+///
+/// What is carried: everything the closed-shell engines carry; on an
+/// unrestricted (open-shell) cell pattern slots plus up to two strain slots per
+/// tuple, with a warning that names the strains whose values have not been
+/// compared with finite differences; field slots on a cell are refused, as is
+/// anything else the engines refuse, by name.
+///
+/// Returns a dict: `tuples` (list of slot lists as text), `values` (n,),
+/// `leg_solves`, `pair_solves`, `max_residual`, `provenance`, `converged`,
+/// `messages`, `warnings`.
+#[pyfunction]
+#[pyo3(signature = (numbers, positions, tuples, cell = None, patterns = None, charge = 0,
+    uhf = 0, params = None, response_max_iterations = None, response_tolerance = None,
+    response_accept_residual = None, response_divergence_factor = None,
+    response_min_denominator = None, response_preconditioner_floor = None,
+    allow_unconverged = false, scf_max_cycles = None, scf_energy_tol = None,
+    scf_density_tol = None, scf_residual_tol = None, mixer = None, etemp = None,
+    keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
+#[allow(clippy::too_many_arguments)]
+fn analytic_mixed_derivatives<'py>(
+    py: Python<'py>,
+    numbers: PyReadonlyArray1<'py, i64>,
+    positions: PyReadonlyArray2<'py, f64>,
+    tuples: String,
+    cell: Option<PyReadonlyArray2<'py, f64>>,
+    patterns: Option<Vec<Vec<[f64; 3]>>>,
+    charge: i32,
+    uhf: u8,
+    params: Option<String>,
+    response_max_iterations: Option<usize>,
+    response_tolerance: Option<f64>,
+    response_accept_residual: Option<f64>,
+    response_divergence_factor: Option<f64>,
+    response_min_denominator: Option<f64>,
+    response_preconditioner_floor: Option<f64>,
+    allow_unconverged: bool,
+    scf_max_cycles: Option<usize>,
+    scf_energy_tol: Option<f64>,
+    scf_density_tol: Option<f64>,
+    scf_residual_tol: Option<f64>,
+    mixer: Option<String>,
+    etemp: Option<f64>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
+) -> PyResult<Bound<'py, PyDict>> {
+    let (calculator, molecule, options) = match &cell {
+        Some(cell) => periodic_setup(
+            &numbers,
+            &positions,
+            cell,
+            charge,
+            uhf,
+            params,
+            scf_max_cycles,
+            scf_energy_tol,
+            scf_density_tol,
+            scf_residual_tol,
+            mixer,
+            etemp,
+        )?,
+        None => molecular_setup(
+            &numbers,
+            &positions,
+            charge,
+            uhf,
+            params,
+            None,
+            scf_max_cycles,
+            scf_energy_tol,
+            scf_density_tol,
+            scf_residual_tol,
+            mixer,
+            etemp,
+            None,
+            None,
+            keep_degenerate_state,
+            saddle_check.clone(),
+            descend_saddle,
+        )?,
+    };
+    let caller = patterns.is_some();
+    let table = match &patterns {
+        Some(list) => Some(decode_patterns(list, molecule.len(), "analytic_mixed_derivatives")?),
+        None => None,
+    };
+    let request = crate::response::slot_spec::parse_request(&tuples, molecule.len(), table)
+        .map_err(to_py_err)?;
+    let solver = response_solver_config(ResponseSolverOverrides {
+        max_iterations: response_max_iterations,
+        tolerance: response_tolerance,
+        accept_residual: response_accept_residual,
+        divergence_factor: response_divergence_factor,
+        min_denominator: response_min_denominator,
+        preconditioner_floor: response_preconditioner_floor,
+    })?;
+    let cubic = crate::response::cubic_force::AnalyticCubicOptions {
+        solver: solver.clone(),
+        assembly: assembly_options(allow_unconverged),
+        ..Default::default()
+    };
+    let quartic = crate::response::quartic_force::AnalyticQuarticOptions {
+        solver,
+        assembly: assembly_options(allow_unconverged),
+    };
+    let (result, sink) = capture_solver_warnings(|| {
+        crate::response::slot_spec::mixed_derivatives(
+            &calculator,
+            &molecule,
+            &options,
+            &cubic,
+            &quartic,
+            &request,
+        )
+    });
+    let result = result.map_err(to_py_err)?;
+    let kind = if caller { 'p' } else { 'c' };
+    let out = PyDict::new(py);
+    out.set_item(
+        "tuples",
+        result
+            .tuples
+            .iter()
+            .map(|t| {
+                t.iter()
+                    .map(|s| crate::response::slot_spec::slot_token(*s, kind))
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>(),
+    )?;
+    out.set_item("values", PyArray1::from_vec(py, result.values.clone()))?;
+    out.set_item("leg_solves", result.leg_solves)?;
+    out.set_item("pair_solves", result.pair_solves)?;
+    out.set_item("provenance", format!("{:?}", result.provenance))?;
+    let warnings = merge_warnings(&result.warnings, sink);
+    set_report_and_solve(py, &out, &[], &warnings, result.converged, Some(result.max_residual))?;
+    Ok(out)
+}
+
 /// The FULL molecular Cartesian QUARTIC tensor `Phi_abcd` (Eh/bohr^4) by the
 /// `2n+2` assembly (0.4.1): every unordered quadruple `a <= b <= c <= d` of
 /// the `3N` coordinates assembled once and written into all its orderings.
@@ -14945,7 +16570,7 @@ fn analytic_quartic_force_constants<'py>(
     response_accept_residual = None, response_divergence_factor = None,
     response_min_denominator = None, response_preconditioner_floor = None,
     allow_unconverged = false, scf_max_cycles = None, scf_energy_tol = None,
-    scf_density_tol = None, scf_residual_tol = None, mixer = None, etemp = None, solvent = None, solvent_params = None, cpcmx = None, cpcmx_mode = None))]
+    scf_density_tol = None, scf_residual_tol = None, mixer = None, etemp = None, solvent = None, solvent_params = None, cpcmx = None, cpcmx_mode = None, nn_model = None, keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
 #[allow(clippy::too_many_arguments)]
 fn analytic_quartic_force_constants_tensor<'py>(
     py: Python<'py>,
@@ -14972,8 +16597,12 @@ fn analytic_quartic_force_constants_tensor<'py>(
     solvent_params: Option<String>,
     cpcmx: Option<String>,
     cpcmx_mode: Option<String>,
+    nn_model: Option<String>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let (calculator, molecule, mut options) = molecular_setup(
+    let (calculator, molecule, options) = molecular_setup(
         &numbers,
         &positions,
         charge,
@@ -14988,7 +16617,11 @@ fn analytic_quartic_force_constants_tensor<'py>(
         etemp,
         solvent,
         solvent_params,
+        keep_degenerate_state,
+        saddle_check.clone(),
+        descend_saddle,
     )?;
+    let mut options = with_nn_model("analytic_quartic_force_constants_tensor", nn_model.as_deref(), &molecule, options)?;
     apply_cpcmx(
         &mut options,
         &resolve_params(params)?,
@@ -15084,7 +16717,7 @@ fn analytic_quartic_force_constants_tensor<'py>(
     response_accept_residual = None, response_divergence_factor = None,
     response_min_denominator = None, response_preconditioner_floor = None,
     allow_unconverged = false, scf_max_cycles = None, scf_energy_tol = None,
-    scf_density_tol = None, scf_residual_tol = None, mixer = None, etemp = None, solvent = None, solvent_params = None, cpcmx = None, cpcmx_mode = None))]
+    scf_density_tol = None, scf_residual_tol = None, mixer = None, etemp = None, solvent = None, solvent_params = None, cpcmx = None, cpcmx_mode = None, nn_model = None, keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
 #[allow(clippy::too_many_arguments)]
 fn analytic_cubic_force_constants<'py>(
     py: Python<'py>,
@@ -15111,8 +16744,12 @@ fn analytic_cubic_force_constants<'py>(
     solvent_params: Option<String>,
     cpcmx: Option<String>,
     cpcmx_mode: Option<String>,
+    nn_model: Option<String>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let (calculator, molecule, mut options) = molecular_setup(
+    let (calculator, molecule, options) = molecular_setup(
         &numbers,
         &positions,
         charge,
@@ -15127,7 +16764,11 @@ fn analytic_cubic_force_constants<'py>(
         etemp,
         solvent,
         solvent_params,
+        keep_degenerate_state,
+        saddle_check.clone(),
+        descend_saddle,
     )?;
+    let mut options = with_nn_model("analytic_cubic_force_constants", nn_model.as_deref(), &molecule, options)?;
     apply_cpcmx(
         &mut options,
         &resolve_params(params)?,
@@ -15199,7 +16840,7 @@ fn analytic_cubic_force_constants<'py>(
     response_accept_residual = None, response_divergence_factor = None,
     response_min_denominator = None, response_preconditioner_floor = None,
     allow_unconverged = false, scf_max_cycles = None, scf_energy_tol = None,
-    scf_density_tol = None, scf_residual_tol = None, mixer = None, etemp = None, solvent = None, solvent_params = None, cpcmx = None, cpcmx_mode = None))]
+    scf_density_tol = None, scf_residual_tol = None, mixer = None, etemp = None, solvent = None, solvent_params = None, cpcmx = None, cpcmx_mode = None, nn_model = None, keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
 #[allow(clippy::too_many_arguments)]
 fn analytic_cubic_force_constants_along<'py>(
     py: Python<'py>,
@@ -15228,8 +16869,12 @@ fn analytic_cubic_force_constants_along<'py>(
     solvent_params: Option<String>,
     cpcmx: Option<String>,
     cpcmx_mode: Option<String>,
+    nn_model: Option<String>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let (calculator, molecule, mut options) = molecular_setup(
+    let (calculator, molecule, options) = molecular_setup(
         &numbers,
         &positions,
         charge,
@@ -15244,7 +16889,11 @@ fn analytic_cubic_force_constants_along<'py>(
         etemp,
         solvent,
         solvent_params,
+        keep_degenerate_state,
+        saddle_check.clone(),
+        descend_saddle,
     )?;
+    let mut options = with_nn_model("analytic_cubic_force_constants_along", nn_model.as_deref(), &molecule, options)?;
     apply_cpcmx(
         &mut options,
         &resolve_params(params)?,
@@ -15321,7 +16970,7 @@ fn analytic_cubic_force_constants_along<'py>(
     response_accept_residual = None, response_divergence_factor = None,
     response_min_denominator = None, response_preconditioner_floor = None,
     allow_unconverged = false, scf_max_cycles = None, scf_energy_tol = None,
-    scf_density_tol = None, scf_residual_tol = None, mixer = None, etemp = None, solvent = None, solvent_params = None, cpcmx = None, cpcmx_mode = None))]
+    scf_density_tol = None, scf_residual_tol = None, mixer = None, etemp = None, solvent = None, solvent_params = None, cpcmx = None, cpcmx_mode = None, nn_model = None, keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
 #[allow(clippy::too_many_arguments)]
 fn analytic_cubic_force_constants_block<'py>(
     py: Python<'py>,
@@ -15349,8 +16998,12 @@ fn analytic_cubic_force_constants_block<'py>(
     solvent_params: Option<String>,
     cpcmx: Option<String>,
     cpcmx_mode: Option<String>,
+    nn_model: Option<String>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let (calculator, molecule, mut options) = molecular_setup(
+    let (calculator, molecule, options) = molecular_setup(
         &numbers,
         &positions,
         charge,
@@ -15365,7 +17018,11 @@ fn analytic_cubic_force_constants_block<'py>(
         etemp,
         solvent,
         solvent_params,
+        keep_degenerate_state,
+        saddle_check.clone(),
+        descend_saddle,
     )?;
+    let mut options = with_nn_model("analytic_cubic_force_constants_block", nn_model.as_deref(), &molecule, options)?;
     apply_cpcmx(
         &mut options,
         &resolve_params(params)?,
@@ -15457,7 +17114,7 @@ fn analytic_cubic_force_constants_block<'py>(
     minimum_frequency_cm = None, route = None,
     scf_max_cycles = None, scf_energy_tol = None, scf_density_tol = None,
     scf_residual_tol = None, mixer = None, etemp = None, solvent = None,
-    solvent_params = None, cpcmx = None, cpcmx_mode = None, efield = None))]
+    solvent_params = None, cpcmx = None, cpcmx_mode = None, efield = None, nn_model = None, keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
 #[allow(clippy::too_many_arguments)]
 fn anharmonic_intensities<'py>(
     py: Python<'py>,
@@ -15487,11 +17144,15 @@ fn anharmonic_intensities<'py>(
     cpcmx: Option<String>,
     cpcmx_mode: Option<String>,
     efield: Option<[f64; 3]>,
+    nn_model: Option<String>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     use crate::anharmonic::intensities::{
         AnharmonicIntensityOptions, TransitionKind, anharmonic_intensities as run,
     };
-    let (calculator, molecule, mut options) = molecular_setup(
+    let (calculator, molecule, options) = molecular_setup(
         &numbers,
         &positions,
         charge,
@@ -15506,7 +17167,11 @@ fn anharmonic_intensities<'py>(
         etemp,
         solvent,
         solvent_params,
+        keep_degenerate_state,
+        saddle_check.clone(),
+        descend_saddle,
     )?;
+    let mut options = with_nn_model("anharmonic_intensities", nn_model.as_deref(), &molecule, options)?;
     apply_cpcmx(
         &mut options,
         &resolve_params(params)?,
@@ -15600,6 +17265,11 @@ fn anharmonic_intensities<'py>(
 /// and convergence of the excited optimization and its electronic response.
 /// The emission-side vertical gap is evaluated at the final excited geometry.
 ///
+/// `cell` ((3, 3) lattice ROW vectors in BOHR) relaxes the atoms in that fixed
+/// cell at Γ, and `kpoints` (n1, n2, n3) the atoms of its Born–von Kármán
+/// supercell, primitive cells in `a1`-slowest order; neither takes `efield`
+/// or a solvent.
+///
 /// Returns a dict: `positions` (n, 3) in Angstrom, `total_energy`,
 /// `ground_energy`, `excitation_energy`, `adiabatic_excitation_energy`,
 /// `gradient` (n, 3), `final_root`, `iterations`, `history` (list of
@@ -15613,7 +17283,7 @@ fn anharmonic_intensities<'py>(
     ground_state_minimum = None, max_iterations = None, gradient_tolerance = None,
     scf_max_cycles = None, scf_energy_tol = None, scf_density_tol = None,
     scf_residual_tol = None, mixer = None, etemp = None, solvent = None,
-    solvent_params = None, efield = None))]
+    solvent_params = None, efield = None, cell = None, kpoints = None, cpcmx = None, cpcmx_mode = None, keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
 #[allow(clippy::too_many_arguments)]
 fn optimize_excited_state<'py>(
     py: Python<'py>,
@@ -15641,6 +17311,13 @@ fn optimize_excited_state<'py>(
     solvent: Option<String>,
     solvent_params: Option<String>,
     efield: Option<[f64; 3]>,
+    cell: Option<PyReadonlyArray2<'py, f64>>,
+    kpoints: Option<[usize; 3]>,
+    cpcmx: Option<String>,
+    cpcmx_mode: Option<String>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     use crate::response::excited_optimize::{
         ExcitedStateOptimizationOptions, optimize_excited_state as run,
@@ -15650,7 +17327,7 @@ fn optimize_excited_state<'py>(
             "optimize_excited_state: state indices are 1-based",
         ));
     }
-    let (calculator, molecule, mut options) = molecular_setup(
+    let (calculator, molecule, mut options) = property_setup(
         &numbers,
         &positions,
         charge,
@@ -15665,7 +17342,14 @@ fn optimize_excited_state<'py>(
         etemp,
         solvent,
         solvent_params,
+        cpcmx,
+        cpcmx_mode,
+        Some("optimize_excited_state"),
+        keep_degenerate_state,
+        saddle_check.clone(),
+        descend_saddle,
     )?;
+    let molecule = on_crystal(molecule, &mut options, cell.as_ref(), kpoints)?;
     options.include_derivative_buffers = true;
     let method = match td_method.as_deref() {
         None | Some("tda") => crate::TdMethod::Tda,
@@ -15802,7 +17486,7 @@ fn optimize_excited_state<'py>(
     scf_residual_tol = None, mixer = None, etemp = None, solvent = None,
     solvent_params = None, ground_response_max_iterations = None, ground_response_tolerance = None, ground_response_accept_residual = None,
     ground_response_divergence_factor = None, ground_response_min_denominator = None,
-    ground_response_preconditioner_floor = None, efield = None))]
+    ground_response_preconditioner_floor = None, efield = None, cpcmx=None, cpcmx_mode=None, keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
 #[allow(clippy::too_many_arguments)]
 fn franck_condon<'py>(
     py: Python<'py>,
@@ -15837,6 +17521,11 @@ fn franck_condon<'py>(
     ground_response_min_denominator: Option<f64>,
     ground_response_preconditioner_floor: Option<f64>,
     efield: Option<[f64; 3]>,
+    cpcmx: Option<String>,
+    cpcmx_mode: Option<String>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     use crate::vibronic::{
         FranckCondonOptions, duschinsky_transform_with_reference_in_field, franck_condon_spectrum,
@@ -15846,7 +17535,7 @@ fn franck_condon<'py>(
             "franck_condon: state indices are 1-based",
         ));
     }
-    let (calculator, ground, mut options) = molecular_setup(
+    let (calculator, ground, mut options) = property_setup(
         &numbers,
         &positions,
         charge,
@@ -15861,6 +17550,12 @@ fn franck_condon<'py>(
         etemp,
         solvent,
         solvent_params,
+        cpcmx,
+        cpcmx_mode,
+        Some("franck_condon"),
+        keep_degenerate_state,
+        saddle_check.clone(),
+        descend_saddle,
     )?;
     let (_, excited, _) = molecular_setup(
         &numbers,
@@ -15877,6 +17572,9 @@ fn franck_condon<'py>(
         None,
         None,
         None,
+        keep_degenerate_state,
+        saddle_check.clone(),
+        descend_saddle,
     )?;
     options.include_derivative_buffers = true;
     let solver = response_solver_config(ResponseSolverOverrides {
@@ -16022,7 +17720,7 @@ fn franck_condon<'py>(
     response_accept_residual = None, response_divergence_factor = None,
     response_min_denominator = None, response_preconditioner_floor = None,
     allow_unconverged = false, scf_max_cycles = None, scf_energy_tol = None,
-    scf_density_tol = None, scf_residual_tol = None, mixer = None, etemp = None, solvent = None, solvent_params = None, cpcmx = None, cpcmx_mode = None))]
+    scf_density_tol = None, scf_residual_tol = None, mixer = None, etemp = None, solvent = None, solvent_params = None, cpcmx = None, cpcmx_mode = None, nn_model = None, keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
 #[allow(clippy::too_many_arguments)]
 fn analytic_quartic_force_constants_block<'py>(
     py: Python<'py>,
@@ -16049,8 +17747,12 @@ fn analytic_quartic_force_constants_block<'py>(
     solvent_params: Option<String>,
     cpcmx: Option<String>,
     cpcmx_mode: Option<String>,
+    nn_model: Option<String>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let (calculator, molecule, mut options) = molecular_setup(
+    let (calculator, molecule, options) = molecular_setup(
         &numbers,
         &positions,
         charge,
@@ -16065,7 +17767,11 @@ fn analytic_quartic_force_constants_block<'py>(
         etemp,
         solvent,
         solvent_params,
+        keep_degenerate_state,
+        saddle_check.clone(),
+        descend_saddle,
     )?;
+    let mut options = with_nn_model("analytic_quartic_force_constants_block", nn_model.as_deref(), &molecule, options)?;
     apply_cpcmx(
         &mut options,
         &resolve_params(params)?,
@@ -16133,9 +17839,60 @@ fn _profile_snapshot() -> Vec<(String, u64, f64)> {
         .collect()
 }
 
+/// Name of the instruction set of the vectorized loops: `"avx2"` or
+/// `"baseline"`. Results do not depend on it. `GXTB_RS_SIMD=baseline` in the
+/// environment turns AVX2 off.
+#[pyfunction]
+fn simd_instruction_set() -> &'static str {
+    crate::simd::instruction_set().label()
+}
+
 #[pyfunction]
 fn _profile_reset() {
     crate::profiler::reset_profile();
+}
+
+/// Runs in a child process right after `os.fork`.
+#[pyfunction]
+fn _renew_pool_after_fork() -> PyResult<()> {
+    crate::threads::renew_pool_after_fork().map_err(|error| {
+        pyo3::exceptions::PyRuntimeError::new_err(format!(
+            "gxtb_rs cannot start threads in this forked process ({error}); start it with the \
+             \"spawn\" method of multiprocessing"
+        ))
+    })?;
+    Ok(())
+}
+
+/// Have every forked child renew its pool; a platform without `fork` has no
+/// such hook.
+fn register_fork_hook(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    let os = module.py().import("os")?;
+    if !os.hasattr("register_at_fork")? {
+        return Ok(());
+    }
+    let hooks = PyDict::new(module.py());
+    hooks.set_item("after_in_child", wrap_pyfunction!(_renew_pool_after_fork, module)?)?;
+    os.call_method("register_at_fork", (), Some(&hooks))?;
+    Ok(())
+}
+
+/// Put the Python `saddle_check=` / `descend_saddle=` keywords on the SCF
+/// options ([`crate::response::saddle_reference`]).
+fn apply_saddle_options(
+    options: &mut crate::integrals::GeneratedScfOptions,
+    saddle_check: Option<&str>,
+    descend_saddle: bool,
+) -> PyResult<()> {
+    if let Some(value) = saddle_check {
+        options.saddle_check = crate::response::saddle_reference::SaddleCheck::parse(value).ok_or_else(|| {
+            pyo3::exceptions::PyValueError::new_err(format!(
+                "saddle_check={value:?}: expected 'transition-metals', 'all' or 'off'"
+            ))
+        })?;
+    }
+    options.descend_saddle = descend_saddle;
+    Ok(())
 }
 
 #[pymodule]
@@ -16145,8 +17902,10 @@ fn gxtb_rs(module: &Bound<'_, PyModule>) -> PyResult<()> {
     // entry point can start parallel work, unless `RAYON_NUM_THREADS` names a
     // count. Pool size does not enter any value (see `threads`).
     crate::threads::configure_global_thread_pool();
+    register_fork_hook(module)?;
     module.add_function(wrap_pyfunction!(_profile_snapshot, module)?)?;
     module.add_function(wrap_pyfunction!(_profile_reset, module)?)?;
+    module.add_function(wrap_pyfunction!(simd_instruction_set, module)?)?;
     module.add_function(wrap_pyfunction!(calculate, module)?)?;
     module.add_function(wrap_pyfunction!(periodic_calculate, module)?)?;
     module.add_function(wrap_pyfunction!(optimize_periodic, module)?)?;
@@ -16207,6 +17966,7 @@ fn gxtb_rs(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(frontier_gap_gradient, module)?)?;
     module.add_function(wrap_pyfunction!(hyperfine, module)?)?;
     module.add_function(wrap_pyfunction!(magnetizability, module)?)?;
+    module.add_function(wrap_pyfunction!(magnetizability_gradient, module)?)?;
     module.add_function(wrap_pyfunction!(hypermagnetizability, module)?)?;
     module.add_function(wrap_pyfunction!(vcd, module)?)?;
     module.add_function(wrap_pyfunction!(ecd_spectrum, module)?)?;
@@ -16248,6 +18008,8 @@ fn gxtb_rs(module: &Bound<'_, PyModule>) -> PyResult<()> {
     // follow-into-the-basin mechanism.
     module.add_function(wrap_pyfunction!(stability, module)?)?;
     module.add_function(wrap_pyfunction!(dynamic_polarizability, module)?)?;
+    module.add_function(wrap_pyfunction!(lanczos_spectrum, module)?)?;
+    module.add_function(wrap_pyfunction!(quantum_metric, module)?)?;
     module.add_function(wrap_pyfunction!(save_orbitals, module)?)?;
     // surface wiring: periodic DC at Γ, the DC stress, and the
     // three MOLECULAR ANALYTIC response tensors. The `analytic_` prefix
@@ -16257,6 +18019,7 @@ fn gxtb_rs(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(dc_stress, module)?)?;
     module.add_function(wrap_pyfunction!(hyper_raman, module)?)?;
     module.add_function(wrap_pyfunction!(analytic_quartic_force_constants, module)?)?;
+    module.add_function(wrap_pyfunction!(analytic_mixed_derivatives, module)?)?;
     module.add_function(wrap_pyfunction!(
         analytic_quartic_force_constants_tensor,
         module
@@ -16303,6 +18066,7 @@ fn gxtb_rs(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(extended_energy_gradient, module)?)?;
     module.add_function(wrap_pyfunction!(extended_energy_hessian, module)?)?;
     module.add_function(wrap_pyfunction!(ionic_spin_orbit_excitations, module)?)?;
+    module.add_function(wrap_pyfunction!(ionic_two_component_excitations, module)?)?;
     module.add_function(wrap_pyfunction!(ionic_mcd_curie, module)?)?;
     module.add_function(wrap_pyfunction!(xanes, module)?)?;
     //: the reported Hessian / frequency entries. `hessian` and

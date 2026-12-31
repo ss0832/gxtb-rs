@@ -23,7 +23,7 @@ use crate::parameters::ParameterSource;
 use crate::response::{ResponseSolverConfig, TdMethod, TdOptions, TdSpin};
 
 mod curie;
-mod london_tda;
+pub(in crate::magnetic) mod london_tda;
 mod molecular_curie;
 
 pub use curie::{CURIE_MODEL, McdCurieSpectrum, McdCurieState, faraday_curie_with_options};
@@ -72,19 +72,12 @@ pub(crate) fn validate_mcd_request(molecule: &Molecule, td: &TdOptions) -> Resul
             "MCD needs a positive number of states and a positive finite tolerance".into(),
         ));
     }
-    if molecule.cell().is_some() {
-        return Err(GxtbError::NotImplemented {
-            feature: "periodic magnetic circular dichroism".into(),
-            stage: "periodic orbital-field excited-state response".into(),
-        });
-    }
-    if td.spin != TdSpin::Singlet || (td.method == TdMethod::Tda && td.include_antisym_exchange) {
-        return Err(GxtbError::NotImplemented {
-            feature:
-                "magnetic circular dichroism outside the supported spin-conserving orbital TD models"
-                    .into(),
-            stage: "magnetic-field derivatives of the additional TD operators".into(),
-        });
+    if td.spin == TdSpin::Triplet && molecule.spin_multiplicity() > 1 {
+        return Err(GxtbError::InvalidInput(
+            "MCD: spin selection applies to closed-shell references; an unrestricted reference \
+             returns spin-conserving excitations (leave spin at the singlet default)"
+                .into(),
+        ));
     }
     Ok(())
 }
@@ -130,11 +123,26 @@ pub fn faraday_terms_from_state(
     }
     let mut config = ResponseSolverConfig::default();
     config.tolerance = config.tolerance.min(td.tolerance);
+    if state.scc_potential.molecule.cell().is_some() {
+        return super::periodic::cell_circular_dichroism(state, td, &config);
+    }
+    if td.spin == TdSpin::Triplet {
+        if state.unrestricted_scf.is_some() {
+            return Err(GxtbError::InvalidInput(
+                "MCD triplet roots need a restricted closed-shell reference".into(),
+            ));
+        }
+        return london_tda::triplet_spectrum(state, td);
+    }
     if state.unrestricted_scf.is_some() {
         return london_tda::rpa::unrestricted::spectrum(state, td.n_states, td.method, &config);
     }
     match td.method {
-        TdMethod::Tda => london_tda::spectrum(state, td.n_states, &config),
-        TdMethod::Rpa => london_tda::rpa::spectrum(state, td.n_states, &config),
+        // The default Tamm-Dancoff kernel acts on the symmetric transition
+        // density alone.
+        TdMethod::Tda if !td.include_antisym_exchange => {
+            london_tda::spectrum(state, td.n_states, &config)
+        }
+        method => london_tda::rpa::spectrum(state, td.n_states, method, &config),
     }
 }

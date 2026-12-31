@@ -871,6 +871,38 @@ pub fn second_order_pair_response_at_frequency(
     frozen: &FrozenPair,
     signed: Option<SignedPair<'_>>,
 ) -> Result<SignedSecondOrder> {
+    second_order_pair_response_time_odd(
+        generated,
+        options,
+        solver_config,
+        propagator,
+        system,
+        leg_a,
+        leg_b,
+        frozen,
+        signed,
+        None,
+    )
+}
+
+/// [`second_order_pair_response_at_frequency`] with the time-odd exchange
+/// (`response::time_odd_exchange`): the pair's odd sector uses
+/// `(A−B) = Δ + K⁻`, and the antisymmetric first- and second-order Focks and
+/// the charge dependence of the odd energy enter both halves of the
+/// equation. A static pair, or `None`, is the real-symmetric route.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn second_order_pair_response_time_odd(
+    generated: &mut GeneratedScfState,
+    options: &GeneratedScfOptions,
+    solver_config: &ResponseSolverConfig,
+    propagator: &OccVirtResponsePropagator,
+    system: &ResponseSystem<f64>,
+    leg_a: &FirstOrderLeg,
+    leg_b: &FirstOrderLeg,
+    frozen: &FrozenPair,
+    signed: Option<SignedPair<'_>>,
+    time_odd: Option<&crate::response::time_odd_exchange::OddPair<'_>>,
+) -> Result<SignedSecondOrder> {
     let norb = propagator.num_orbitals();
     let Some(signed) = signed.filter(|s| !(s.leg_a.is_static() && s.leg_b.is_static())) else {
         let (even, _) = pair_response_inner(
@@ -959,6 +991,7 @@ pub fn second_order_pair_response_at_frequency(
             d_a: &signed.leg_a.odd,
             d_b: &signed.leg_b.odd,
             omega,
+            time_odd,
         },
     )?;
     let odd_rotation = odd.ok_or_else(|| {
@@ -1265,6 +1298,8 @@ enum OddSector<'a> {
         d_a: &'a Matrix,
         d_b: &'a Matrix,
         omega: f64,
+        /// The time-odd exchange objects of the pair (restricted only).
+        time_odd: Option<&'a crate::response::time_odd_exchange::OddPair<'a>>,
     },
 }
 
@@ -1440,6 +1475,13 @@ fn pair_response_inner(
     {
         fock_ab_known_ao.add_assign(block)?;
     }
+    let time_odd = match odd_sector {
+        OddSector::DynamicDynamic { time_odd, .. } => time_odd,
+        _ => None,
+    };
+    if let Some(pair) = time_odd {
+        fock_ab_known_ao.add_assign(&pair.symmetric_fock_ao)?;
+    }
     let fock_ab_known_mo = propagator.fock_to_mo(&fock_ab_known_ao)?;
 
     let mut rhs = SecondOrderRhs::fixed_projector(
@@ -1458,12 +1500,28 @@ fn pair_response_inner(
             rhs.add_assign(&source.rhs_extra)?;
             (Some((source, d_b, omega)), None)
         }
-        OddSector::DynamicDynamic { d_a, d_b, omega } => {
-            let y = dynamic_odd_source(propagator, leg_a, leg_b, d_a, d_b);
-            // (ω_a + ω_b)Δ⁻¹y — skipped, not added as a zero, at a pair
-            // frequency of zero.
-            if omega != 0.0 {
-                rhs.add_assign(&gap_inverse(propagator, &y)?.scaled(omega))?;
+        OddSector::DynamicDynamic {
+            d_a,
+            d_b,
+            omega,
+            time_odd,
+        } => {
+            let mut y = dynamic_odd_source(propagator, leg_a, leg_b, d_a, d_b);
+            match time_odd {
+                None => {
+                    // (ω_a + ω_b)Δ⁻¹y — skipped, not added as a zero, at a
+                    // pair frequency of zero.
+                    if omega != 0.0 {
+                        rhs.add_assign(&gap_inverse(propagator, &y)?.scaled(omega))?;
+                    }
+                }
+                Some(pair) => {
+                    rhs.add_assign(&pair.even_source(propagator)?)?;
+                    y.add_assign(&pair.odd_source(propagator)?)?;
+                    if omega != 0.0 {
+                        rhs.add_assign(&pair.odd.solve_channel(pair.channel, &y)?.scaled(omega))?;
+                    }
+                }
             }
             (None, Some((y, d_a, d_b, omega)))
         }
@@ -1480,15 +1538,20 @@ fn pair_response_inner(
             // second-order object that oscillates (theory §24.1). A static
             // pair SKIPS it, so nothing about the static route changes.
             if let Some((omega_squared, sc, sc_t, scale)) = shift {
-                image.add_assign(
-                    &crate::response::dynamic_polarizability::frequency_shift_ao(
-                        sc,
-                        sc_t,
-                        scale,
-                        omega_squared,
-                        dp_ao,
+                match time_odd {
+                    Some(pair) => image.add_assign(
+                        &pair.odd.frequency_shift_ao(omega_squared, &[dp_ao])?[0],
                     )?,
-                )?;
+                    None => image.add_assign(
+                        &crate::response::dynamic_polarizability::frequency_shift_ao(
+                            sc,
+                            sc_t,
+                            scale,
+                            omega_squared,
+                            dp_ao,
+                        )?,
+                    )?,
+                }
             }
             Ok(Density::restricted(image))
         };
@@ -1525,9 +1588,27 @@ fn pair_response_inner(
         (Some((source, d_b, omega)), _) => Some(odd_rotation(
             propagator, leg_a, d_b, &source, &solved, omega,
         )),
-        (None, Some((y, d_a, d_b, omega))) => Some(dynamic_odd_rotation(
-            propagator, leg_a, leg_b, d_a, d_b, &y, &solved, omega,
-        )?),
+        (None, Some((y, d_a, d_b, omega))) => {
+            let mut rotation = dynamic_odd_rotation(
+                propagator, leg_a, leg_b, d_a, d_b, &y, &solved, omega,
+            )?;
+            if let Some(pair) = time_odd {
+                // D_vo = (Δ + K⁻)⁻¹[(ω_a + ω_b)Z + y + y_A − a_known].
+                let mut source = y.clone();
+                for &v in propagator.virtuals() {
+                    for &i in &occupied {
+                        source[(v, i)] += omega * solved[(v, i)];
+                    }
+                }
+                let d_vo = pair.odd.solve_channel(pair.channel, &source)?;
+                for &v in propagator.virtuals() {
+                    for &i in &occupied {
+                        rotation[(v, i)] = d_vo[(v, i)];
+                    }
+                }
+            }
+            Some(rotation)
+        }
         (None, None) => None,
     };
 
@@ -1696,7 +1777,7 @@ pub fn second_order_field_responses(
     molecule: &Molecule,
     options: &SecondOrderFieldOptions,
 ) -> Result<FieldSecondOrder> {
-    let mut scf = options.scf.clone();
+    let mut scf = crate::nn::path::fitted(&options.scf, molecule)?;
     scf.include_derivative_buffers = false;
     let mut generated = calculator.generate_scf_state(molecule, scf.clone())?;
     second_order_field_responses_from_state(&mut generated, &scf, &options.solver)
@@ -2146,6 +2227,7 @@ pub struct SignedSecondOrderUnrestricted {
 /// response, or a signed half whose even part is not the rotation of the
 /// `FirstOrderLeg` of its spin.
 #[allow(clippy::too_many_arguments)]
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn second_order_pair_response_unrestricted_at_frequency(
     generated: &mut GeneratedScfState,
     options: &GeneratedScfOptions,
@@ -2156,6 +2238,36 @@ pub(crate) fn second_order_pair_response_unrestricted_at_frequency(
     legs_b: [&FirstOrderLeg; 2],
     frozen: &FrozenPairUnrestricted,
     signed: Option<SignedPairUnrestricted<'_>>,
+) -> Result<SignedSecondOrderUnrestricted> {
+    second_order_pair_response_unrestricted_time_odd(
+        generated,
+        options,
+        solver_config,
+        system,
+        response_system,
+        legs_a,
+        legs_b,
+        frozen,
+        signed,
+        None,
+    )
+}
+
+/// [`second_order_pair_response_unrestricted_at_frequency`] with the
+/// per-spin time-odd exchange objects `[α, β]` (the symmetric cross Fock of
+/// each is the spin-summed one, which both channels see).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn second_order_pair_response_unrestricted_time_odd(
+    generated: &mut GeneratedScfState,
+    options: &GeneratedScfOptions,
+    solver_config: &ResponseSolverConfig,
+    system: &UcphfSystem,
+    response_system: &ResponseSystem<f64>,
+    legs_a: [&FirstOrderLeg; 2],
+    legs_b: [&FirstOrderLeg; 2],
+    frozen: &FrozenPairUnrestricted,
+    signed: Option<SignedPairUnrestricted<'_>>,
+    time_odd: Option<[&crate::response::time_odd_exchange::OddPair<'_>; 2]>,
 ) -> Result<SignedSecondOrderUnrestricted> {
     let propagators = [&system.alpha, &system.beta];
     let all_static = |s: &SignedPairUnrestricted<'_>| {
@@ -2270,6 +2382,7 @@ pub(crate) fn second_order_pair_response_unrestricted_at_frequency(
             d_a: &signed.leg_a[spin].odd,
             d_b: &signed.leg_b[spin].odd,
             omega,
+            time_odd: time_odd.map(|pairs| pairs[spin]),
         }),
     )?;
     let odd_rotation = odd.ok_or_else(|| {
@@ -2494,6 +2607,13 @@ fn pair_response_unrestricted_inner(
         {
             fock_known_ao.add_assign(block)?;
         }
+        if let OddSector::DynamicDynamic {
+            time_odd: Some(pair),
+            ..
+        } = odd[spin]
+        {
+            fock_known_ao.add_assign(&pair.symmetric_fock_ao)?;
+        }
         let fock_known_mo = propagators[spin].fock_to_mo(&fock_known_ao)?;
         let mut spin_rhs = SecondOrderRhs::fixed_projector(
             propagators[spin],
@@ -2509,10 +2629,30 @@ fn pair_response_unrestricted_inner(
                 spin_rhs.add_assign(&source.rhs_extra)?;
                 SpinOddSource::StaticDynamic { source, d_b, omega }
             }
-            OddSector::DynamicDynamic { d_a, d_b, omega } => {
-                let y = dynamic_odd_source(propagators[spin], legs_a[spin], legs_b[spin], d_a, d_b);
-                if omega != 0.0 {
-                    spin_rhs.add_assign(&gap_inverse(propagators[spin], &y)?.scaled(omega))?;
+            OddSector::DynamicDynamic {
+                d_a,
+                d_b,
+                omega,
+                time_odd,
+            } => {
+                let mut y =
+                    dynamic_odd_source(propagators[spin], legs_a[spin], legs_b[spin], d_a, d_b);
+                match time_odd {
+                    None => {
+                        if omega != 0.0 {
+                            spin_rhs
+                                .add_assign(&gap_inverse(propagators[spin], &y)?.scaled(omega))?;
+                        }
+                    }
+                    Some(pair) => {
+                        spin_rhs.add_assign(&pair.even_source(propagators[spin])?)?;
+                        y.add_assign(&pair.odd_source(propagators[spin])?)?;
+                        if omega != 0.0 {
+                            spin_rhs.add_assign(
+                                &pair.odd.solve_channel(pair.channel, &y)?.scaled(omega),
+                            )?;
+                        }
+                    }
                 }
                 SpinOddSource::DynamicDynamic { y, d_a, d_b, omega }
             }
@@ -2521,6 +2661,13 @@ fn pair_response_unrestricted_inner(
         rhs.push(spin_rhs);
     }
     let amplitudes = Amplitude::from_ov_matrices(response_system, &[&rhs[0], &rhs[1]])?;
+    let odd_operator = match odd[0] {
+        OddSector::DynamicDynamic {
+            time_odd: Some(pair),
+            ..
+        } => Some(pair.odd),
+        _ => None,
+    };
     let solution = {
         let state = &generated.electronic_state;
         let potential = &mut generated.scc_potential;
@@ -2528,6 +2675,13 @@ fn pair_response_unrestricted_inner(
             let (da, db) = dp.pair()?;
             let (mut ka, mut kb) =
                 ucphf_analytic_kernel_apply(state, potential, options, &p_alpha, &p_beta, da, db)?;
+            // The time-odd paired shift: −ω²(Δ^σ + K⁻_σ)⁻¹ per channel.
+            if let (Some((omega_squared, ..)), Some(odd)) = (shift, odd_operator) {
+                let shift = odd.frequency_shift_ao(omega_squared, &[da, db])?;
+                ka.add_assign(&shift[0])?;
+                kb.add_assign(&shift[1])?;
+                return Ok(Density::unrestricted(ka, kb));
+            }
             // The paired shift of an oscillating pair, each channel on its
             // own Δ^σ (theory (24.30)); a static pair SKIPS it.
             if let Some((omega_squared, sc, sc_t, scale)) = shift {
@@ -2600,16 +2754,38 @@ fn pair_response_unrestricted_inner(
                     &solved[spin],
                     omega,
                 ),
-                SpinOddSource::DynamicDynamic { y, d_a, d_b, omega } => dynamic_odd_rotation(
-                    propagators[spin],
-                    legs_a[spin],
-                    legs_b[spin],
-                    d_a,
-                    d_b,
-                    &y,
-                    &solved[spin],
-                    omega,
-                )?,
+                SpinOddSource::DynamicDynamic { y, d_a, d_b, omega } => {
+                    let mut rotation = dynamic_odd_rotation(
+                        propagators[spin],
+                        legs_a[spin],
+                        legs_b[spin],
+                        d_a,
+                        d_b,
+                        &y,
+                        &solved[spin],
+                        omega,
+                    )?;
+                    if let OddSector::DynamicDynamic {
+                        time_odd: Some(pair),
+                        ..
+                    } = odd[spin]
+                    {
+                        let propagator = propagators[spin];
+                        let mut source = y.clone();
+                        for &v in propagator.virtuals() {
+                            for &i in propagator.occupied() {
+                                source[(v, i)] += omega * solved[spin][(v, i)];
+                            }
+                        }
+                        let d_vo = pair.odd.solve_channel(pair.channel, &source)?;
+                        for &v in propagator.virtuals() {
+                            for &i in propagator.occupied() {
+                                rotation[(v, i)] = d_vo[(v, i)];
+                            }
+                        }
+                    }
+                    rotation
+                }
             };
             out.push(rotation);
         }
@@ -2667,7 +2843,7 @@ pub fn second_order_nuclear_pairs_unrestricted(
             )));
         }
     }
-    let mut options = scf_options.clone();
+    let mut options = crate::nn::path::fitted(scf_options, molecule)?;
     options.include_derivative_buffers = true;
     let mut generated = calculator.generate_scf_state(molecule, options.clone())?;
     let system = unrestricted_system(&generated)?;

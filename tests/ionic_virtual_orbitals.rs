@@ -114,3 +114,32 @@ fn water_cation_uses_the_same_vertical_threshold_as_separate_scf_calls() {
         r.projected_residual_hartree
     );
 }
+
+#[test]
+fn a_memory_limit_bounds_the_ionic_basis() {
+    let calc = GxtbCalculator::new(ParameterStore::from_path("data/parameters").unwrap());
+    let atoms = [-0.7, 0.7].map(|z| Atom {
+        atomic_number: 1,
+        position: [0.0, 0.0, z],
+    });
+    let mol = Molecule::new(atoms.to_vec(), 0).unwrap();
+    let scf = GeneratedScfOptions::default();
+    let solve = |memory_limit_bytes| {
+        ionic_virtual_orbitals(
+            &calc,
+            &mol,
+            &scf,
+            &IonicVirtualOptions {
+                memory_limit_bytes,
+                ..Default::default()
+            },
+        )
+    };
+    let error = solve(Some(1023)).err().unwrap().to_string();
+    assert!(error.contains("the memory limit is 1023 B"), "{error}");
+    let (bounded, free) = (solve(Some(1 << 30)).unwrap(), solve(None).unwrap());
+    assert_eq!(
+        bounded.orbital_energies_hartree,
+        free.orbital_energies_hartree
+    );
+}

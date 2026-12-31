@@ -2,7 +2,7 @@
 // This file is part of gxtb-rs.
 //! Spin-conserving collinear molecular magnetic circular dichroism.
 
-use super::{ParityMatrices, magnetic_kernel_image, pair_local_image, rpa_bands};
+use super::{ParityMatrices, bands, magnetic_kernel_image, pair_local_image};
 use crate::error::{GxtbError, Result};
 use crate::hessian::cpscf::prepare_cpscf_analytic_kernel;
 use crate::hessian::cpscf_kernel_exchange::shell_charge_response;
@@ -10,15 +10,12 @@ use crate::hessian::cpscf_uhf::{PreparedUcphfKernel, UcphfSystem};
 use crate::integrals::GeneratedScfState;
 use crate::magnetic::giao::MagneticModel;
 use crate::magnetic::mcd::McdSpectrum;
-use crate::magnetic::mcd::london_tda::{
-    centred_dipoles, faraday_lines, transition_operator, transport_field,
-};
+use crate::magnetic::mcd::london_tda::{centred_dipoles, transition_operator, transport_field};
 use crate::magnetic::susceptibility::{
     AntiHermitianKernel, MagneticOperators, ReferenceDensities, UnrestrictedImaginarySector,
 };
 use crate::matrix::Matrix;
 use crate::response::{ResponseSolverConfig, TdMethod};
-use crate::scf::generalized_symmetric_eigen;
 
 #[cfg(test)]
 mod tests;
@@ -274,40 +271,9 @@ pub(in crate::magnetic::mcd) fn spectrum(
             }
         }
     }
-    let states = match method {
-        TdMethod::Rpa => {
-            let (states, pole_residual) = rpa_bands(&parity, &electric, &derivatives, requested)?;
-            residual = residual.max(pole_residual);
-            converged &= pole_residual <= config.tolerance;
-            states
-        }
-        TdMethod::Tda => {
-            let mut resonant = parity.even;
-            resonant.add_assign(&parity.odd)?;
-            let resonant = resonant.scaled(0.5);
-            let roots = generalized_symmetric_eigen(&resonant, &Matrix::identity(n))?;
-            if roots.values[0] <= 0.0 {
-                return Err(GxtbError::InvalidInput(format!(
-                    "collinear MCD requires a stable TDA spectrum; lowest root {:.6e} hartree",
-                    roots.values[0],
-                )));
-            }
-            let mut perturbations = Vec::with_capacity(3);
-            let mut moments_prime = Vec::with_capacity(3);
-            for (mixing, electric_prime) in parity.field_mixing.into_iter().zip(derivatives) {
-                let block = mixing.sub(&mixing.transpose())?.scaled(0.5);
-                perturbations.push(roots.vectors.transpose_mul(&block)?.mul(&roots.vectors)?);
-                moments_prime.push(electric_prime.mul(&roots.vectors)?);
-            }
-            faraday_lines(
-                &roots.values,
-                requested,
-                &electric.mul(&roots.vectors)?,
-                &moments_prime,
-                &perturbations,
-            )
-        }
-    };
+    let (states, pole_residual) = bands(method, &parity, &electric, &derivatives, requested)?;
+    residual = residual.max(pole_residual);
+    converged &= pole_residual <= config.tolerance;
     Ok(McdSpectrum {
         states,
         converged,

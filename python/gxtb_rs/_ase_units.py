@@ -25,6 +25,7 @@ def _factor(energy_power, length_power):
 _ENTROPY = (1, 0, "eV/K")
 _RECIPROCAL_LENGTH = (0, -1, "angstrom^-1")
 _DOS = (-1, 0, "states/eV")
+_SOFTNESS = (-1, 0, "eV^-1")
 _ENERGY = (1, 0, "eV")
 _LENGTH = (0, 1, "angstrom")
 _AREA = (0, 2, "angstrom^2")
@@ -56,16 +57,16 @@ _SUFFIXES = (
 )
 
 
-def _convert_report(value, fields, explicit_suffixes, indexed_energies=()):
+def _convert_report(value, fields, explicit_suffixes, indexed_energies=(), groups=()):
     if isinstance(value, (list, tuple)):
-        return type(value)(_convert_report(item, fields, explicit_suffixes, indexed_energies) for item in value)
+        return type(value)(_convert_report(item, fields, explicit_suffixes, indexed_energies, groups) for item in value)
     if not isinstance(value, dict):
         return value
 
     output = type(value)(value)
     units = {}
     for key, original in value.items():
-        item = _convert_report(original, fields, explicit_suffixes, indexed_energies)
+        item = _convert_report(original, fields, explicit_suffixes, indexed_energies, groups)
         target = key
         dimension = fields.get(key)
         if explicit_suffixes:
@@ -78,7 +79,13 @@ def _convert_report(value, fields, explicit_suffixes, indexed_energies=()):
             del output[key]
             if target in value:
                 continue
-        if dimension is not None and not isinstance(item, dict) and item is not None:
+        if key in groups and isinstance(item, dict):
+            # Numbers of one dimension by name, like the terms of an energy.
+            energy_power, length_power, label = dimension
+            power = _factor(energy_power, length_power)
+            item = type(item)((name, _scale(part, power)) for name, part in item.items())
+            units[target] = label
+        elif dimension is not None and not isinstance(item, dict) and item is not None:
             energy_power, length_power, label = dimension
             item = _scale(item, _factor(energy_power, length_power))
             units[target] = label
@@ -106,18 +113,23 @@ def _convert_report(value, fields, explicit_suffixes, indexed_energies=()):
     return output
 
 
-def ase_result(*groups, suffixes=False, indexed_energies=()):
-    """Convert the specified output fields while retaining native report data types."""
+def ase_result(*dimensions, suffixes=False, indexed_energies=(), groups=()):
+    """Convert the specified output fields while retaining native report data types.
+
+    ``groups`` names the converted fields that hold numbers by name instead of
+    a number or an array. A nested report is not one: its own fields are
+    converted by their names.
+    """
     fields = {
         field: dimension
-        for dimension, names in groups
+        for dimension, names in dimensions
         for field in names.split()
     }
 
     def decorate(method):
         @wraps(method)
         def wrapped(*args, **kwargs):
-            return _convert_report(method(*args, **kwargs), fields, suffixes, indexed_energies)
+            return _convert_report(method(*args, **kwargs), fields, suffixes, indexed_energies, groups)
 
         return wrapped
 

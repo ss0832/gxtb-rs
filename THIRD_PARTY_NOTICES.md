@@ -32,7 +32,7 @@ Scope, stated so it is not mistaken for more than it is:
 - DATA provenance is separate from the Rust dependency closure. Baseline and
   solvation parameter sources and terms are documented in `PARAMETER_NOTICES.md`.
   `data/parameters/provenance.json` covers the baseline arrays; the solvation
-  review is in `validation/provenance/code-review.json`. Other data retain
+  review is in `docs/license-and-code-provenance-review.md`. Other data retain
   their separate notices.
 
 ## q-vSZP effective core potentials
@@ -41,7 +41,22 @@ The ionic attachment operator uses the unmodified effective core data from the G
 
 The optional atomic spin-orbit calculation embeds coefficients from the Stuttgart potentials as distributed in PySCF 2.15.1, copyright the PySCF developers, under Apache-2.0. The data record identifies the exact upstream tables, hashes, and original papers. [Data provenance](data/ionic_core/README.md#two-component-atomic-potentials) and [Apache-2.0 text](third_party/licenses/axtb-0.2.0/APACHE-2.0.txt).
 
-Crates: **171** (9 build-time only; 15 with canonical
+## multicharge
+
+The EEQ-BC charge model in `src/formula/eeqbc.rs` is a modified version of code from multicharge, copyright 2021-2026 Sebastian Ehlert, under Apache-2.0. The changes are listed in that file, and the related parameter tables in `PARAMETER_NOTICES.md`. [multicharge source](https://github.com/grimme-lab/multicharge) and [Apache-2.0 text](third_party/licenses/multicharge-0.6.0/LICENSE).
+
+## Data that NN-xTB models are trained on
+
+This repository contains no training data. The scripts in `tools/scripts` fetch it from the
+authors' deposits, and a model trained on it is a result computed from it. These sources ask
+for attribution; the full list, with versions, licences and what was selected, is in
+[docs/nn-xtb.md](docs/nn-xtb.md#base-121-sources-none-of-them-is-distributed-with-gxtb-rs).
+
+- **RDB7**, version 1.0.1: K. Spiekermann, L. Pattanaik, W. H. Green, [doi:10.5281/zenodo.6618262](https://doi.org/10.5281/zenodo.6618262), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). A selection of the reactions is used, converted to another format.
+- **MSR-ACC/TAE25**, version 3: S. Ehlert et al., [doi:10.5281/zenodo.17629321](https://doi.org/10.5281/zenodo.17629321), [CDLA-Permissive-2.0](https://cdla.dev/permissive-2-0/). A selection of the molecules is used, converted to another format.
+- **GMTKN55**: L. Goerigk et al., [doi:10.1039/C7CP04913G](https://doi.org/10.1039/C7CP04913G), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Converted to another format.
+
+Crates: **168** (10 build-time only; 15 with canonical
 text supplied for a licence the tarball does not carry).
 
 ## Index
@@ -62,7 +77,7 @@ text supplied for a licence the tarball does not carry).
 | `crossbeam` | 0.8.4 | MIT OR Apache-2.0 |  | `LICENSE-APACHE`, `LICENSE-MIT` |
 | `crossbeam-channel` | 0.5.15 | MIT OR Apache-2.0 |  | `LICENSE-APACHE`, `LICENSE-MIT`, `LICENSE-THIRD-PARTY` |
 | `crossbeam-deque` | 0.8.6 | MIT OR Apache-2.0 |  | `LICENSE-APACHE`, `LICENSE-MIT` |
-| `crossbeam-epoch` | 0.9.18 | MIT OR Apache-2.0 |  | `LICENSE-APACHE`, `LICENSE-MIT` |
+| `crossbeam-epoch` | 0.9.21 | MIT OR Apache-2.0 |  | `LICENSE-APACHE`, `LICENSE-MIT` |
 | `crossbeam-queue` | 0.3.12 | MIT OR Apache-2.0 |  | `LICENSE-APACHE`, `LICENSE-MIT` |
 | `crossbeam-utils` | 0.8.21 | MIT OR Apache-2.0 |  | `LICENSE-APACHE`, `LICENSE-MIT` |
 | `crunchy` | 0.2.4 | MIT |  | `LICENSE` |
@@ -99,7 +114,6 @@ text supplied for a licence the tarball does not carry).
 | `heck` | 0.5.0 | MIT OR Apache-2.0 |  | `LICENSE-APACHE`, `LICENSE-MIT` |
 | `hermit-abi` | 0.5.2 | MIT OR Apache-2.0 |  | `LICENSE-APACHE`, `LICENSE-MIT` |
 | `indexmap` | 2.14.1 | Apache-2.0 OR MIT |  | `LICENSE-APACHE`, `LICENSE-MIT` |
-| `indoc` | 2.0.7 | MIT OR Apache-2.0 |  | `LICENSE-APACHE`, `LICENSE-MIT` |
 | `interpol` | 0.2.1 | MIT | yes | `LICENSE` |
 | `itoa` | 1.0.18 | MIT OR Apache-2.0 |  | `LICENSE-APACHE`, `LICENSE-MIT` |
 | `lazy_static` | 1.5.0 | MIT OR Apache-2.0 |  | `LICENSE-APACHE`, `LICENSE-MIT` |
@@ -110,7 +124,6 @@ text supplied for a licence the tarball does not carry).
 | `matchers` | 0.2.0 | MIT |  | `LICENSE` |
 | `matrixmultiply` | 0.3.10 | MIT/Apache-2.0 |  | `LICENSE-APACHE`, `LICENSE-MIT` |
 | `memchr` | 2.8.1 | Unlicense OR MIT |  | `COPYING`, `LICENSE-MIT`, `UNLICENSE` |
-| `memoffset` | 0.9.1 | MIT |  | `LICENSE` |
 | `nano-gemm` | 0.2.2 | MIT |  | canonical text |
 | `nano-gemm-c32` | 0.2.1 | MIT |  | canonical text |
 | `nano-gemm-c64` | 0.2.1 | MIT |  | canonical text |
@@ -126,27 +139,27 @@ text supplied for a licence the tarball does not carry).
 | `num-integer` | 0.1.46 | MIT OR Apache-2.0 |  | `LICENSE-APACHE`, `LICENSE-MIT` |
 | `num-traits` | 0.2.19 | MIT OR Apache-2.0 |  | `LICENSE-APACHE`, `LICENSE-MIT` |
 | `num_cpus` | 1.17.0 | MIT OR Apache-2.0 |  | `LICENSE-APACHE`, `LICENSE-MIT` |
-| `numpy` | 0.23.0 | BSD-2-Clause |  | `LICENSE` |
+| `numpy` | 0.30.0 | BSD-2-Clause |  | `LICENSE` |
 | `once_cell` | 1.21.4 | MIT OR Apache-2.0 |  | `LICENSE-APACHE`, `LICENSE-MIT` |
 | `paste` | 1.0.15 | MIT OR Apache-2.0 |  | `LICENSE-APACHE`, `LICENSE-MIT` |
 | `pest` | 2.8.6 | MIT OR Apache-2.0 |  | `LICENSE-APACHE`, `LICENSE-MIT` |
 | `pest_derive` | 2.8.6 | MIT OR Apache-2.0 |  | `LICENSE-APACHE`, `LICENSE-MIT` |
 | `pest_generator` | 2.8.6 | MIT OR Apache-2.0 |  | `LICENSE-APACHE`, `LICENSE-MIT` |
 | `pest_meta` | 2.8.6 | MIT OR Apache-2.0 |  | `LICENSE-APACHE`, `LICENSE-MIT` |
-| `pin-project-lite` | 0.2.17 | Apache-2.0 OR MIT |  | `LICENSE-APACHE`, `LICENSE-MIT` |
+| `pin-project-lite` | 0.2.19 | Apache-2.0 OR MIT |  | `LICENSE-APACHE`, `LICENSE-MIT` |
 | `portable-atomic` | 1.13.1 | Apache-2.0 OR MIT |  | `LICENSE-APACHE`, `LICENSE-MIT` |
 | `portable-atomic-util` | 0.2.7 | Apache-2.0 OR MIT |  | `LICENSE-APACHE`, `LICENSE-MIT` |
 | `ppv-lite86` | 0.2.21 | MIT OR Apache-2.0 |  | `LICENSE-APACHE`, `LICENSE-MIT` |
-| `private-gemm-x86` | 0.1.20 | MIT |  | `LICENSE` |
+| `private-gemm-x86` | 0.1.22 | MIT |  | `LICENSE` |
 | `proc-macro2` | 1.0.106 | MIT OR Apache-2.0 |  | `LICENSE-APACHE`, `LICENSE-MIT` |
 | `pulp` | 0.22.2 | MIT |  | `LICENSE` |
 | `pulp-wasm-simd-flag` | 0.1.0 | MIT |  | canonical text |
 | `py_literal` | 0.4.0 | MIT OR Apache-2.0 |  | `LICENSE-APACHE`, `LICENSE-MIT` |
-| `pyo3` | 0.23.5 | MIT OR Apache-2.0 |  | `LICENSE-APACHE`, `LICENSE-MIT` |
-| `pyo3-build-config` | 0.23.5 | MIT OR Apache-2.0 |  | `LICENSE-APACHE`, `LICENSE-MIT` |
-| `pyo3-ffi` | 0.23.5 | MIT OR Apache-2.0 |  | `LICENSE-APACHE`, `LICENSE-MIT` |
-| `pyo3-macros` | 0.23.5 | MIT OR Apache-2.0 |  | `LICENSE-APACHE`, `LICENSE-MIT` |
-| `pyo3-macros-backend` | 0.23.5 | MIT OR Apache-2.0 |  | `LICENSE-APACHE`, `LICENSE-MIT` |
+| `pyo3` | 0.30.1 | MIT OR Apache-2.0 |  | `LICENSE-APACHE`, `LICENSE-MIT` |
+| `pyo3-build-config` | 0.30.1 | MIT OR Apache-2.0 | yes | `LICENSE-APACHE`, `LICENSE-MIT` |
+| `pyo3-ffi` | 0.30.1 | MIT OR Apache-2.0 |  | `LICENSE-APACHE`, `LICENSE-MIT` |
+| `pyo3-macros` | 0.30.1 | MIT OR Apache-2.0 |  | `LICENSE-APACHE`, `LICENSE-MIT` |
+| `pyo3-macros-backend` | 0.30.1 | MIT OR Apache-2.0 |  | `LICENSE-APACHE`, `LICENSE-MIT` |
 | `qd` | 0.8.0 | MIT |  | `LICENSE` |
 | `quote` | 1.0.45 | MIT OR Apache-2.0 |  | `LICENSE-APACHE`, `LICENSE-MIT` |
 | `r-efi` | 5.3.0 | MIT OR Apache-2.0 OR LGPL-2.1-or-later |  | canonical text |
@@ -168,10 +181,10 @@ text supplied for a licence the tarball does not carry).
 | `same-file` | 1.0.6 | Unlicense/MIT |  | `COPYING`, `LICENSE-MIT`, `UNLICENSE` |
 | `scoped-tls` | 1.0.1 | MIT/Apache-2.0 |  | `LICENSE-APACHE`, `LICENSE-MIT` |
 | `seq-macro` | 0.3.6 | MIT OR Apache-2.0 |  | `LICENSE-APACHE`, `LICENSE-MIT` |
-| `serde` | 1.0.229 | MIT OR Apache-2.0 |  | `LICENSE-APACHE`, `LICENSE-MIT` |
-| `serde_core` | 1.0.229 | MIT OR Apache-2.0 |  | `LICENSE-APACHE`, `LICENSE-MIT` |
-| `serde_derive` | 1.0.229 | MIT OR Apache-2.0 |  | `LICENSE-APACHE`, `LICENSE-MIT` |
-| `serde_json` | 1.0.154 | MIT OR Apache-2.0 | yes | `LICENSE-APACHE`, `LICENSE-MIT` |
+| `serde` | 1.0.230 | MIT OR Apache-2.0 |  | `LICENSE-APACHE`, `LICENSE-MIT` |
+| `serde_core` | 1.0.230 | MIT OR Apache-2.0 |  | `LICENSE-APACHE`, `LICENSE-MIT` |
+| `serde_derive` | 1.0.230 | MIT OR Apache-2.0 |  | `LICENSE-APACHE`, `LICENSE-MIT` |
+| `serde_json` | 1.0.157 | MIT OR Apache-2.0 | yes | `LICENSE-APACHE`, `LICENSE-MIT` |
 | `serde_spanned` | 0.6.9 | MIT OR Apache-2.0 |  | `LICENSE-APACHE`, `LICENSE-MIT` |
 | `sha2` | 0.10.9 | MIT OR Apache-2.0 | yes | `LICENSE-APACHE`, `LICENSE-MIT` |
 | `sharded-slab` | 0.1.7 | MIT |  | `LICENSE` |
@@ -182,7 +195,7 @@ text supplied for a licence the tarball does not carry).
 | `syn` | 2.0.117 | MIT OR Apache-2.0 |  | `LICENSE-APACHE`, `LICENSE-MIT` |
 | `syn` | 3.0.4 | MIT OR Apache-2.0 |  | `LICENSE-APACHE`, `LICENSE-MIT` |
 | `sysctl` | 0.6.0 | MIT |  | `LICENSE-MIT` |
-| `target-lexicon` | 0.12.16 | Apache-2.0 WITH LLVM-exception |  | `LICENSE` |
+| `target-lexicon` | 0.13.6 | Apache-2.0 WITH LLVM-exception |  | `LICENSE` |
 | `thiserror` | 1.0.69 | MIT OR Apache-2.0 |  | `LICENSE-APACHE`, `LICENSE-MIT` |
 | `thiserror-impl` | 1.0.69 | MIT OR Apache-2.0 |  | `LICENSE-APACHE`, `LICENSE-MIT` |
 | `thread_local` | 1.1.9 | MIT OR Apache-2.0 |  | `LICENSE-APACHE`, `LICENSE-MIT` |
@@ -197,7 +210,6 @@ text supplied for a licence the tarball does not carry).
 | `typenum` | 1.20.1 | MIT OR Apache-2.0 |  | `LICENSE`, `LICENSE-APACHE`, `LICENSE-MIT` |
 | `ucd-trie` | 0.1.7 | MIT OR Apache-2.0 |  | `LICENSE-APACHE`, `LICENSE-MIT` |
 | `unicode-ident` | 1.0.24 | (MIT OR Apache-2.0) AND Unicode-3.0 |  | `LICENSE-APACHE`, `LICENSE-MIT`, `LICENSE-UNICODE` |
-| `unindent` | 0.2.4 | MIT OR Apache-2.0 |  | `LICENSE-APACHE`, `LICENSE-MIT` |
 | `valuable` | 0.1.1 | MIT |  | canonical text |
 | `version_check` | 0.9.5 | MIT/Apache-2.0 | yes | `LICENSE-APACHE`, `LICENSE-MIT` |
 | `walkdir` | 2.5.0 | Unlicense/MIT |  | `COPYING`, `LICENSE-MIT`, `UNLICENSE` |
@@ -2766,7 +2778,7 @@ limitations under the License.
 ```
 </details>
 
-### `crossbeam-deque 0.8.6`, `crossbeam-epoch 0.9.18`, `crossbeam-queue 0.3.12`, `crossbeam-utils 0.8.21`
+### `crossbeam-deque 0.8.6`, `crossbeam-epoch 0.9.21`, `crossbeam-queue 0.3.12`, `crossbeam-utils 0.8.21`
 
 SPDX: MIT OR Apache-2.0
 
@@ -3808,7 +3820,7 @@ SOFTWARE.
 ```
 </details>
 
-### `dyn-stack-macros 0.1.3`, `private-gemm-x86 0.1.20`, `qd 0.8.0`, `spindle 0.2.6`
+### `dyn-stack-macros 0.1.3`, `private-gemm-x86 0.1.22`, `qd 0.8.0`, `spindle 0.2.6`
 
 SPDX: MIT
 
@@ -7224,11 +7236,42 @@ DEALINGS IN THE SOFTWARE.
 ```
 </details>
 
-### `indoc 2.0.7`, `itoa 1.0.18`, `paste 1.0.15`, `proc-macro2 1.0.106`, `quote 1.0.45`, `rustc-hash 2.1.3`, `rustversion 1.0.22`, `seq-macro 0.3.6`, `serde 1.0.229`, `serde_core 1.0.229`, `serde_derive 1.0.229`, `serde_json 1.0.154`, `syn 2.0.117`, `syn 3.0.4`, `thiserror 1.0.69`, `thiserror-impl 1.0.69`, `unindent 0.2.4`
+### `interpol 0.2.1`
+
+SPDX: MIT
+
+Upstream: https://github.com/tanakh/interpol
+
+<details><summary>LICENSE</summary>
+
+```
+MIT License
+
+Copyright (c) 2020 Hideyuki Tanaka
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+</details>
+
+### `itoa 1.0.18`, `paste 1.0.15`, `proc-macro2 1.0.106`, `quote 1.0.45`, `rustc-hash 2.1.3`, `rustversion 1.0.22`, `seq-macro 0.3.6`, `serde 1.0.230`, `serde_core 1.0.230`, `serde_derive 1.0.230`, `serde_json 1.0.157`, `syn 2.0.117`, `syn 3.0.4`, `thiserror 1.0.69`, `thiserror-impl 1.0.69`
 
 SPDX: Apache-2.0 OR MIT, MIT OR Apache-2.0
-
-Upstream: https://github.com/dtolnay/indoc
 
 Upstream: https://github.com/dtolnay/itoa
 
@@ -7460,39 +7503,6 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
-```
-</details>
-
-### `interpol 0.2.1`
-
-SPDX: MIT
-
-Upstream: https://github.com/tanakh/interpol
-
-<details><summary>LICENSE</summary>
-
-```
-MIT License
-
-Copyright (c) 2020 Hideyuki Tanaka
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
 ```
 </details>
 
@@ -8545,37 +8555,6 @@ DEALINGS IN THE SOFTWARE.
 ```
 </details>
 
-### `memoffset 0.9.1`
-
-SPDX: MIT
-
-Upstream: https://github.com/Gilnaa/memoffset
-
-<details><summary>LICENSE</summary>
-
-```
-Copyright (c) 2017 Gilad Naaman
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-```
-</details>
-
 ### `nano-gemm 0.2.2`
 
 SPDX: MIT
@@ -9160,7 +9139,7 @@ THE SOFTWARE.
 ```
 </details>
 
-### `numpy 0.23.0`
+### `numpy 0.30.0`
 
 SPDX: BSD-2-Clause
 
@@ -9197,7 +9176,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 </details>
 
-### `pin-project-lite 0.2.17`, `portable-atomic 1.13.1`, `portable-atomic-util 0.2.7`
+### `pin-project-lite 0.2.19`, `portable-atomic 1.13.1`, `portable-atomic-util 0.2.7`
 
 SPDX: Apache-2.0 OR MIT
 
@@ -9900,7 +9879,7 @@ SOFTWARE.
 ```
 </details>
 
-### `pyo3 0.23.5`, `pyo3-build-config 0.23.5`, `pyo3-ffi 0.23.5`, `pyo3-macros 0.23.5`, `pyo3-macros-backend 0.23.5`
+### `pyo3 0.30.1`, `pyo3-build-config 0.30.1`, `pyo3-ffi 0.30.1`, `pyo3-macros 0.30.1`, `pyo3-macros-backend 0.30.1`
 
 SPDX: MIT OR Apache-2.0
 
@@ -11786,7 +11765,7 @@ THE SOFTWARE.
 ```
 </details>
 
-### `target-lexicon 0.12.16`
+### `target-lexicon 0.13.6`
 
 SPDX: Apache-2.0 WITH LLVM-exception
 

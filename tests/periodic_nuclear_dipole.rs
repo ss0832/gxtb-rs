@@ -19,8 +19,13 @@ use gxtb_rs::{Atom, GeneratedScfOptions, GxtbCalculator, Molecule, ParameterStor
 
 #[test]
 fn cubic_gaussian_pso_and_dso_match_the_real_lattice_gauss_law() {
+    for exponent in [0.5, 30.0] {
+        cubic_gaussian_check(exponent);
+    }
+}
+
+fn cubic_gaussian_check(exponent: f64) {
     let cell = 6.0;
-    let exponent = 0.5;
     let gauss_exponent = 2.0 * exponent;
     let lattice = Lattice::new([[cell, 0.0, 0.0], [0.0, cell, 0.0], [0.0, 0.0, cell]]).unwrap();
     let shells = [
@@ -53,7 +58,8 @@ fn cubic_gaussian_pso_and_dso_match_the_real_lattice_gauss_law() {
     let s_expected = 2.0 * s_norm_square * field_position;
     let transform = cartesian_to_spherical_transform(1).unwrap();
     let mut errors = Vec::new();
-    for cutoff in [4.0, 6.0, 8.0, 10.0] {
+    // The cutoff divides the reciprocal and the real sum, not the accuracy.
+    for cutoff in [2.0, 4.0, 8.0, 16.0] {
         let results =
             periodic_nuclear_dipole_operators(&lattice, &shells, [0.0; 3], 4.0, cutoff).unwrap();
         assert_eq!(results.len(), 1);
@@ -83,24 +89,23 @@ fn cubic_gaussian_pso_and_dso_match_the_real_lattice_gauss_law() {
                     } else {
                         0.0
                     };
-                    error = error.max((cartesian[(i, j)] - expected).abs());
+                    error = error.max((cartesian[(i, j)] - expected).abs() / p_expected);
                 }
             }
             assert!(home.pso[alpha][(0, 0)].abs() < 1e-15);
             for beta in 0..3 {
                 let expected = if alpha == beta { s_expected } else { 0.0 };
-                error = error.max((home.dso_midpoint[alpha][beta][(0, 0)] - expected).abs());
+                error = error
+                    .max((home.dso_midpoint[alpha][beta][(0, 0)] - expected).abs() / s_expected);
             }
         }
         errors.push(error);
     }
     println!(
-        "nuclear dipole raw PSO = {p_expected:.9e} bohr^-3 and DSO = {s_expected:.9e} bohr^-1, reciprocal convergence {errors:?}"
+        "nuclear dipole raw PSO = {p_expected:.9e} bohr^-3 and DSO = {s_expected:.9e} bohr^-1, relative errors {errors:?}"
     );
     assert!(p_expected > 0.1 && s_expected > 0.1);
-    assert!(errors[0] > 1e-4);
-    assert!(errors.windows(2).all(|pair| pair[1] < pair[0]));
-    assert!(errors[3] < 1e-9);
+    assert!(errors.iter().all(|error| *error < 1e-11));
 }
 
 struct DipoleField<'a> {

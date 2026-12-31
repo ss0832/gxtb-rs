@@ -329,7 +329,7 @@ fn the_two_dataset_shapes_are_not_mixed() {
 #[test]
 fn predicted_reaction_energies_group_by_subset() {
     let set = load(EXAMPLE).expect("load");
-    // Fake structure energies: index order is first-seen order.
+    // Artificial structure energies: index order is first-seen order.
     let energies: Vec<f64> = (0..set.samples.len()).map(|i| -(i as f64)).collect();
     let grouped = predicted_by_subset(&set, &energies).expect("group");
     assert_eq!(grouped.len(), 2);

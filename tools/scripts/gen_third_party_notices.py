@@ -412,7 +412,7 @@ def render(crates, unresolved):
     w("- DATA provenance is separate from the Rust dependency closure. Baseline and")
     w("  solvation parameter sources and terms are documented in `PARAMETER_NOTICES.md`.")
     w("  `data/parameters/provenance.json` covers the baseline arrays; the solvation")
-    w("  review is in `validation/provenance/code-review.json`. Other data retain")
+    w("  review is in `docs/license-and-code-provenance-review.md`. Other data retain")
     w("  their separate notices.\n")
     w("## q-vSZP effective core potentials\n")
     w("The ionic attachment operator uses the unmodified effective core data from the Grimme group's "
@@ -421,6 +421,33 @@ def render(crates, unresolved):
       "source record describes the independently generated additional semicore orbitals. "
       "[qvSZP source](https://github.com/grimme-lab/qvSZP/tree/f4c55d0aa8549bbb5afc7c264c3914f09ca223f7) "
       "and [provenance record](data/ionic_core/README.md).\n")
+    w("The optional atomic spin-orbit calculation embeds coefficients from the Stuttgart potentials "
+      "as distributed in PySCF 2.15.1, copyright the PySCF developers, under Apache-2.0. The data record "
+      "identifies the exact upstream tables, hashes, and original papers. "
+      "[Data provenance](data/ionic_core/README.md#two-component-atomic-potentials) and "
+      "[Apache-2.0 text](third_party/licenses/axtb-0.2.0/APACHE-2.0.txt).\n")
+    w("## multicharge\n")
+    w("The EEQ-BC charge model in `src/formula/eeqbc.rs` is a modified version of code from multicharge, "
+      "copyright 2021-2026 Sebastian Ehlert, under Apache-2.0. The changes are listed in that file, and the "
+      "related parameter tables in `PARAMETER_NOTICES.md`. "
+      "[multicharge source](https://github.com/grimme-lab/multicharge) and "
+      "[Apache-2.0 text](third_party/licenses/multicharge-0.6.0/LICENSE).\n")
+    w("## Data that NN-xTB models are trained on\n")
+    w("This repository contains no training data. The scripts in `tools/scripts` fetch it from the")
+    w("authors' deposits, and a model trained on it is a result computed from it. These sources ask")
+    w("for attribution; the full list, with versions, licences and what was selected, is in")
+    w("[docs/nn-xtb.md](docs/nn-xtb.md#base-121-sources-none-of-them-is-distributed-with-gxtb-rs).\n")
+    w("- **RDB7**, version 1.0.1: K. Spiekermann, L. Pattanaik, W. H. Green, "
+      "[doi:10.5281/zenodo.6618262](https://doi.org/10.5281/zenodo.6618262), "
+      "[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). A selection of the reactions is used, "
+      "converted to another format.")
+    w("- **MSR-ACC/TAE25**, version 3: S. Ehlert et al., "
+      "[doi:10.5281/zenodo.17629321](https://doi.org/10.5281/zenodo.17629321), "
+      "[CDLA-Permissive-2.0](https://cdla.dev/permissive-2-0/). A selection of the molecules is used, "
+      "converted to another format.")
+    w("- **GMTKN55**: L. Goerigk et al., "
+      "[doi:10.1039/C7CP04913G](https://doi.org/10.1039/C7CP04913G), "
+      "[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Converted to another format.\n")
     build_only = sum(1 for c in crates if c["build_only"])
     added = sum(1 for c in crates if c["added"])
     w(f"Crates: **{len(crates)}** ({build_only} build-time only; {added} with canonical")

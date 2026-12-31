@@ -45,25 +45,25 @@ Spin-resolved kernel blocks `K^στ[·] = (∂F^σ/∂P^τ)[·]`; real orbitals 
   (`P_α = P_β = P/2`) with `δP_α = +ΔP, δP_β = −ΔP`. Coulomb-type channels
   (γ2/3/4, first-order, AES, D4, VSH) cancel identically; survivors are the
   W-spin channel and same-spin exchange.
-- **Antisymmetric channel — Default zero (frozen decision)**:
+- **Antisymmetric channel — default zero**:
   Coulomb-type channels see the density exclusively through
   symmetrized-Mulliken descriptors
   `q_A(ΔP) = ½ Σ_{μ∈A,ν} (ΔP_μν + ΔP_νμ) S_μν` (Niehaus review Eq. 16), which
-  vanish on `D_a`; only the direct exchange could act there. But the g-xTB
-  exchange is defined as an energy functional on symmetric densities and an
-  `E[P]` does not determine the ERI pairing `(μκ|νλ)` that drives `A ≠ B` in
-  true TD-HF — off-manifold extensions are a modeling choice. The default is
-  the TD-DFTB-consistent `Ê(P) = E(Sym P)` ⇒ `𝒦[D_a] ≡ 0` for closed shells:
-  `(A−B)` is diagonal (`Δε`) and RPA reduces to the Hermitian Casida form
-  `Ω = Δ^½ (A+B) Δ^½`. A pair-symmetric canonical extension
-  `K₁[D] = −⅛(stage[D]ᵀ + M[D])` (trace-pairing of the staged bilinear form;
-  `kfock_stage` / `kfock_stage_density_adjoint`) is available behind
-  `include_antisym_exchange` for sensitivity studies. ⚠ The pairing ambiguity
-  is large for dark states: the TDA diagonal exchange differs between
-  pairings by `½[(ia|ai) − (ii|aa)]`-type terms — water's lowest root shifts
-  by ~0.07 Eh (≈2 eV) under the flag. The proper fix (recorded future work)
-  is an sTDA-style reconstruction of each exchange term's ERI pairing
-  (separate γ_J/γ_K-like contractions) from the SI definitions.
+  vanish on `D_a`; only the direct exchange can act there. The default is
+  the TD-DFTB-consistent `Ê(P) = E(Sym P)` ⇒ `𝒦[D_a] ≡ 0`: `(A−B)` is diagonal
+  (`Δε`), RPA reduces to the Hermitian Casida form `Ω = Δ^½ (A+B) Δ^½`, and the
+  Tamm–Dancoff matrix holds one half of the electron–hole attraction.
+- **`include_antisym_exchange`** (CLI `--time-odd-exchange`, Python
+  `time_odd_exchange=True`): the exchange in the index order of its stage map,
+  `F[D] = −⅛(stage[D] + stage[Dᵀ]ᵀ)`, so that `F[Dᵀ] = F[D]ᵀ` and
+  `𝒦[D_a] = −¼(stage[D_a] − stage[D_a]ᵀ)` in each spin channel. Then
+  `A = Δε + K_s + K_a`, `B = K_s − K_a`, `A+B = Δε + 2K_s` (unchanged, and with
+  it every static property) and `A−B = Δε + 2K_a`. The sign follows from the
+  symmetry `(μκ|λν) = (κμ|λν)` of real two-electron integrals, which moves an
+  index between the image and the density: it ties `𝒦[D_a]` to `𝒦[D_s]`, and
+  only this sign satisfies it (`response::kernel` tests, `1e-17`). The accuracy
+  of the energies has not been assessed, and each run warns that they are
+  likely wrong.
 - Exactness gates: symmetric channel vs `SccFockKernelAction` (FD of the
   production Fock) and the production analytic kernel; triplet vs
   `ucphf_analytic_kernel_apply` at the closed-shell reference; `M` vs the
@@ -85,9 +85,10 @@ TDA:    (A X)_ai   = Δε_ai X_ai + P_ov[ 𝒦[D] ]_ai
 Default convention (`𝒦[D_a] = 0`): `𝒦[D] = 𝒦[D_s]`, `(A−B) = Δε` diagonal,
 `A = Δε + ½·P_ov[𝒦[2 D_s]] = Δε + P_ov[𝒦[D_s]]`, and RPA solves the Hermitian
 `Ω = Δ^½ (A+B) Δ^½`, `Ω Z = ω² Z` (Casida's original form, review Eq. 8).
-With `include_antisym_exchange`, `𝒦[D_a] = 2·K₁[D_a]`-type terms enter and the
-non-Hermitian (A±B) machinery is required (TDA supports the flag; RPA rejects
-it).
+With `include_antisym_exchange` the `𝒦[D_a]` terms enter and `G = A−B` is not
+diagonal. RPA then solves `(A+B) G u = ω² u` in the metric `G`
+(`uᵀGu = 1`, `X−Y = √ω·u`, `X+Y = ω^{−½}·Gu`), with both dense matrices for a
+small space and by block Davidson iterations for a larger one.
 
 `𝒦` = `𝒦^S` (singlet) or `𝒦^T` (triplet, with `𝒦^T_x` its exchange part).
 Open shell (UHF-TDA): amplitudes `(X_α, X_β)`, spin-conserving; the operator is

@@ -114,7 +114,7 @@ impl<'a> PeriodicScfEvaluator<'a> {
             .unrestricted_scf
             .as_ref()
             .map_or(generated.scf.cycles, |s| s.cycles);
-        Ok((point.energy.total(), point.gradient, tensor))
+        Ok((point.energy.free_energy(), point.gradient, tensor))
     }
 }
 

@@ -27,6 +27,7 @@ use rayon::prelude::*;
 use crate::error::{GxtbError, Result};
 use crate::formula::diatomic::spherical_overlap_from_cartesian;
 use crate::formula::{AesAtomicMultipoles, AesMultipoleDerivative};
+use crate::integrals::pair_curvature::{CoefficientDrivers, moment_second_derivatives};
 use crate::integrals::{
     ShellBasis, cartesian_moment_block, raw_spherical_moment_block_deriv2,
     spherical_moment_block_derivs,
@@ -750,7 +751,7 @@ pub(crate) fn aes_atom_component_second_derivatives(
 /// quadrupole as `−(1.5 D2(p_rc) − ½ δ_rc Σ_d D2(p_dd))`, so the contraction is
 /// `Σ_p w_p D2(p)` over the ten powers with `w_0 = −v_0`, `w_{e_a} = −v_{1+a}`,
 /// `w_{p_rc} = −1.5 v_rc` off the diagonal and `−1.5 v_dd + ½ Σ_d v_dd` on it.
-fn aes_component_power_weights(
+pub(crate) fn aes_component_power_weights(
     adjoint: &[f64; AES_MOMENT_COMPONENTS],
 ) -> [([usize; 3], f64); AES_MOMENT_COMPONENTS] {
     let diagonal_sum: f64 = AES_QUAD_ROWCOL
@@ -835,6 +836,27 @@ pub(crate) fn aes_moment_second_contracted(
                 dcn_dr.len()
             ),
         });
+    }
+    let centred = |shell: &ShellBasis| shell.center == positions[shell.atom_index];
+    if !crate::integrals::image_folds::general_route_requested() && shells.iter().all(centred) {
+        let operators: Vec<_> = adjoint
+            .iter()
+            .map(|adjoint| aes_component_power_weights(adjoint).to_vec())
+            .collect();
+        let drivers = CoefficientDrivers {
+            charge: dq_dr,
+            coordination: dcn_dr,
+            charge_second: d2q_dr,
+            coordination_second: d2cn_dr,
+        };
+        let home = |left: &ShellBasis, right: &ShellBasis| {
+            vec![std::array::from_fn(|axis| left.center[axis] - right.center[axis])]
+        };
+        if let Some(hessian) =
+            moment_second_derivatives(shells, nat, density, &operators, drivers, home)?
+        {
+            return Ok(hessian);
+        }
     }
     let max_l = shells.iter().map(|s| s.angular_momentum).max().unwrap_or(0);
     let transforms = (0..=max_l)

@@ -19,8 +19,10 @@ use crate::spin::noncollinear::NoncollinearScfResult;
 
 /// Add the thermally relaxed Cartesian contributions and return the maximum
 /// preconditioned residual, spin-rotation nullity, and stability floor.
+/// `record` receives each first-order density.
 pub(super) fn add_response(
     hessian: &mut Matrix,
+    record: &mut impl FnMut(&Mat<c64>),
     spinor: &NoncollinearScfResult,
     metric: &Mat<c64>,
     metric_derivatives: &[Mat<c64>],
@@ -121,6 +123,7 @@ pub(super) fn add_response(
             hessian[(a, b)] += frobenius(&explicit_fock[a], &density_derivative)
                 - frobenius(&metric_derivatives[a], &weighted_derivative);
         }
+        record(&density_derivative);
     }
     Ok((max_residual, tangent.nullity, tangent.smallest))
 }

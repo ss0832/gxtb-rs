@@ -276,23 +276,10 @@ fn the_report_converges_and_always_states_its_provenance() {
             rendered.contains("NOT a complete"),
             "{provenance:?}: the report does not say what is missing:\n{rendered}"
         );
-        // The SMD radius table ships (`smd_radii.tsv`, numsa
-        // `vdw_rad_smd`), so the water CDS term is COMPUTED and reported with
-        // its provenance rather than refused; the refusal path is kept for a
-        // directory without the table (`smd::tests`).
         assert!(
-            report
-                .cds
-                .is_some_and(|value| value.is_finite() && value != 0.0),
-            "{provenance:?}: the water CDS term must be computed now that the radius table \
-             ships, got {:?} ({:?})",
-            report.cds,
-            report.cds_refusal
-        );
-        assert!(
-            report.cds_refusal.is_none(),
-            "{provenance:?}: {:?}",
-            report.cds_refusal
+            report.cds.is_finite() && report.cds != 0.0,
+            "{provenance:?}: water CDS term {:?}",
+            report.cds
         );
         assert!(
             rendered.contains("SMD/CDS dG_cds"),
@@ -359,41 +346,39 @@ fn an_unknown_solvent_is_refused_by_name() {
     assert!(message.contains("solvents.tsv"), "{message}");
 }
 
-/// A non-aqueous solvent still gets the restoring term (its σ-surface and both
-/// parameter sets exist) while the CDS term refuses by name — the asymmetry
-/// between the two halves, pinned so it cannot quietly change.
+/// A non-aqueous solvent gets both halves, and its CDS term depends on the
+/// Minnesota descriptors of that solvent.
 #[test]
-fn a_non_aqueous_solvent_gets_the_restoring_term_but_not_the_cds_term() {
+fn a_non_aqueous_solvent_gets_the_restoring_and_the_cds_term() {
     let model = water_model();
     let (numbers, positions, charges) = water();
-    let report = non_electrostatic_free_energy(
-        PARAMETERS,
-        &model,
-        &positions,
-        &numbers,
-        GRID,
-        &charges,
-        "benzene",
-        ParameterProvenance::Gtb,
-        DEFAULT_TEMPERATURE,
-    )
-    .unwrap();
-    assert!(report.cosmors.restoring.is_finite());
-    assert!(report.cosmors.convergence.converged);
-    assert!(report.cds.is_none());
-    assert!(
-        report
-            .cds_refusal
-            .as_deref()
-            .is_some_and(|reason| reason.contains("descriptors")),
-        "{:?}",
-        report.cds_refusal
-    );
-    println!(
-        "REPORTED (not gated): benzene dG_res = {:.8} Eh, partial total = {:.8} Eh",
-        report.cosmors.restoring,
-        report.total()
-    );
+    let evaluate = |solvent: &str| {
+        let report = non_electrostatic_free_energy(
+            PARAMETERS,
+            &model,
+            &positions,
+            &numbers,
+            GRID,
+            &charges,
+            solvent,
+            ParameterProvenance::Gtb,
+            DEFAULT_TEMPERATURE,
+        )
+        .unwrap();
+        assert!(report.cosmors.restoring.is_finite());
+        assert!(report.cosmors.convergence.converged);
+        assert_eq!(report.cds_gradient.len(), numbers.len());
+        println!(
+            "{solvent}: dG_res = {:.8} Eh, dG_cds = {:.8} Eh",
+            report.cosmors.restoring, report.cds
+        );
+        report.cds
+    };
+    let benzene = evaluate("benzene");
+    let ethanol = evaluate("ethanol");
+    let water = evaluate("water");
+    assert!((benzene - ethanol).abs() > 1.0e-6);
+    assert!((benzene - water).abs() > 1.0e-6);
 }
 
 // ---------------------------------------------------------------------------

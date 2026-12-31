@@ -42,6 +42,10 @@
 //! | [`StabilityChannel::ExternalSpin`] | real antisym., `±` per spin | `(+d, −d)` | `[Cᵀ K_T[d] C]_ov` |
 //! | [`StabilityChannel::ExternalComplex`] | imaginary | `2i a(x)` | `2 [Cᵀ K_anti[a] C]_ov` |
 //! | [`StabilityChannel::UnrestrictedInternal`] | real antisym., per spin | `(d_α, d_β)` | `[Cᵀ K^σ[d_α, d_β] C]_ov` |
+//! | [`StabilityChannel::ExternalGeneralized`] | α ↔ β | `δP^{βα}` | spin and exchange, see [`super::generalized_stability`] |
+//!
+//! [`StabilityChannel::ExternalComplex`] applies to an unrestricted reference
+//! too, where it is one such block per spin with `δP^σ = i a(x_σ)`.
 //!
 //! `K_Γ` is the production closed-shell kernel
 //! (`hessian::cpscf::cpscf_analytic_kernel_apply`), `K_T` and `K^σ` the
@@ -66,7 +70,7 @@
 //!
 //! A Davidson eigenvalue carries the solver's own error bar, so a verdict of
 //! "stable" that would also be returned for an identically-zero spectrum is
-//! worthless. [`StabilityVerdict`] therefore has three states and a
+//! of no use as a check. [`StabilityVerdict`] therefore has three states and a
 //! RESOLUTION: `lowest > resolution` is [`StabilityVerdict::Stable`],
 //! `lowest < −resolution` is [`StabilityVerdict::Unstable`], and anything
 //! between is [`StabilityVerdict::Indefinite`] — "the sign is not resolvable
@@ -84,10 +88,11 @@
 //!
 //! # Scope (design §17.6)
 //!
-//! Molecular and Γ. The periodic `q ≠ 0` channels ride on §3's `K_q` (incommensurate q),
-//! the UHF → GHF channel on §9.3's spin-flip amplitudes (noncollinear g-xTB), and metallic /
-//! fractionally occupied references on metallic DFPT — each a TYPED refusal naming its
-//! stage, never a silent "stable".
+//! Molecular and Γ, every rotation of a collinear determinant into real,
+//! complex or spin-mixed orbitals. The periodic `q ≠ 0` channels ride on §3's
+//! `K_q` (incommensurate q) and metallic / fractionally occupied references on
+//! metallic DFPT — each a TYPED refusal naming its stage, never a silent
+//! "stable".
 
 use crate::calculator::ElectronicState;
 use crate::error::{GxtbError, Result};
@@ -100,6 +105,10 @@ use crate::matrix::Matrix;
 
 use super::SpinChannel;
 use super::davidson::{DavidsonOptions, DavidsonResult, davidson_lowest};
+use super::generalized_stability::{
+    GeneralizedReference, follow_external_instability, imaginary_curvature, spin_flip_channel,
+    unrestricted_complex_channel,
+};
 use super::kernel::{project_occ_virt, transition_density_from_amplitudes};
 use super::perturbation::Provenance;
 use super::solver::{Amplitude, Density, ResponseSystem, operator_apply};
@@ -129,12 +138,15 @@ pub enum StabilityChannel {
     /// the channel a stretched bond, a diradical or an antiferromagnetically
     /// coupled pair produces.
     ExternalSpin,
-    /// RHF → complex RHF external: the `A − B` block, the anti-Hermitian
+    /// Real → complex orbitals within the reference's spin symmetry (RHF →
+    /// complex RHF, UHF → complex UHF): the `A − B` block, the anti-Hermitian
     /// sector of design §8.2 where only exchange acts.
     ExternalComplex,
     /// UHF → UHF internal: the per-spin blocks of the open-shell Hessian.
     UnrestrictedInternal,
-    /// UHF → GHF external (spin flip) — deferred behind design §9.3.
+    /// UHF → GHF external: rotations between the α and β orbitals, with the
+    /// uniform spin rotation removed
+    /// ([`super::generalized_stability`]).
     ExternalGeneralized,
 }
 
@@ -144,7 +156,7 @@ impl StabilityChannel {
         match self {
             Self::InternalReal => "internal real (RHF → RHF, singlet A+B)",
             Self::ExternalSpin => "external spin (RHF → UHF, triplet A+B)",
-            Self::ExternalComplex => "external complex (RHF → complex RHF, A−B)",
+            Self::ExternalComplex => "external complex (real → complex orbitals, A−B)",
             Self::UnrestrictedInternal => "internal (UHF → UHF, per-spin)",
             Self::ExternalGeneralized => "external generalized (UHF → GHF, spin flip)",
         }
@@ -199,9 +211,9 @@ impl StabilityChannel {
     /// Whether the channel stays inside the reference's own class (RHF → RHF,
     /// UHF → UHF): the orbital Hessian of the coupled-perturbed equations the
     /// response properties of THIS reference solve. [`stabilize`] follows
-    /// these channels only. An external channel (RHF → UHF, RHF → complex,
-    /// UHF → GHF) is reported and never followed: following it would change
-    /// the reference class the caller chose, which is the caller's decision.
+    /// these channels. An external channel (RHF → UHF, real → complex, UHF →
+    /// GHF) leaves the reference class the caller chose, so it is reported and
+    /// only followed when [`StabilizeOptions::follow_external`] asks for it.
     pub fn is_internal(self) -> bool {
         matches!(self, Self::InternalReal | Self::UnrestrictedInternal)
     }
@@ -216,8 +228,12 @@ impl StabilityChannel {
     }
 
     /// The channels of an UNRESTRICTED reference that this stage computes.
-    pub fn unrestricted_channels() -> [Self; 1] {
-        [Self::UnrestrictedInternal]
+    pub fn unrestricted_channels() -> [Self; 3] {
+        [
+            Self::UnrestrictedInternal,
+            Self::ExternalComplex,
+            Self::ExternalGeneralized,
+        ]
     }
 
     /// What to do about an instability in this channel (the ACTION half of
@@ -233,13 +249,16 @@ impl StabilityChannel {
             }
             Self::ExternalComplex => {
                 "the real constraint is what holds this solution up; a complex (current-carrying) \
-                 solution is lower"
+                 solution is lower. Follow it with follow_external (--stab-follow-external)"
             }
             Self::UnrestrictedInternal => {
                 "re-converge the unrestricted SCF from a rotated guess; the present solution is a \
                  saddle of the open-shell energy"
             }
-            Self::ExternalGeneralized => "re-run in a generalized (noncollinear) reference",
+            Self::ExternalGeneralized => {
+                "a noncollinear solution is lower. Follow it with follow_external \
+                 (--stab-follow-external), or start the spinor SCF (--gks) from tilted spins"
+            }
         }
     }
 }
@@ -302,8 +321,22 @@ pub struct StabilityExcitation {
     pub to: usize,
     /// Component of the (unit-normalized) eigenvector.
     pub amplitude: f64,
-    /// Spin manifold the component lives in.
+    /// Spin of `from`. The virtual orbital `to` has the same spin, except in
+    /// [`StabilityChannel::ExternalGeneralized`], where it has the other one.
     pub channel: SpinChannel,
+}
+
+impl StabilityExcitation {
+    /// `α MO 4 → 5 (+0.982)`, with the spin of the target when it differs.
+    fn describe(&self, channel: StabilityChannel) -> String {
+        let flips = channel == StabilityChannel::ExternalGeneralized;
+        let (from, to) = match self.channel {
+            SpinChannel::Restricted => ("MO", ""),
+            SpinChannel::Alpha => ("α MO", if flips { "β MO " } else { "" }),
+            SpinChannel::Beta => ("β MO", if flips { "α MO " } else { "" }),
+        };
+        format!("{from} {} → {to}{} ({:+.3})", self.from, self.to, self.amplitude)
+    }
 }
 
 /// The stability analysis of ONE channel (design §17.3).
@@ -334,6 +367,12 @@ pub struct StabilityReport {
     pub max_residual: f64,
     /// Operator applications (the cost metric).
     pub matvec_count: usize,
+    /// Norm of the operator applied to the normalized uniform spin rotation
+    /// (Eh), in [`StabilityChannel::ExternalGeneralized`] of a polarized
+    /// reference. The rotation costs no energy and is removed from the
+    /// spectrum, so this measures how stationary the reference is. `None`
+    /// where there is no such rotation.
+    pub rotation_residual: Option<f64>,
     /// Occupied / virtual counts of the α (or restricted) block.
     pub n_occupied: usize,
     /// See [`Self::n_occupied`].
@@ -356,7 +395,7 @@ impl StabilityReport {
     /// root (the Davidson had converged an eigenvalue that was not the
     /// minimum). The report already carries the corrected value and
     /// `converged = false`; this adds the warning that says WHY.
-    fn with_overturned(mut self, overturned: Option<f64>) -> Self {
+    pub(super) fn with_overturned(mut self, overturned: Option<f64>) -> Self {
         if let Some(previous) = overturned {
             self.warnings.push(format!(
                 "{WARNING_PREFIX} {}: the block Davidson converged a root at {previous:.6e} Eh \
@@ -372,7 +411,7 @@ impl StabilityReport {
     }
 
     /// Attach a channel-specific note produced before the eigensolve.
-    fn with_note(mut self, note: Option<String>) -> Self {
+    pub(super) fn with_note(mut self, note: Option<String>) -> Self {
         if let Some(note) = note {
             self.warnings.push(note);
         }
@@ -390,17 +429,7 @@ impl StabilityReport {
             }
         };
         let dominant = match self.dominant.first() {
-            Some(entry) => format!(
-                ", dominant {} {} → {} ({:+.3})",
-                match entry.channel {
-                    SpinChannel::Restricted => "MO",
-                    SpinChannel::Alpha => "α MO",
-                    SpinChannel::Beta => "β MO",
-                },
-                entry.from,
-                entry.to,
-                entry.amplitude
-            ),
+            Some(entry) => format!(", dominant {}", entry.describe(self.channel)),
             None => String::new(),
         };
         format!(
@@ -571,7 +600,7 @@ pub fn stability(
     scf_options: &GeneratedScfOptions,
     options: &StabilityOptions,
 ) -> Result<StabilityAnalysis> {
-    let mut generated_options = scf_options.clone();
+    let mut generated_options = crate::nn::path::fitted(scf_options, molecule)?;
     generated_options.include_derivative_buffers = false;
     let mut generated = calculator.generate_scf_state(molecule, generated_options.clone())?;
     stability_from_state(&mut generated, &generated_options, options)
@@ -629,24 +658,10 @@ pub fn stability_channel(
         &generated.electronic_state,
         &format!("the stability analysis ({})", channel.label()),
     )?;
-    if channel == StabilityChannel::ExternalGeneralized {
-        return Err(GxtbError::NotImplemented {
-            feature: format!(
-                "the stability analysis ({}): the spin-flip amplitudes U_{{a_β(k+q), i_α(k)}} \
-                 that the magnon channel defines are not wired into an eigenproblem yet. It is \
-                 refused rather than omitted, because a channel silently skipped would be \
-                 reported as 'stable' by omission — the failure mode that makes a stability \
-                 analysis worse than none (design §17.2)",
-                channel.label()
-            ),
-            stage: "noncollinear g-xTB (design §9.3 noncollinear, spin spirals and magnons)"
-                .to_string(),
-        });
-    }
     let unrestricted = generated.electronic_state.alpha_density.is_some();
     match (channel, unrestricted) {
         (StabilityChannel::UnrestrictedInternal, false) => {
-            return Err(GxtbError::InvalidInput(format!(
+            Err(GxtbError::InvalidInput(format!(
                 "the stability analysis ({}) needs an UNRESTRICTED reference, but this state is \
                  closed shell. Use {:?} / {:?} / {:?} instead — on a restricted reference the \
                  spin channel is exactly the RHF → UHF question",
@@ -654,28 +669,41 @@ pub fn stability_channel(
                 StabilityChannel::InternalReal,
                 StabilityChannel::ExternalSpin,
                 StabilityChannel::ExternalComplex,
-            )));
+            )))
         }
+        (StabilityChannel::ExternalGeneralized, false) => {
+            Err(GxtbError::InvalidInput(format!(
+                "the stability analysis ({}) needs an UNRESTRICTED reference, but this state is \
+                 closed shell. Its spin-flip rotations are exactly those of {:?} and {:?}, so \
+                 request these two",
+                channel.label(),
+                StabilityChannel::ExternalSpin,
+                StabilityChannel::ExternalComplex,
+            )))
+        }
+        (StabilityChannel::InternalReal | StabilityChannel::ExternalSpin, true) => {
+            Err(GxtbError::InvalidInput(format!(
+                "the stability analysis ({}) is defined at a RESTRICTED reference, but this \
+                 state is unrestricted. Use {:?}, {:?} and {:?} for an open-shell reference",
+                channel.label(),
+                StabilityChannel::UnrestrictedInternal,
+                StabilityChannel::ExternalComplex,
+                StabilityChannel::ExternalGeneralized,
+            )))
+        }
+        (StabilityChannel::UnrestrictedInternal, true) => {
+            unrestricted_internal_channel(generated, scf_options, options)
+        }
+        (StabilityChannel::ExternalComplex, true) => {
+            unrestricted_complex_channel(generated, options)
+        }
+        (StabilityChannel::ExternalGeneralized, true) => spin_flip_channel(generated, options),
         (
             StabilityChannel::InternalReal
             | StabilityChannel::ExternalSpin
             | StabilityChannel::ExternalComplex,
-            true,
-        ) => {
-            return Err(GxtbError::InvalidInput(format!(
-                "the stability analysis ({}) is defined at a RESTRICTED reference, but this \
-                 state is unrestricted. Use {:?} for an open-shell reference; the UHF → GHF \
-                 channel is a typed deferral (design §9.3)",
-                channel.label(),
-                StabilityChannel::UnrestrictedInternal,
-            )));
-        }
-        _ => {}
-    }
-    if unrestricted {
-        unrestricted_internal_channel(generated, scf_options, options)
-    } else {
-        restricted_channel(generated, scf_options, channel, options)
+            false,
+        ) => restricted_channel(generated, scf_options, channel, options),
     }
 }
 
@@ -711,6 +739,10 @@ pub struct StabilizeOptions {
     pub step_angle: f64,
     /// Required electronic-energy drop per accepted step (Eh, default 1e-8).
     pub min_energy_drop: f64,
+    /// Follow the lowest external instability of the internally stable
+    /// reference into the spinor SCF (default off). The solution is returned
+    /// in [`StabilizeReport::generalized`] beside the collinear reference.
+    pub follow_external: bool,
 }
 
 impl Default for StabilizeOptions {
@@ -720,6 +752,7 @@ impl Default for StabilizeOptions {
             max_descents: 3,
             step_angle: 0.3,
             min_energy_drop: 1.0e-8,
+            follow_external: false,
         }
     }
 }
@@ -733,9 +766,13 @@ pub struct StabilizeReport {
     pub descents: Vec<DescentStep>,
     /// The analysis of the final reference.
     pub final_analysis: StabilityAnalysis,
-    /// Whether the final reference is stable in every computed channel. An
-    /// external instability is never followed, so it leaves this `false`
-    /// with its own warning.
+    /// The spinor solution below the final reference, when
+    /// [`StabilizeOptions::follow_external`] found an external instability to
+    /// follow.
+    pub generalized: Option<GeneralizedReference>,
+    /// Whether the final collinear reference is stable in every computed
+    /// channel. Following an external instability does not change that
+    /// reference, so it stays `false` then.
     pub stabilized: bool,
     /// Whether every analysis along the way converged.
     pub converged: bool,
@@ -754,13 +791,17 @@ pub struct StabilizeReport {
 /// state is the final reference — callers (e.g. a TD run on a stabilized
 /// reference) continue from it.
 ///
-/// Scope: the INTERNAL channels only — restricted internal (RHF → RHF) and
-/// unrestricted internal (UHF → UHF), the stability of the coupled-perturbed
-/// equations of the reference class the caller chose. The reference class is
-/// never changed: an external instability (RHF → UHF triplet, RHF → complex,
-/// UHF → GHF) is analysed, reported with a warning that says how to choose
-/// the other class explicitly (e.g. `force_unrestricted`, then stabilize
-/// that UHF), and not followed.
+/// The descents use the INTERNAL channels only — restricted internal (RHF →
+/// RHF) and unrestricted internal (UHF → UHF), the stability of the
+/// coupled-perturbed equations of the reference class the caller chose. The
+/// class of the returned state is never changed: an external instability (RHF
+/// → UHF triplet, real → complex, UHF → GHF) is analysed and reported with a
+/// warning that says how to choose the other class explicitly.
+///
+/// With [`StabilizeOptions::follow_external`] the lowest external instability
+/// of the final, internally stable reference is also followed, once, into the
+/// spinor SCF ([`follow_external_instability`]). That solution stands beside
+/// the returned collinear state and its own stability is not analysed.
 ///
 /// # Errors
 ///
@@ -783,7 +824,7 @@ pub fn stabilize(
             options.step_angle
         )));
     }
-    let mut scf_opts = scf_options.clone();
+    let mut scf_opts = crate::nn::path::fitted(scf_options, molecule)?;
     scf_opts.include_derivative_buffers = false;
     let mut generated = calculator.generate_scf_state(molecule, scf_opts.clone())?;
     let initial = stability_from_state(&mut generated, &scf_opts, &options.analysis)?;
@@ -849,6 +890,44 @@ pub fn stabilize(
         .reports
         .iter()
         .any(|r| r.verdict.is_unstable() && r.channel.is_internal());
+    let mut generalized = None;
+    if options.follow_external {
+        let lowest = analysis
+            .reports
+            .iter()
+            .filter(|r| r.verdict.is_unstable() && !r.channel.is_internal() && r.converged)
+            .min_by(|a, b| a.lowest.total_cmp(&b.lowest));
+        if internal_unstable {
+            warnings.push(format!(
+                "{WARNING_PREFIX} the reference is still unstable within its own class, so no \
+                 external instability is followed"
+            ));
+        } else if let Some(report) = lowest {
+            let solution = follow_external_instability(
+                &mut generated,
+                &scf_opts,
+                report,
+                options.step_angle,
+            )?;
+            if !solution.converged {
+                warnings.push(format!(
+                    "{WARNING_PREFIX} following the {} instability: the spinor SCF {} \
+                     (E − E_ref = {:.6e} Eh after {} cycles)",
+                    report.channel.label(),
+                    if solution.spinor.converged {
+                        "converged, but not below the reference"
+                    } else {
+                        "did not converge"
+                    },
+                    solution.energy_change(),
+                    solution.spinor.cycles
+                ));
+            }
+            warnings.extend(solution.spinor.warnings.iter().cloned());
+            converged &= solution.converged;
+            generalized = Some(solution);
+        }
+    }
     if descents.len() == options.max_descents && internal_unstable {
         warnings.push(format!(
             "{} stopped at the descent cap ({} descents) with the reference still unstable; \
@@ -856,15 +935,17 @@ pub fn stabilize(
             WARNING_PREFIX, options.max_descents
         ));
     }
-    for report in analysis
-        .reports
-        .iter()
-        .filter(|r| r.verdict.is_unstable() && !r.channel.is_internal())
-    {
+    for report in analysis.reports.iter().filter(|r| {
+        r.verdict.is_unstable()
+            && !r.channel.is_internal()
+            && generalized
+                .as_ref()
+                .is_none_or(|solution: &GeneralizedReference| solution.channel != r.channel)
+    }) {
         warnings.push(format!(
             "{} the {} instability (λ = {:.6e} Eh) is reported, NOT followed: stabilize \
-             follows internal channels only and keeps the reference class that was \
-             requested. Leaving that class is an explicit choice: {}",
+             keeps the reference class that was requested. Leaving that class is an explicit \
+             choice: {}",
             WARNING_PREFIX,
             report.channel.label(),
             report.lowest,
@@ -877,6 +958,7 @@ pub fn stabilize(
             initial,
             descents,
             final_analysis: analysis,
+            generalized,
             stabilized,
             converged,
             warnings,
@@ -955,10 +1037,69 @@ fn electronic_energy(generated: &GeneratedScfState) -> Result<f64> {
     }
 }
 
+/// A deterministic pseudo-random unit generator in the occupied-virtual block
+/// of `propagator` (entries `(a, i)`), from the sequence `state`.
+fn scrambled_generator(propagator: &OccVirtResponsePropagator, state: &mut u64) -> Matrix {
+    let norb = propagator.num_orbitals();
+    let mut x = Matrix::zeros(norb, norb);
+    let mut sum = 0.0;
+    for &i in &propagator.occupied_indices() {
+        for &a in &propagator.virtual_indices() {
+            // xorshift64*: reproducible and independent of the platform.
+            *state ^= *state >> 12;
+            *state ^= *state << 25;
+            *state ^= *state >> 27;
+            let bits = state.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 11;
+            let value = bits as f64 / (1u64 << 53) as f64 - 0.5;
+            x[(a, i)] = value;
+            sum += value * value;
+        }
+    }
+    if sum > 0.0 {
+        x = x.scaled(1.0 / sum.sqrt());
+    }
+    x
+}
+
+/// Turn the occupied orbitals of `generated` by `theta` along a fixed
+/// pseudo-random direction of the occupied-virtual rotations (one per spin
+/// channel) and re-converge. A saddle in the orbital rotations has a
+/// direction of negative curvature that a generic direction overlaps, so a
+/// direct minimiser started there goes down to a lower stationary point; a
+/// minimum returns to itself. One SCF, where the lowest eigenvalue of the
+/// electronic Hessian takes a Davidson solve.
+pub(crate) fn scrambled_restart(
+    calculator: &crate::calculator::GxtbCalculator,
+    molecule: &crate::molecule::Molecule,
+    scf_options: &GeneratedScfOptions,
+    generated: &GeneratedScfState,
+    theta: f64,
+    seed: u64,
+) -> Result<GeneratedScfState> {
+    let mut follow_options = scf_options.clone();
+    let mut state = seed | 1;
+    if generated.electronic_state.alpha_density.is_some() {
+        let (system, _, _) = unrestricted_reference(&generated.electronic_state)?;
+        let xa = scrambled_generator(&system.alpha, &mut state);
+        let xb = scrambled_generator(&system.beta, &mut state);
+        let ra = rotated_occupied_coefficients(&system.alpha, &xa, theta)?;
+        let rb = rotated_occupied_coefficients(&system.beta, &xb, theta)?;
+        follow_options.initial_spin_density = Some((ra.mul(&ra.transpose())?, rb.mul(&rb.transpose())?));
+        follow_options.initial_density = None;
+    } else {
+        let (propagator, _) = restricted_reference(&generated.electronic_state)?;
+        let x = scrambled_generator(&propagator, &mut state);
+        let rotated = rotated_occupied_coefficients(&propagator, &x, theta)?;
+        follow_options.initial_density = Some(rotated.mul(&rotated.transpose())?.scaled(2.0));
+        follow_options.initial_spin_density = None;
+    }
+    calculator.generate_scf_state(molecule, follow_options)
+}
+
 /// One descent attempt: rotate along the unstable eigenvector of `report` by
 /// `theta` and re-converge. Returns the re-converged state (the caller checks
 /// the energy drop).
-fn descend_once(
+pub(crate) fn descend_once(
     calculator: &crate::calculator::GxtbCalculator,
     molecule: &crate::molecule::Molecule,
     scf_options: &GeneratedScfOptions,
@@ -986,15 +1127,6 @@ fn descend_once(
             follow_options.initial_density = Some(guess);
             follow_options.initial_spin_density = None;
         }
-        StabilityChannel::ExternalSpin => {
-            return Err(GxtbError::InvalidInput(format!(
-                "stabilize: the {} channel is not followed — following it would switch the \
-                 restricted reference to UHF, and the reference class is the caller's choice. \
-                 Run with force_unrestricted and stabilize that UHF (its internal channel \
-                 carries the same instability)",
-                report.channel.label()
-            )));
-        }
         StabilityChannel::UnrestrictedInternal => {
             if !unrestricted {
                 return Err(GxtbError::InvalidInput(format!(
@@ -1002,25 +1134,8 @@ fn descend_once(
                     report.channel.label()
                 )));
             }
-            let state = &generated.electronic_state;
-            let overlap = state
-                .overlap
-                .as_ref()
-                .ok_or_else(|| missing("the AO overlap"))?;
-            let alpha_fock = state
-                .alpha_fock
-                .as_ref()
-                .ok_or_else(|| missing("the α Fock"))?;
-            let beta_fock = state
-                .beta_fock
-                .as_ref()
-                .ok_or_else(|| missing("the β Fock"))?;
-            let pa0 = state.alpha_density.as_ref().ok_or_else(|| missing("Pα"))?;
-            let pb0 = state.beta_density.as_ref().ok_or_else(|| missing("Pβ"))?;
-            let na = electron_count(pa0, overlap)?;
-            let nb = electron_count(pb0, overlap)?;
-            let prop_a = OccVirtResponsePropagator::from_converged_spin(alpha_fock, overlap, na)?;
-            let prop_b = OccVirtResponsePropagator::from_converged_spin(beta_fock, overlap, nb)?;
+            let (system, _, _) = unrestricted_reference(&generated.electronic_state)?;
+            let (prop_a, prop_b) = (system.alpha, system.beta);
             let space_a = OvSpace::from_propagator(&prop_a);
             let space_b = OvSpace::from_propagator(&prop_b);
             let (flat_a, flat_b) = report.eigenvector.split_at(space_a.dim());
@@ -1040,27 +1155,14 @@ fn descend_once(
             follow_options.initial_spin_density = Some((pa, pb));
             follow_options.initial_density = None;
         }
-        StabilityChannel::ExternalComplex => {
-            return Err(GxtbError::NotImplemented {
-                feature: format!(
-                    "following the {} instability: a complex (current-carrying) rotation cannot \
-                     be followed by a real SCF; the analysis above still reports it",
-                    report.channel.label()
-                ),
-                stage:
-                    "following into the complex basin (design §17 follow into the complex basin)"
-                        .to_string(),
-            });
-        }
-        StabilityChannel::ExternalGeneralized => {
-            return Err(GxtbError::NotImplemented {
-                feature: format!(
-                    "following the {} instability (needs a generalized-spin SCF)",
-                    report.channel.label()
-                ),
-                stage: "noncollinear g-xTB (design §9.3 noncollinear, spin spirals and magnons)"
-                    .to_string(),
-            });
+        StabilityChannel::ExternalSpin
+        | StabilityChannel::ExternalComplex
+        | StabilityChannel::ExternalGeneralized => {
+            return Err(GxtbError::InvalidInput(format!(
+                "stabilize: the {} channel leaves the reference class, so the collinear SCF can \
+                 not follow it",
+                report.channel.label()
+            )));
         }
     }
     calculator.generate_scf_state(molecule, follow_options)
@@ -1071,7 +1173,7 @@ fn descend_once(
 // ---------------------------------------------------------------------------
 
 /// The restricted reference's `(propagator, half density)` pair.
-fn restricted_reference(state: &ElectronicState) -> Result<(OccVirtResponsePropagator, Matrix)> {
+pub(super) fn restricted_reference(state: &ElectronicState) -> Result<(OccVirtResponsePropagator, Matrix)> {
     let fock = state
         .fock
         .as_ref()
@@ -1110,11 +1212,37 @@ fn symmetric_embedding(propagator: &OccVirtResponsePropagator, x: &Matrix) -> Re
 }
 
 /// `a(x) = C_v x C_oᵀ − C_o xᵀ C_vᵀ` — the ANTISYMMETRIC one-sided embedding.
-fn antisymmetric_embedding(propagator: &OccVirtResponsePropagator, x: &Matrix) -> Result<Matrix> {
+pub(super) fn antisymmetric_embedding(propagator: &OccVirtResponsePropagator, x: &Matrix) -> Result<Matrix> {
     let one_sided = transition_density_from_amplitudes(propagator, x)?;
     let mut a = one_sided.clone();
     a.add_scaled_assign(&one_sided.transpose(), -1.0)?;
     Ok(a)
+}
+
+/// The warning for a complex channel without the unified exchange, `None` when
+/// the exchange is there.
+pub(super) fn missing_exchange_note(generated: &GeneratedScfState) -> Result<Option<String>> {
+    let nao = generated.scc_potential.overlap.nrows();
+    let mut probe = Matrix::zeros(nao, nao);
+    if nao >= 2 {
+        probe[(0, 1)] = 1.0;
+        probe[(1, 0)] = -1.0;
+    }
+    let present = crate::magnetic::antisymmetric_exchange_kernel(
+        &generated.scc_potential,
+        &generated.shell_charges,
+        &probe,
+    )?
+    .is_some();
+    Ok((!present).then(|| {
+        format!(
+            "{WARNING_PREFIX} {}: the unified exchange is absent for this potential, and it is \
+             the ONLY kernel that acts on an antisymmetric density — so this channel reduces to \
+             the bare orbital-energy gap Δε and carries no self-consistent information. The \
+             eigenvalue below is min Δε under another name",
+            StabilityChannel::ExternalComplex.label()
+        )
+    }))
 }
 
 fn restricted_channel(
@@ -1136,7 +1264,6 @@ fn restricted_channel(
         )));
     }
     let norb = propagator.num_orbitals();
-    let shell_charges = generated.shell_charges.clone();
     // The anti-Hermitian sector has EXACTLY ONE kernel — the antisymmetric
     // exchange — because every charge-type channel annihilates an
     // antisymmetric density. If the unified exchange is absent for this
@@ -1144,30 +1271,11 @@ fn restricted_channel(
     // of the orbital-energy gap reported as a stability verdict. Detect that
     // ONCE, up front, and say so rather than letting the report look like a
     // measurement.
-    let mut note = None;
-    if channel == StabilityChannel::ExternalComplex {
-        let nao = generated.scc_potential.overlap.nrows();
-        let mut probe = Matrix::zeros(nao, nao);
-        if nao >= 2 {
-            probe[(0, 1)] = 1.0;
-            probe[(1, 0)] = -1.0;
-        }
-        if crate::magnetic::antisymmetric_exchange_kernel(
-            &generated.scc_potential,
-            &shell_charges,
-            &probe,
-        )?
-        .is_none()
-        {
-            note = Some(format!(
-                "{WARNING_PREFIX} {}: the unified exchange is absent for this potential, and it \
-                 is the ONLY kernel that acts on an antisymmetric density — so this channel \
-                 reduces to the bare orbital-energy gap Δε and carries no self-consistent \
-                 information. The eigenvalue below is min Δε under another name",
-                channel.label()
-            ));
-        }
-    }
+    let note = if channel == StabilityChannel::ExternalComplex {
+        missing_exchange_note(generated)?
+    } else {
+        None
+    };
     let (davidson, matvec_count, overturned) = {
         // The INTERNAL REAL channel is applied by the response solver's own
         // `operator_apply` on the very system the CG runs on, so the two
@@ -1210,20 +1318,7 @@ fn restricted_channel(
                     Ok(out)
                 }
                 StabilityChannel::ExternalComplex => {
-                    let a = antisymmetric_embedding(&propagator, &x)?;
-                    let kernel_ao = crate::magnetic::antisymmetric_exchange_kernel(
-                        &generated.scc_potential,
-                        &shell_charges,
-                        &a,
-                    )?
-                    .unwrap_or_else(|| Matrix::zeros(a.nrows(), a.ncols()));
-                    let coupling = project_occ_virt(&propagator, &kernel_ao)?;
-                    let mut out = space.flatten(&coupling);
-                    for value in out.iter_mut() {
-                        *value *= 2.0;
-                    }
-                    add_gaps(&mut out, flat, &space);
-                    Ok(out)
+                    imaginary_curvature(generated, &propagator, &space, flat)
                 }
                 other => Err(GxtbError::InvalidInput(format!(
                     "the stability analysis: {} is not a restricted channel",
@@ -1248,50 +1343,37 @@ fn restricted_channel(
 // The unrestricted internal channel
 // ---------------------------------------------------------------------------
 
+/// The unrestricted reference's `(propagators, P_α, P_β)`.
+pub(super) fn unrestricted_reference(
+    state: &ElectronicState,
+) -> Result<(UcphfSystem, Matrix, Matrix)> {
+    let overlap = state
+        .overlap
+        .as_ref()
+        .ok_or_else(|| missing("the AO overlap"))?;
+    let spin = |fock: &Option<Matrix>, density: &Option<Matrix>, name: &str| {
+        let fock = fock
+            .as_ref()
+            .ok_or_else(|| missing(&format!("the converged {name} Fock")))?;
+        let density = density
+            .as_ref()
+            .ok_or_else(|| missing(&format!("the converged {name} density")))?;
+        let electrons = electron_count(density, overlap)?;
+        let propagator = OccVirtResponsePropagator::from_converged_spin(fock, overlap, electrons)?;
+        Ok::<_, GxtbError>((propagator, density.clone()))
+    };
+    let (alpha, alpha_density) = spin(&state.alpha_fock, &state.alpha_density, "α")?;
+    let (beta, beta_density) = spin(&state.beta_fock, &state.beta_density, "β")?;
+    Ok((UcphfSystem { alpha, beta }, alpha_density, beta_density))
+}
+
 fn unrestricted_internal_channel(
     generated: &mut GeneratedScfState,
     scf_options: &GeneratedScfOptions,
     options: &StabilityOptions,
 ) -> Result<StabilityReport> {
     let channel = StabilityChannel::UnrestrictedInternal;
-    let (system_uhf, base_alpha, base_beta) = {
-        let state = &generated.electronic_state;
-        let overlap = state
-            .overlap
-            .as_ref()
-            .ok_or_else(|| missing("the AO overlap"))?;
-        let alpha_fock = state
-            .alpha_fock
-            .as_ref()
-            .ok_or_else(|| missing("the converged α Fock"))?;
-        let beta_fock = state
-            .beta_fock
-            .as_ref()
-            .ok_or_else(|| missing("the converged β Fock"))?;
-        let alpha_density = state
-            .alpha_density
-            .as_ref()
-            .ok_or_else(|| missing("the converged α density"))?;
-        let beta_density = state
-            .beta_density
-            .as_ref()
-            .ok_or_else(|| missing("the converged β density"))?;
-        let alpha_electrons = electron_count(alpha_density, overlap)?;
-        let beta_electrons = electron_count(beta_density, overlap)?;
-        let system = UcphfSystem {
-            alpha: OccVirtResponsePropagator::from_converged_spin(
-                alpha_fock,
-                overlap,
-                alpha_electrons,
-            )?,
-            beta: OccVirtResponsePropagator::from_converged_spin(
-                beta_fock,
-                overlap,
-                beta_electrons,
-            )?,
-        };
-        (system, alpha_density.clone(), beta_density.clone())
-    };
+    let (system_uhf, base_alpha, base_beta) = unrestricted_reference(&generated.electronic_state)?;
     let alpha_space = OvSpace::from_propagator(&system_uhf.alpha);
     let beta_space = OvSpace::from_propagator(&system_uhf.beta);
     let dim = alpha_space.dim() + beta_space.dim();
@@ -1370,7 +1452,7 @@ fn electron_count(density: &Matrix, overlap: &Matrix) -> Result<usize> {
 // Davidson driver and report assembly
 // ---------------------------------------------------------------------------
 
-fn add_gaps(sigma: &mut [f64], flat: &[f64], space: &OvSpace) {
+pub(super) fn add_gaps(sigma: &mut [f64], flat: &[f64], space: &OvSpace) {
     for (value, (x, gap)) in sigma.iter_mut().zip(flat.iter().zip(space.gaps.iter())) {
         *value += gap * x;
     }
@@ -1408,7 +1490,7 @@ fn probe_vector(dim: usize, seed: u64) -> Vec<f64> {
     v
 }
 
-fn plain_dot(a: &[f64], b: &[f64]) -> f64 {
+pub(super) fn plain_dot(a: &[f64], b: &[f64]) -> f64 {
     a.iter().zip(b.iter()).map(|(x, y)| x * y).sum()
 }
 
@@ -1606,7 +1688,7 @@ where
 /// Run the Davidson and then VERIFY it found the minimum. Returns the
 /// (possibly corrected) result, the total operator applications, and the
 /// Davidson value that the descent overturned, if any.
-fn solve_channel<F>(
+pub(super) fn solve_channel<F>(
     dim: usize,
     gaps: &[f64],
     sigma: &mut F,
@@ -1691,7 +1773,7 @@ where
     Ok((None, matvecs))
 }
 
-fn assemble_report(
+pub(super) fn assemble_report(
     channel: StabilityChannel,
     davidson: DavidsonResult,
     matvec_count: usize,
@@ -1764,24 +1846,22 @@ fn assemble_report(
         StabilityVerdict::Unstable { lowest } => {
             let dominant_text = match dominant.first() {
                 Some(entry) => format!(
-                    " The eigenvector is dominated by {} {} → {} ({:+.3}), and rotating the \
-                     orbitals along it lowers the energy.",
-                    match entry.channel {
-                        SpinChannel::Restricted => "MO",
-                        SpinChannel::Alpha => "α MO",
-                        SpinChannel::Beta => "β MO",
-                    },
-                    entry.from,
-                    entry.to,
-                    entry.amplitude
+                    " The eigenvector is dominated by {}, and rotating the orbitals along it \
+                     lowers the energy.",
+                    entry.describe(channel)
                 ),
                 None => String::new(),
             };
-            let saddle = if channel.is_spin_channel() {
-                "the restricted solution is NOT a minimum but a SADDLE with respect to spin \
-                 polarization"
-            } else {
-                "the SCF solution is NOT a minimum but a SADDLE of the energy"
+            let saddle = match channel {
+                StabilityChannel::ExternalSpin => {
+                    "the restricted solution is NOT a minimum but a SADDLE with respect to spin \
+                     polarization"
+                }
+                StabilityChannel::ExternalGeneralized => {
+                    "the collinear solution is NOT a minimum but a SADDLE with respect to tilting \
+                     its spins"
+                }
+                _ => "the SCF solution is NOT a minimum but a SADDLE of the energy",
             };
             warnings.push(format!(
                 "{WARNING_PREFIX} {}: {saddle} — the lowest eigenvalue of the electronic Hessian \
@@ -1803,22 +1883,15 @@ fn assemble_report(
         }
         StabilityVerdict::Stable => {}
     }
-    // The anti-Hermitian sector's exchange kernel is an off-manifold EXTENSION
-    // of an energy functional defined on symmetric densities, and design §8.2
-    // makes the finite-imaginary-field complex-SCF oracle a SHIPPING
-    // CONDITION for its global sign (the imaginary response and magnetizability) — that oracle does not exist,
-    // and no invariance gate can see the sign. So a verdict that is not
-    // `Stable` in this channel rests on an unverified sign, and says so. A
-    // `Stable` verdict does not: `Δε` dominates there, and the exchange term
-    // could not flip it whichever sign it carries.
+    // g-xTB is parametrized on real densities. The exchange of an imaginary
+    // density follows from its covariant spinor form, and that term alone
+    // decides the sign here.
     if channel == StabilityChannel::ExternalComplex && !matches!(verdict, StabilityVerdict::Stable)
     {
         warnings.push(format!(
-            "{WARNING_PREFIX} {}: this verdict rests on the antisymmetric-exchange kernel, whose \
-             GLOBAL SIGN is an off-manifold modelling choice (ExchangeAntisym::TracePairing) \
-             that design §8.2 gate (iii) — the finite-imaginary-field complex-SCF oracle \
-             — has not yet verified. Treat a non-Stable complex-channel verdict as a flag to \
-             investigate, not as a measurement",
+            "{WARNING_PREFIX} {}: this verdict rests on the exchange energy of an imaginary \
+             density, which g-xTB takes from the covariant spinor form of its exchange and which \
+             its parametrization never saw",
             channel.label()
         ));
     }
@@ -1839,6 +1912,7 @@ fn assemble_report(
         iterations: davidson.iterations,
         max_residual: davidson.max_residual,
         matvec_count,
+        rotation_residual: None,
         n_occupied,
         n_virtual,
         warnings,
@@ -1950,7 +2024,7 @@ pub fn rotated_occupied_coefficients(
 
 /// `exp(M)` by scaling-and-squaring with a truncated Taylor series. Used only
 /// by the rotation gate, where `‖M‖` is a small angle.
-fn matrix_exponential(m: &Matrix) -> Result<Matrix> {
+pub(super) fn matrix_exponential(m: &Matrix) -> Result<Matrix> {
     let n = m.nrows();
     let norm = m.max_abs() * n as f64;
     let squarings = if norm > 0.5 {
@@ -2115,7 +2189,7 @@ mod tests {
     /// This pins the SIGN (so "following the instability lowers the energy" is
     /// asserted, not asserted-about), the CHANNEL and the MAGNITUDE.
     ///
-    /// **It bites, and this was measured, not assumed.** Swapping the two
+    /// **It matters, and this was measured, not assumed.** Swapping the two
     /// rotations — spin-free for the triplet, `±` per spin for the singlet —
     /// makes water's singlet quotient land at `0.648743` against the
     /// eigenvalue `0.644250`, a residual of `4.49e-3 Eh` that does NOT shrink
@@ -2253,14 +2327,9 @@ mod tests {
         };
         let tda_route = {
             let state = &generated.electronic_state;
-            let kernel = apply_singlet_kernel(
-                state,
-                &mut generated.scc_potential,
-                &options,
-                &one_sided,
-                false,
-            )
-            .expect("singlet kernel");
+            let kernel =
+                apply_singlet_kernel(state, &mut generated.scc_potential, &options, &one_sided)
+                    .expect("singlet kernel");
             let coupling = project_occ_virt(&propagator, &kernel).expect("project");
             let mut out = space.flatten(&coupling);
             for value in out.iter_mut() {
@@ -2302,7 +2371,7 @@ mod tests {
         };
         let tda_triplet = {
             let state = &generated.electronic_state;
-            let kernel = apply_triplet_kernel(state, &generated.scc_potential, &one_sided, false)
+            let kernel = apply_triplet_kernel(state, &generated.scc_potential, &one_sided)
                 .expect("triplet kernel");
             let coupling = project_occ_virt(&propagator, &kernel).expect("project");
             let mut out = space.flatten(&coupling);

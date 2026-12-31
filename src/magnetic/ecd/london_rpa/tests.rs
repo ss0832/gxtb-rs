@@ -48,6 +48,7 @@ fn differences(
     state: &GeneratedScfState,
     roots: usize,
     phase_model: LondonPhaseModel,
+    method: TdMethod,
 ) -> Vec<Vec<[f64; 3]>> {
     let mut config = MagneticFieldOptions::default();
     config.include_spin_zeeman = false;
@@ -83,6 +84,7 @@ fn differences(
         .collect();
     let n = pairs.len();
     let mut h = Mat::<c64>::zeros(2 * n, 2 * n);
+    let mut odd_block = Mat::<f64>::zeros(n, n);
     let imaginary = c64::new(0.0, 1.0);
     for (column, &(spin, a, i)) in pairs.iter().enumerate() {
         let c = &mo[spin].vectors;
@@ -116,8 +118,12 @@ fn differences(
             } else {
                 0.0
             };
-            let a = (even - odd) / 2.0 + gap;
-            let b = (even + odd) / 2.0;
+            // The Tamm-Dancoff kernel acts on the symmetric transition density.
+            let (a, b) = match method {
+                TdMethod::Rpa => ((even - odd) / 2.0 + gap, (even + odd) / 2.0),
+                TdMethod::Tda => (even / 2.0 + gap, c64::ZERO),
+            };
+            odd_block[(row, column)] = (gap - odd).re;
             h[(row, column)] = a;
             h[(row, n + column)] = b;
             h[(n + row, column)] = b.conj();
@@ -218,6 +224,11 @@ fn differences(
                     }
                 }
             }
+            let rotation = magnetic.each_ref().map(|drive| {
+                use faer::linalg::solvers::Solve;
+                let rhs = Mat::from_fn(n, 1, |p, _| -drive[p]);
+                odd_block.partial_piv_lu().solve(&rhs)
+            });
             (0..roots)
                 .map(|root| {
                     let index = n + root;
@@ -233,7 +244,14 @@ fn differences(
                             let z = (x + y) / omega.sqrt();
                             let d = (x - y) / omega.sqrt();
                             dipole += dipoles[axis][spin][(i, a)] * z;
-                            moment += magnetic[axis][p] * d - omega * connection[axis][p] * z;
+                            moment += match method {
+                                TdMethod::Rpa => {
+                                    magnetic[axis][p] * d - omega * connection[axis][p] * z
+                                }
+                                TdMethod::Tda => {
+                                    -omega * (rotation[axis][(p, 0)] + connection[axis][p]) * z
+                                }
+                            };
                         }
                         rotatory += (dipole.conj() * moment).re;
                         square += dipole.norm_sqr();
@@ -247,17 +265,73 @@ fn differences(
 
 #[test]
 fn peroxide_cation_matches_complex_fock_london_ecd_and_spatial_parity() {
-    check_cation(LondonPhaseModel::PairMidpoint);
+    check_cation(LondonPhaseModel::PairMidpoint, TdMethod::Rpa, &|_| {});
 }
 
 #[test]
 fn peroxide_cation_matches_full_operator_london_ecd_and_spatial_parity() {
-    check_cation(LondonPhaseModel::FullOperator);
+    check_cation(LondonPhaseModel::FullOperator, TdMethod::Rpa, &|_| {});
 }
 
-fn check_cation(phase: LondonPhaseModel) {
+#[test]
+fn peroxide_cation_tda_matches_the_complex_fock_reference() {
+    check_cation(LondonPhaseModel::PairMidpoint, TdMethod::Tda, &|_| {});
+    check_cation(LondonPhaseModel::FullOperator, TdMethod::Tda, &|_| {});
+}
+
+/// The field shifts the reference and leaves the kernel alone. A charged
+/// molecule in a field changes its energy when it moves, not its spectrum.
+#[test]
+fn peroxide_cation_in_an_electric_field_matches_the_complex_fock_reference() {
+    let edit = |options: &mut GeneratedScfOptions| {
+        options.electric_field = Some([0.006, -0.004, 0.005]);
+    };
+    // A mirror image needs the mirrored field.
+    let mirror = |options: &mut GeneratedScfOptions| {
+        options.electric_field = Some([0.006, 0.004, 0.005]);
+    };
+    check(
+        LondonPhaseModel::PairMidpoint,
+        TdMethod::Rpa,
+        &edit,
+        &mirror,
+    );
+    check(
+        LondonPhaseModel::FullOperator,
+        TdMethod::Rpa,
+        &edit,
+        &mirror,
+    );
+}
+
+#[test]
+fn peroxide_cation_in_a_solvent_matches_the_complex_fock_reference() {
+    let edit = |options: &mut GeneratedScfOptions| {
+        options.solvation = Some(
+            crate::solvation::SolvationRequest::from_solvent_name("data/parameters", "water")
+                .unwrap(),
+        );
+    };
+    check_cation(LondonPhaseModel::PairMidpoint, TdMethod::Rpa, &edit);
+    check_cation(LondonPhaseModel::FullOperator, TdMethod::Rpa, &edit);
+}
+
+fn check_cation(
+    phase: LondonPhaseModel,
+    method: TdMethod,
+    edit: &dyn Fn(&mut GeneratedScfOptions),
+) {
+    check(phase, method, edit, edit);
+}
+
+fn check(
+    phase: LondonPhaseModel,
+    method: TdMethod,
+    edit: &dyn Fn(&mut GeneratedScfOptions),
+    mirrored: &dyn Fn(&mut GeneratedScfOptions),
+) {
     let calc = GxtbCalculator::new(ParameterStore::from_path("data/parameters").unwrap());
-    let model = super::super::super::tests::hydrogen_peroxide_90();
+    let model = super::super::tests::hydrogen_peroxide_90();
     let shifted = |offset: [f64; 3], mirror: bool| {
         let mut atoms = model.atoms().to_vec();
         for (value, shift) in atoms[3].position.iter_mut().zip([0.32, 0.16, 0.08]) {
@@ -278,9 +352,12 @@ fn check_cation(phase: LondonPhaseModel) {
     scf.scf.energy_tolerance = 1e-13;
     scf.scf.density_tolerance = 1e-11;
     scf.scf.residual_tolerance = 1e-11;
+    let mut mirror_scf = scf.clone();
+    edit(&mut scf);
+    mirrored(&mut mirror_scf);
     let td = TdOptions {
         n_states: 4,
-        method: TdMethod::Rpa,
+        method,
         tolerance: 1e-11,
         ..Default::default()
     };
@@ -303,7 +380,7 @@ fn check_cation(phase: LondonPhaseModel) {
     let mut oracle_scf = scf.clone();
     oracle_scf.scf.mixer = Some(crate::accel::MixerKind::Cdiis);
     let state = calc.generate_scf_state(&geometry, oracle_scf).unwrap();
-    let oracle = differences(&state, td.n_states, phase);
+    let oracle = differences(&state, td.n_states, phase, method);
     let mut discrepancy = [0.0_f64; 3];
     let mut raw_rotatory_errors = [0.0_f64; 4];
     for (i, line) in report.states.iter().enumerate() {
@@ -316,7 +393,7 @@ fn check_cation(phase: LondonPhaseModel) {
         }
     }
     println!(
-        "H2O2+ independent {phase:?} London ECD: max |R| {max_signal:.9e}, raw errors {raw_rotatory_errors:?}, maximum extrapolated omega/f/R errors {discrepancy:?}"
+        "H2O2+ independent {phase:?} {method:?} London ECD: max |R| {max_signal:.9e}, raw errors {raw_rotatory_errors:?}, maximum extrapolated omega/f/R errors {discrepancy:?}"
     );
     assert!(discrepancy[0] < 1e-8 && discrepancy[1] < 1e-9 && discrepancy[2] < 1e-10);
     for (offset, mirror) in [
@@ -324,14 +401,21 @@ fn check_cation(phase: LondonPhaseModel) {
         ([-1.59, 0.83, 1.21], false),
         ([0.0; 3], true),
     ] {
-        let transformed =
-            td_ecd_giao_with_phase(&calc, &shifted(offset, mirror), &scf, &td, phase).unwrap();
+        let transformed = td_ecd_giao_with_phase(
+            &calc,
+            &shifted(offset, mirror),
+            if mirror { &mirror_scf } else { &scf },
+            &td,
+            phase,
+        )
+        .unwrap();
         assert!(transformed.converged);
         for (line, other) in report.states.iter().zip(&transformed.states) {
             assert!((line.omega - other.omega).abs() < 1e-9);
             assert!((line.oscillator_strength - other.oscillator_strength).abs() < 1e-9);
             let factor = if mirror { -1.0 } else { 1.0 };
-            assert!((line.rotatory_length_giao - factor * other.rotatory_length_giao).abs() < 1e-9);
+            let defect = (line.rotatory_length_giao - factor * other.rotatory_length_giao).abs();
+            assert!(defect < 1e-7 * max_signal, "{defect:e} of {max_signal:e}");
         }
     }
 }

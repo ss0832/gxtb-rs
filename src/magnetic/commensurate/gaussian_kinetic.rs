@@ -23,15 +23,20 @@ pub(super) struct GaussianKineticImages {
     transverse: Vec<Matrix>,
 }
 
-impl GaussianKineticImages {
-    pub(super) fn build(
+/// The Cartesian components behind [`GaussianKineticImages`] for every field
+/// direction: per image, `L_a` without its factor `-i` and `r_a r_b` about the
+/// pair midpoint in the order of [`SECOND_POWERS`].
+pub(in crate::magnetic) struct GaussianKineticTensors {
+    images: Vec<([Matrix; 3], [Matrix; 6])>,
+}
+
+impl GaussianKineticTensors {
+    pub(in crate::magnetic) fn build(
         shells: &[ShellBasis],
         translations: &[[f64; 3]],
-        normal: [f64; 3],
         dimension: usize,
     ) -> Result<Self> {
-        let mut angular = vec![Matrix::zeros(dimension, dimension); translations.len()];
-        let mut transverse = vec![Matrix::zeros(dimension, dimension); translations.len()];
+        use rayon::prelude::*;
         let powers: [[usize; 3]; 9] = std::array::from_fn(|n| match n {
             0..=2 => DIPOLE_POWERS[n],
             _ => SECOND_POWERS[n - DIPOLE_POWERS.len()],
@@ -41,63 +46,141 @@ impl GaussianKineticImages {
             .iter()
             .map(|shell| shell.cartesian_functions(&shell.coefficients))
             .collect();
-        for (image, &translation) in translations.iter().enumerate() {
-            for (left, left_functions) in shells.iter().zip(&functions) {
-                for (right, right_functions) in shells.iter().zip(&functions) {
-                    let centre = std::array::from_fn(|a| right.center[a] + translation[a]);
-                    let difference = std::array::from_fn(|a| centre[a] - left.center[a]);
-                    let distance2 = dot(difference, difference);
-                    if !band_pair_image_included(
-                        left,
-                        right,
-                        translation == [0.0; 3],
-                        distance2.sqrt(),
-                        distance2,
-                        cutoff,
-                    ) {
-                        continue;
-                    }
-                    let midpoint = std::array::from_fn(|a| (left.center[a] + centre[a]) * 0.5);
-                    let mut l = Matrix::zeros(left_functions.len(), right_functions.len());
-                    let mut r2 = Matrix::zeros(left_functions.len(), right_functions.len());
-                    for (col, right_function) in right_functions.iter().enumerate() {
-                        let mut ket = right_function.clone();
-                        ket.center = centre;
-                        for (row, bra) in left_functions.iter().enumerate() {
-                            let batch = moment_grad_cgto_multi(bra, &ket, midpoint, &powers)?;
-                            for a in 0..3 {
-                                let b = (a + 1) % 3;
-                                let c = (a + 2) % 3;
-                                l[(row, col)] +=
-                                    normal[a] * (batch.d_center_b[c][b] - batch.d_center_b[b][c]);
-                                for b in 0..3 {
-                                    let diagonal = if a == b { 1.0 } else { 0.0 };
-                                    let transverse = diagonal - normal[a] * normal[b];
-                                    let second = DIPOLE_POWERS.len() + second_power_index(a, b);
-                                    r2[(row, col)] += 0.5 * transverse * batch.moment[second];
+        let images = translations
+            .par_iter()
+            .map(|&translation| {
+                let mut blocks: [Matrix; 9] =
+                    std::array::from_fn(|_| Matrix::zeros(dimension, dimension));
+                for (left, left_functions) in shells.iter().zip(&functions) {
+                    for (right, right_functions) in shells.iter().zip(&functions) {
+                        let centre = std::array::from_fn(|a| right.center[a] + translation[a]);
+                        let difference = std::array::from_fn(|a| centre[a] - left.center[a]);
+                        let distance2 = dot(difference, difference);
+                        if !band_pair_image_included(
+                            left,
+                            right,
+                            translation == [0.0; 3],
+                            distance2.sqrt(),
+                            distance2,
+                            cutoff,
+                        ) {
+                            continue;
+                        }
+                        let midpoint = std::array::from_fn(|a| (left.center[a] + centre[a]) * 0.5);
+                        let mut cartesian: [Matrix; 9] = std::array::from_fn(|_| {
+                            Matrix::zeros(left_functions.len(), right_functions.len())
+                        });
+                        for (col, right_function) in right_functions.iter().enumerate() {
+                            let mut ket = right_function.clone();
+                            ket.center = centre;
+                            for (row, bra) in left_functions.iter().enumerate() {
+                                let batch = moment_grad_cgto_multi(bra, &ket, midpoint, &powers)?;
+                                for a in 0..3 {
+                                    let b = (a + 1) % 3;
+                                    let c = (a + 2) % 3;
+                                    cartesian[a][(row, col)] =
+                                        batch.d_center_b[c][b] - batch.d_center_b[b][c];
+                                }
+                                for (matrix, value) in
+                                    cartesian[3..].iter_mut().zip(&batch.moment[3..])
+                                {
+                                    matrix[(row, col)] = *value;
+                                }
+                            }
+                        }
+                        for (block, cartesian) in blocks.iter_mut().zip(&cartesian) {
+                            let spherical = spherical_overlap_from_cartesian(
+                                cartesian,
+                                left.angular_momentum,
+                                right.angular_momentum,
+                            )?;
+                            for row in 0..left.ao_count {
+                                for col in 0..right.ao_count {
+                                    block[(left.ao_offset + row, right.ao_offset + col)] =
+                                        spherical[(row, col)];
                                 }
                             }
                         }
                     }
-                    let angular_block = spherical_overlap_from_cartesian(
-                        &l,
-                        left.angular_momentum,
-                        right.angular_momentum,
-                    )?;
-                    let transverse_block = spherical_overlap_from_cartesian(
-                        &r2,
-                        left.angular_momentum,
-                        right.angular_momentum,
-                    )?;
-                    for row in 0..left.ao_count {
-                        for col in 0..right.ao_count {
-                            let ao = (left.ao_offset + row, right.ao_offset + col);
-                            angular[image][ao] = angular_block[(row, col)];
-                            transverse[image][ao] = transverse_block[(row, col)];
+                }
+                let [x, y, z, second @ ..] = blocks;
+                Ok(([x, y, z], second))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Self { images })
+    }
+
+    /// The angular and transverse operators of image `image` for a field
+    /// along the unit vector `normal`.
+    fn along(&self, image: usize, normal: [f64; 3]) -> Result<[Matrix; 2]> {
+        let (angular, second) = &self.images[image];
+        let mut l = angular[0].scaled(normal[0]);
+        l.add_scaled_assign(&angular[1], normal[1])?;
+        l.add_scaled_assign(&angular[2], normal[2])?;
+        let mut r2 = Matrix::zeros(l.nrows(), l.ncols());
+        for a in 0..3 {
+            for b in 0..3 {
+                let diagonal = if a == b { 1.0 } else { 0.0 };
+                r2.add_scaled_assign(
+                    &second[second_power_index(a, b)],
+                    0.5 * (diagonal - normal[a] * normal[b]),
+                )?;
+            }
+        }
+        Ok([l, r2])
+    }
+
+    /// Sum the operators of a field along `normal` into `cells × cells`
+    /// blocks: `place(image)` names the block column of home row zero, and
+    /// `column(left, cell)` the column that lies `cell` away from row `left`.
+    pub(in crate::magnetic) fn folded(
+        &self,
+        normal: [f64; 3],
+        cells: usize,
+        place: impl Fn(usize) -> usize,
+        column: impl Fn(usize, usize) -> usize,
+    ) -> Result<[Matrix; 2]> {
+        let n = self.images.first().map_or(0, |(l, _)| l[0].nrows());
+        let mut home = vec![[Matrix::zeros(n, n), Matrix::zeros(n, n)]; cells];
+        for image in 0..self.images.len() {
+            for (total, block) in home[place(image)]
+                .iter_mut()
+                .zip(&self.along(image, normal)?)
+            {
+                total.add_assign(block)?;
+            }
+        }
+        let mut out = [(); 2].map(|()| Matrix::zeros(n * cells, n * cells));
+        for left in 0..cells {
+            for (cell, blocks) in home.iter().enumerate() {
+                let right = column(left, cell);
+                for (matrix, block) in out.iter_mut().zip(blocks) {
+                    for i in 0..n {
+                        for j in 0..n {
+                            matrix[(left * n + i, right * n + j)] = block[(i, j)];
                         }
                     }
                 }
             }
+        }
+        Ok(out)
+    }
+}
+
+impl GaussianKineticImages {
+    pub(super) fn build(
+        shells: &[ShellBasis],
+        translations: &[[f64; 3]],
+        normal: [f64; 3],
+        dimension: usize,
+    ) -> Result<Self> {
+        let tensors = GaussianKineticTensors::build(shells, translations, dimension)?;
+        let mut angular = Vec::with_capacity(translations.len());
+        let mut transverse = Vec::with_capacity(translations.len());
+        for image in 0..translations.len() {
+            let [l, r2] = tensors.along(image, normal)?;
+            angular.push(l);
+            transverse.push(r2);
         }
 
         // Constrain each opposite-image pair only after checking the raw

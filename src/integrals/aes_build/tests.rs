@@ -232,7 +232,8 @@ fn paired_gauge_production_cost() {
         );
     };
     let before = median(&mut || independent(calculate));
-    let after = median(&mut || calculate());
+    // The paired pass belongs to the general route.
+    let after = median(&mut || crate::integrals::with_general_route(calculate));
     let mut model = crate::nn::NnModel::new(crate::nn::Architecture::unified(), 2026).unwrap();
     let mut rng = crate::nn::layers::SplitMix64::new(708);
     for spec in model.tensor_layout() {

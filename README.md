@@ -74,12 +74,13 @@ package metadata directory contains the GPL text and third-party notices.
 From a source checkout, use `cargo build --release -j 1` for both native binaries
 or `python -m pip install -e .` for the Python package and both console scripts.
 
-No NN-xTB weights ship with this release: the 250 MB experimental
-checkpoint that v0.4.4-v0.4.6 embedded was removed in v0.4.7 to keep the
-distribution small. NN-xTB inference and training work with any GXNN
-checkpoint passed by path (`gxtb-rs --nn model.gxnn molecule.xyz`, Python
-`single_point(..., nn_model="model.gxnn")`, ASE `GxTB(nn_model="model.gxnn")`);
-baseline g-xTB remains the default. The native tools and Python extension
+A small trained NN-xTB model ships with the crate and is off by default:
+`gxtb-rs --nn bundled molecule.xyz`, Python
+`single_point(..., nn_model="bundled")`, ASE `GxTB(nn_model="bundled")`. It
+helps for the kinds of molecules and reactions it was trained on and can make
+other kinds worse; read [its measured errors](docs/nn-xtb.md#the-bundled-model)
+first. Any other GXNN checkpoint is passed by path (`--nn model.gxnn`,
+`nn_model="model.gxnn"`). Baseline g-xTB remains the default. The native tools and Python extension
 embed the standard tables. Use `--params`, `params=` or `GXTB_PARAMS` to
 select external parameters.
 
@@ -103,6 +104,7 @@ atoms.get_forces()             # eV/Angstrom, the analytic g-xTB gradient
 ## Documentation
 
 - [Localized-core C, N and O K-edge absorption](docs/nexafs.md)
+- [Polarizability, Raman activities and excitations with diffuse functions](docs/diffuse-response.md)
 - [Ionic-core virtual orbitals and diffuse-basis attachment spectra](docs/ionic-virtual-orbitals.md)
 
 Start with [the documentation index](docs/README.md). It links the CLI,
@@ -130,13 +132,14 @@ registered feature.
 - ASE: A. Hjorth Larsen et al., *The Atomic Simulation Environment — a Python
   library for working with atoms*, J. Phys.: Condens. Matter **29**, 273002
   (2017). DOI: 10.1088/1361-648X/aa680e
-- NN-xTB (neural-network parameter injection): Y. Xia, D. Thie, W. J. Soon,
-  G. M. J. Barca, *Machine learning the electronic structure of
-  semi-empirical quantum chemistry*, Nat. Commun. **17**, 7302 (2026).
+- NN-xTB (neural-network parameter injection): Y. Xia, A. Thie, J. Soon,
+  G. M. J. Barca, *NN-xTB: density functional accuracy at semi empirical speed
+  with neural network extended tight binding*, Nat. Commun. **17**, 7302 (2026).
   DOI: 10.1038/s41467-026-73184-z
-- DC-g-xTB (divide-and-conquer): P. Pracht, M. Dittmer, J. Müller, T. Rindt,
-  *A divide-and-conquer extension of g-xTB for large systems*,
-  ChemRxiv (2026). DOI: 10.26434/chemrxiv.15007156
+- DC-g-xTB (divide-and-conquer): P. Pracht, L. B. Dittmer, A. J. Müller,
+  L. S. Rindt, *Reduced-Scaling g-xTB for Large Molecular Systems through a
+  Divide-and-Conquer Approach*, ChemRxiv (2026).
+  DOI: 10.26434/chemrxiv.15007156/v1
   (preprint; this entry will be updated once the journal version appears)
 - ALPB implicit solvation: S. Ehlert, M. Stahn, S. Spicher, S. Grimme,
   *Robust and Efficient Implicit Solvation Model for Fast Semiempirical
@@ -145,14 +148,52 @@ registered feature.
 - Divide-and-conquer (original): W. Yang, T.-S. Lee, *A density-matrix
   divide-and-conquer approach for electronic structure calculations of large
   molecules*, J. Chem. Phys. **103**, 5674 (1995). DOI: 10.1063/1.470549
-- DC-xTB: Y. Nishida et al., J. Comput. Chem. (2025).
+- DC-xTB: M. Nishida, K. Fujiwara, T. Taketsugu, M. Kobayashi,
+  *Divide-And-Conquer Extended Tight-Binding Molecular Dynamics: A
+  General-Purpose, Very Large-Scale Quantum Molecular Dynamics Method*,
+  J. Comput. Chem. **46**, e70255 (2025). DOI: 10.1002/jcc.70255
 - D4 dispersion: E. Caldeweyher, S. Ehlert, A. Hansen, H. Neugebauer,
   S. Spicher, C. Bannwarth, S. Grimme, *A generally applicable atomic-charge
   dependent London dispersion correction*, J. Chem. Phys. **150**, 154122
   (2019). DOI: 10.1063/1.5090222
+  The revised D4 term follows the definition in the g-xTB Supporting
+  Information.
+- EEQ-BC charges: T. Froitzheim, M. Müller, A. Hansen, S. Grimme, J. Chem.
+  Phys. **162**, 214109 (2025). DOI: 10.1063/5.0268978
+- q-vSZP basis: M. Müller, A. Hansen, S. Grimme, J. Chem. Phys. **159**,
+  164108 (2023). DOI: 10.1063/5.0172373
+- CPCM-X: M. Stahn, S. Ehlert, S. Grimme, J. Phys. Chem. A **127**, 7036
+  (2023). DOI: 10.1021/acs.jpca.3c04382
+- COSMO-RS: A. Klamt, J. Phys. Chem. **99**, 2224 (1995).
+  DOI: 10.1021/j100007a062
+- C-PCM: M. Cossi, N. Rega, G. Scalmani, V. Barone, J. Comput. Chem. **24**,
+  669 (2003). DOI: 10.1002/jcc.10189
+- Switching/Gaussian surface: A. W. Lange, J. M. Herbert, J. Chem. Phys.
+  **133**, 244111 (2010). DOI: 10.1063/1.3511297
+- SMD: A. V. Marenich, C. J. Cramer, D. G. Truhlar, J. Phys. Chem. B **113**,
+  6378 (2009). DOI: 10.1021/jp810292n
+- Born radii: A. Onufriev, D. Bashford, D. A. Case, Proteins **55**, 383
+  (2004). DOI: 10.1002/prot.20033
+- MRSF-TDDFT: S. Lee, E. E. Kim, H. Nakata, S. Lee, C. H. Choi, J. Chem. Phys.
+  **150**, 184111 (2019), DOI: 10.1063/1.5086895; A. Chakraborty, Z. Pei,
+  Y. Shao, A. I. Krylov, J. Chem. Phys. **165**, 104101 (2026),
+  DOI: 10.1063/5.0340840
+- NN-xTB network: I. Batatia, D. P. Kovács, G. N. C. Simm, C. Ortner,
+  G. Csányi, *MACE*, Advances in Neural Information Processing Systems **35**,
+  11423 (2022). DOI: 10.52202/068431-0830
+- NN-xTB training data: the sources, licences and references are listed in
+  [docs/nn-xtb.md](docs/nn-xtb.md#nn-xtb-training).
+- DIIS: P. Pulay, Chem. Phys. Lett. **73**, 393 (1980).
+  DOI: 10.1016/0009-2614(80)80396-4
+- L-BFGS: D. C. Liu, J. Nocedal, Math. Program. **45**, 503 (1989).
+  DOI: 10.1007/BF01589116
+- Fukui functions: R. G. Parr, W. Yang, J. Am. Chem. Soc. **106**, 4049
+  (1984). DOI: 10.1021/ja00326a036
+- Atom-centred quadrature: A. D. Becke, J. Chem. Phys. **88**, 2547 (1988).
+  DOI: 10.1063/1.454033
 - Lebedev quadrature: V. I. Lebedev, D. N. Laikov, *A quadrature formula for
   the sphere of the 131st algebraic order of accuracy*, Dokl. Math. **59**,
-  477 (1999).
+  477-481 (1999).
 - GB smoothing (SASA): W. Im, M. S. Lee, C. L. Brooks III, *Generalized Born
   model with a simple smoothing function*, J. Comput. Chem. **24**, 1691
   (2003). DOI: 10.1002/jcc.10321

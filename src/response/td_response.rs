@@ -324,7 +324,7 @@ pub fn operator_geometry_derivative_triplet(
     let d_c = d_sym.scaled(kappa);
     let k_d = {
         let state = &generated.electronic_state;
-        apply_triplet_kernel(state, &generated.scc_potential, &d_sym, false)?.scaled(kappa / 2.0)
+        apply_triplet_kernel(state, &generated.scc_potential, &d_sym)?.scaled(kappa / 2.0)
     };
     let k_hat = propagator.fock_to_mo(&k_d)?;
     // Term 1: the transported Fock's oo/vv blocks (same as singlet: ground-state Fock).
@@ -343,8 +343,7 @@ pub fn operator_geometry_derivative_triplet(
     let (delta_sym, _) = split_symmetric_antisymmetric(&rotated_ao);
     let k_delta = {
         let state = &generated.electronic_state;
-        apply_triplet_kernel(state, &generated.scc_potential, &delta_sym, false)?
-            .scaled(kappa / 2.0)
+        apply_triplet_kernel(state, &generated.scc_potential, &delta_sym)?.scaled(kappa / 2.0)
     };
     let mut m = kernel_geometry_sym_triplet.scaled(kappa);
     {
@@ -690,6 +689,7 @@ pub(crate) fn uhf_amplitude_geometry_response(
                 beta_space,
                 base_alpha,
                 base_beta,
+                None,
                 v,
             )?;
             for (s, vk) in sigma.iter_mut().zip(v.iter()) {
@@ -747,6 +747,7 @@ pub(crate) fn uhf_amplitude_geometry_response(
             beta_space,
             base_alpha,
             base_beta,
+            None,
             v,
         )?;
         for (s, vk) in sigma.iter_mut().zip(v.iter()) {
@@ -877,18 +878,17 @@ pub struct AmplitudeResponse {
 /// (`response::kernel_jet`, `[1, 0]` slot) for singlets and the spin-embedded
 /// `K^{T,(b)}[D_c]` (α channel at `(P/2,P/2)` with `(+D,−D)`) for triplets.
 /// The operator `𝒜 − ω` is
-/// singular along `X` and positive definite on `X^⊥` for the LOWEST root;
-/// `lowest_root` must be `true` today (a higher root is indefinite there and
-/// refused naming `IndefiniteStrategy`). Preconditioned conjugate gradients
+/// singular along `X` and positive definite on `X^⊥` for the LOWEST root, the
+/// only one this solver takes; a higher root is indefinite there and goes
+/// through `amplitude_geometry_response_minres`. Preconditioned conjugate gradients
 /// with the projected Jacobi preconditioner `P_⊥ diag(|Δε − ω|)⁻¹ P_⊥`; a
 /// non-positive curvature is an error (the operator is not what the
 /// derivation assumed), a finite but unconverged solve is returned with
 /// `converged = false` and a warning.
 ///
 /// # Errors
-/// A higher root, a non-finite or diverging iteration, shape mismatches
-/// (singlet and triplet TDA lowest roots are both in scope; the triplet
-/// entry takes the spin-embedded `K^{T,(b)}[D_c]`).
+/// Negative curvature, a non-finite or diverging iteration, shape mismatches.
+/// The triplet entry takes the spin-embedded `K^{T,(b)}[D_c]`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn amplitude_geometry_response(
     generated: &mut GeneratedScfState,
@@ -899,7 +899,6 @@ pub(crate) fn amplitude_geometry_response(
     leg: &CompletedLeg,
     x: &Matrix,
     omega: f64,
-    lowest_root: bool,
     kernel_geometry_sym: &Matrix,
     config: &ResponseSolverConfig,
 ) -> Result<AmplitudeResponse> {
@@ -912,7 +911,6 @@ pub(crate) fn amplitude_geometry_response(
         leg,
         x,
         omega,
-        lowest_root,
         kernel_geometry_sym,
         None,
         config,
@@ -930,25 +928,10 @@ pub(crate) fn amplitude_geometry_response_in_complement(
     leg: &CompletedLeg,
     x: &Matrix,
     omega: f64,
-    lowest_root: bool,
     kernel_geometry_sym: &Matrix,
     manifold: Option<&[Vec<f64>]>,
     config: &ResponseSolverConfig,
 ) -> Result<AmplitudeResponse> {
-    // Triplet TDA is in scope (the triplet arm of (20.9),
-    // `operator_geometry_derivative_triplet` with the spin-embedded
-    // `K^{T,(b)}[D_c]`); higher roots stay refused below.
-    if !lowest_root {
-        return Err(GxtbError::NotImplemented {
-            feature: "the amplitude geometry response of a root above the lowest: `𝒜 − ω` is \
-                      indefinite on `X^⊥` there and the projected CG assumes positive \
-                      curvature"
-                .to_string(),
-            stage:
-                "the excited-state Hessian: higher roots (design §2.2 IndefiniteStrategy::Minres)"
-                    .to_string(),
-        });
-    }
     config.validate()?;
     let norb = propagator.num_orbitals();
     let x_flat = space.flatten(x);
@@ -1024,7 +1007,7 @@ pub(crate) fn amplitude_geometry_response_in_complement(
             propagator,
             space,
             spin,
-            false,
+            None,
             v,
         )?;
         for (s, vk) in sigma.iter_mut().zip(v.iter()) {
@@ -1151,9 +1134,11 @@ pub(crate) fn amplitude_geometry_response_in_complement(
 /// from the one the finite-difference reference differentiates. Only the
 /// root's own direction is removed (normalization).
 ///
+/// `spin` selects the operator and its geometry derivative; the triplet arm
+/// takes the same spin-embedded `K^{T,(b)}_unscaled[D_c]` as the CG route.
+///
 /// # Errors
-/// The triplet arm (the excited-state Hessian triplet), a non-finite or diverging
-/// iteration, shape mismatches. A Lanczos breakdown (`β ≈ 0`) is an exact
+/// A non-finite or diverging iteration, shape mismatches. A Lanczos breakdown (`β ≈ 0`) is an exact
 /// solution in the Krylov space, not an error.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn amplitude_geometry_response_minres(
@@ -1168,14 +1153,6 @@ pub(crate) fn amplitude_geometry_response_minres(
     kernel_geometry_sym: &Matrix,
     config: &ResponseSolverConfig,
 ) -> Result<AmplitudeResponse> {
-    if spin != TdSpin::Singlet {
-        return Err(GxtbError::NotImplemented {
-            feature: "the TDA amplitude geometry response of a TRIPLET root above the lowest \
-                      (the triplet kernel arm comes first)"
-                .to_string(),
-            stage: "the excited-state Hessian triplet (design §10, theory §20.6)".to_string(),
-        });
-    }
     config.validate()?;
     let norb = propagator.num_orbitals();
     if x.nrows() != norb || x.ncols() != norb {
@@ -1193,7 +1170,11 @@ pub(crate) fn amplitude_geometry_response_minres(
         )));
     }
     // 𝒜^b X and ω^b — identical to the CG route.
-    let ax = operator_geometry_derivative(
+    let derivative = match spin {
+        TdSpin::Singlet => operator_geometry_derivative,
+        TdSpin::Triplet => operator_geometry_derivative_triplet,
+    };
+    let ax = derivative(
         generated,
         options,
         propagator,
@@ -1246,7 +1227,7 @@ pub(crate) fn amplitude_geometry_response_minres(
             propagator,
             space,
             spin,
-            false,
+            None,
             v,
         )?;
         for (s, vk) in sigma.iter_mut().zip(v.iter()) {
@@ -1515,315 +1496,6 @@ pub(crate) fn projected_minres(
 // The paired RPA amplitude response
 // ---------------------------------------------------------------------------
 
-/// `ℛ̇V`, the basis-rotation rate of `vo` components from the transported to
-/// the canonical orbitals (theory §20.6): with `C_can = C_t·(1 + h𝒲^b)`,
-/// `V_can = R_vv⁻¹·V_trans·R_oo⁻ᵀ`, so on `vo` entries
-/// `(ℛ̇V)_ai = −Σ_b 𝒲^b_ab V_bi + Σ_j V_aj 𝒲^b_ji` — the `vv` part negated,
-/// the `oo` part NOT (the `R_oo⁻ᵀ = 1 + h𝒲^b_oo` transpose flips it back).
-/// A plain `−𝒲^b·V` product gets the `oo` part backwards; that error is
-/// invisible in `ω^b` (it contracts to ~0 with `Z`) but breaks the decoupled
-/// pairs of the amplitude response at O(1e-2).
-pub(crate) fn canonical_basis_rate_action(
-    propagator: &OccVirtResponsePropagator,
-    w_rate: &Matrix,
-    v: &Matrix,
-) -> Result<Matrix> {
-    let norb = propagator.num_orbitals();
-    if v.nrows() != norb || v.ncols() != norb {
-        return Err(GxtbError::DimensionMismatch {
-            context: "td_response::canonical_basis_rate_action: V".to_string(),
-            expected: format!("{norb}x{norb}"),
-            actual: format!("{}x{}", v.nrows(), v.ncols()),
-        });
-    }
-    let occupied = propagator.occupied_indices();
-    let virtuals = propagator.virtual_indices();
-    let mut out = Matrix::zeros(norb, norb);
-    for &i in &occupied {
-        for &a in &virtuals {
-            let mut acc = 0.0;
-            for &b in &virtuals {
-                acc -= w_rate[(a, b)] * v[(b, i)];
-            }
-            for &j in &occupied {
-                acc += v[(a, j)] * w_rate[(j, i)];
-            }
-            out[(a, i)] = acc;
-        }
-    }
-    Ok(out)
-}
-
-/// Move a canonical paired amplitude response to the transported gauge
-/// (theory §20.6): `V^b_trans = V^b_can − ℛ̇V` with [`canonical_basis_rate_action`].
-/// The Hessian assembly contracts the amplitude response against the
-/// full-`U^b` rotation pieces in the transported split (the TDA structure,
-/// theory (20.6)–(20.7)), so it needs the transported response; the spike
-/// gates the canonical one against re-converged roots.
-pub(crate) fn rpa_to_transport_gauge(
-    propagator: &OccVirtResponsePropagator,
-    leg: &CompletedLeg,
-    v: &Matrix,
-    v_b_canonical: &Matrix,
-) -> Result<Matrix> {
-    let w_rate = canonical_rotation_rate(propagator, leg)?;
-    let mut out = v_b_canonical.clone();
-    out.add_scaled_assign(&canonical_basis_rate_action(propagator, &w_rate, v)?, -1.0)?;
-    Ok(out)
-}
-
-/// `Δ^b_ai = 𝓕^b_aa − 𝓕^b_ii` on the flat ov layout: the geometry derivative
-/// of the `(A−B) = Δ` diagonal from the transported Fock diagonal (the
-/// B-geometry piece shared by `Ω^b` and the `V₋` recovery).
-pub(crate) fn delta_b_gaps(space: &OvSpace, leg: &CompletedLeg) -> Vec<f64> {
-    let transported = &leg.transported_fock;
-    let n_virt = space.virtuals.len();
-    let mut delta_b = vec![0.0; space.dim()];
-    for (pos_i, &i) in space.occupied.iter().enumerate() {
-        for (pos_a, &a) in space.virtuals.iter().enumerate() {
-            delta_b[pos_i * n_virt + pos_a] = transported[(a, a)] - transported[(i, i)];
-        }
-    }
-    delta_b
-}
-
-/// `𝒲^b`, the `oo`/`vv`-block rotation rate from the transported orbitals to
-/// the canonical orbitals at `R + h·e_b` (theory §20.6): the canonical
-/// orbitals diagonalize `F(R')`, the transported ones carry the off-diagonal
-/// `𝓕^b`, so `𝒲^b_pq = −𝓕^b_pq / (ε_p − ε_q)` for `p ≠ q` in the same block
-/// (`oo` or `vv`), `𝒲^b_pp = 0`, and zero on the `vo`/`ov` blocks (the `vo`
-/// block of `𝓕^b` vanishes by the CPHF equation, so no `vo` rotation is
-/// needed). Anti-Hermitian by construction. Needed because `Ω(R)`'s middle
-/// factor is the CANONICAL `(A+B)` matrix while
-/// [`operator_geometry_derivative`] is the transported-gauge derivative.
-///
-/// # Errors
-/// A degenerate same-block orbital pair (the canonical rotation rate is
-/// singular there; the excited-state Hessian RPA).
-pub(crate) fn canonical_rotation_rate(
-    propagator: &OccVirtResponsePropagator,
-    leg: &CompletedLeg,
-) -> Result<Matrix> {
-    let norb = propagator.num_orbitals();
-    let eps = &propagator.orbital_energies;
-    let transported = &leg.transported_fock;
-    let occupied = propagator.occupied_indices();
-    let virtuals = propagator.virtual_indices();
-    let mut w = Matrix::zeros(norb, norb);
-    for block in [&occupied, &virtuals] {
-        for &p in block.iter() {
-            for &q in block.iter() {
-                if p != q {
-                    let gap = eps[p] - eps[q];
-                    if gap.abs() <= 1.0e-12 {
-                        return Err(GxtbError::NotImplemented {
-                            feature: format!(
-                                "the RPA canonical rotation rate with a degenerate same-block \
-                                 orbital pair ({p}, {q}): the canonical orbitals are not unique \
-                                 there"
-                            ),
-                            stage: "the excited-state Hessian RPA (theory §20.6)".to_string(),
-                        });
-                    }
-                    w[(p, q)] = -transported[(p, q)] / gap;
-                }
-            }
-        }
-    }
-    Ok(w)
-}
-
-/// `Ω^bZ` for the paired RPA response (theory §20.6) with
-/// `ω^b = ZᵀΩ^bZ / 2ω`: with `S = Δ^{½}`, `S^b = Δ^b/2S`,
-/// `W₊ = SZ` and `Δ^b_ai = 𝓕^b_aa − 𝓕^b_ii` (the transported Fock diagonal),
-///
-/// ```text
-///   Ω^bZ = S^b(A+B)W₊ + S·(A+B)^b_can[W₊] + S·(A+B)(S^bZ),
-///   (A+B)^b_can[V] = (A+B)^b_trans[V] + [ℛ̇, (A+B)]V.
-/// ```
-///
-/// `(A+B)^b_trans[W₊]` is [`operator_geometry_derivative`] with the CPHF
-/// convention (`κ = 4`); `W₊ = √ω·V₊` elementwise (Z was defined off V₊), so
-/// the kernel geometry contract `K^{(b)}[Sym(C_v W₊ C_oᵀ)]` is
-/// `√ω·K^{(b)}[D_s]` by linearity. `kernel_geometry_sym` is the caller's
-/// `K^{(b)}[D_s]`.
-///
-/// The canonical commutator is load-bearing, not bookkeeping: `(A+B)^b_trans`
-/// alone gives an `ω^b` off by 7 % on distorted water (the TDA route is
-/// immune because `Xᵀ[𝒲^b, 𝒜]X = 0` in the expectation, theory §20.6).
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn rpa_omega_b_times_z(
-    generated: &mut GeneratedScfState,
-    options: &GeneratedScfOptions,
-    propagator: &OccVirtResponsePropagator,
-    space: &OvSpace,
-    leg: &CompletedLeg,
-    z_flat: &[f64],
-    omega: f64,
-    kernel_geometry_sym: &Matrix,
-) -> Result<(Vec<f64>, f64)> {
-    let norb = propagator.num_orbitals();
-    let dim = space.dim();
-    if z_flat.len() != dim {
-        return Err(GxtbError::DimensionMismatch {
-            context: "td_response::rpa_omega_b_times_z: Z".to_string(),
-            expected: format!("{dim} vector"),
-            actual: format!("{} vector", z_flat.len()),
-        });
-    }
-    let gaps = &space.gaps;
-    let sqrt_gaps: Vec<f64> = gaps.iter().map(|gap| gap.sqrt()).collect();
-    let sqrt_omega = omega.sqrt();
-    let delta_b = delta_b_gaps(space, leg);
-    // W₊ = SZ and its (A+B) images.
-    let w_flat: Vec<f64> = z_flat
-        .iter()
-        .zip(sqrt_gaps.iter())
-        .map(|(z, s)| z * s)
-        .collect();
-    let w_mat = space.unflatten(&w_flat, norb);
-    let k_geo_w = kernel_geometry_sym.scaled(sqrt_omega);
-    let apbw_trans = operator_geometry_derivative(
-        generated,
-        options,
-        propagator,
-        leg,
-        &w_mat,
-        KAPPA_CPHF_RESTRICTED,
-        &k_geo_w,
-    )?;
-    let sigma_plus = aplusb_sigma(generated, options, propagator, space, &w_flat)?;
-    // The canonical commutator: (A+B)^b_can[W₊] = (A+B)^b_trans[W₊] +
-    // [ℛ̇, (A+B)]W₊ = trans + ℛ̇(A+B)W₊ − (A+B)(ℛ̇W₊), with ℛ̇ from
-    // canonical_basis_rate_action (the oo part is NOT negated).
-    let w_rate = canonical_rotation_rate(propagator, leg)?;
-    let sigma_plus_mat = space.unflatten(&sigma_plus, norb);
-    let wact_sigma_flat = space.flatten(&canonical_basis_rate_action(
-        propagator,
-        &w_rate,
-        &sigma_plus_mat,
-    )?);
-    let wact_wplus_flat = space.flatten(&canonical_basis_rate_action(propagator, &w_rate, &w_mat)?);
-    let a_wact_wplus = aplusb_sigma(generated, options, propagator, space, &wact_wplus_flat)?;
-    let mut apbw_flat = space.flatten(&apbw_trans);
-    for (entry, (ws, aws)) in apbw_flat
-        .iter_mut()
-        .zip(wact_sigma_flat.iter().zip(a_wact_wplus.iter()))
-    {
-        *entry += ws - aws;
-    }
-    // (A+B)(S^b Z), still elementwise-flat.
-    let sb_z_flat: Vec<f64> = z_flat
-        .iter()
-        .zip(sqrt_gaps.iter())
-        .zip(delta_b.iter())
-        .map(|((z, s), d)| d / (2.0 * s) * z)
-        .collect();
-    let a_sb_z = aplusb_sigma(generated, options, propagator, space, &sb_z_flat)?;
-    // Ω^b Z, elementwise: S^b(A+B)W₊ + S(A+B)^bW₊ + S(A+B)(S^bZ).
-    let mut obz = vec![0.0; dim];
-    for k in 0..dim {
-        let s = sqrt_gaps[k];
-        let sb = delta_b[k] / (2.0 * s);
-        obz[k] = sb * sigma_plus[k] + s * apbw_flat[k] + s * a_sb_z[k];
-    }
-    let omega_derivative: f64 = z_flat
-        .iter()
-        .zip(obz.iter())
-        .map(|(a, b)| a * b)
-        .sum::<f64>()
-        / (2.0 * omega);
-    Ok((obz, omega_derivative))
-}
-
-/// `Ω^{T,b}Z` for the paired TRIPLET RPA response (theory §20.6 triplet arm):
-/// same `Ω^bZ` structure as [`rpa_omega_b_times_z`] with `(A+B)^T` in place
-/// of `(A+B)` — `(A+B)^{T,b}_trans[W₊]` via
-/// [`operator_geometry_derivative_triplet`] with the CPHF convention
-/// (`κ = 4`), `(A+B)^T` sigmas via [`aplusb_triplet_sigma`]. The canonical
-/// commutator `+ [ℛ̇, (A+B)^T]` is identical in form (it only uses the
-/// `(A+B)^T` sigmas). `kernel_geometry_sym_triplet` is the caller's
-/// `K^{T,(b)}_unscaled[D_s]` (spin-embedded α channel halved).
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn rpa_omega_b_times_z_triplet(
-    generated: &mut GeneratedScfState,
-    options: &GeneratedScfOptions,
-    propagator: &OccVirtResponsePropagator,
-    space: &OvSpace,
-    leg: &CompletedLeg,
-    z_flat: &[f64],
-    omega: f64,
-    kernel_geometry_sym_triplet: &Matrix,
-) -> Result<(Vec<f64>, f64)> {
-    let norb = propagator.num_orbitals();
-    let dim = space.dim();
-    if z_flat.len() != dim {
-        return Err(GxtbError::DimensionMismatch {
-            context: "td_response::rpa_omega_b_times_z_triplet: Z".to_string(),
-            expected: format!("{dim} vector"),
-            actual: format!("{} vector", z_flat.len()),
-        });
-    }
-    let gaps = &space.gaps;
-    let sqrt_gaps: Vec<f64> = gaps.iter().map(|gap| gap.sqrt()).collect();
-    let sqrt_omega = omega.sqrt();
-    let delta_b = delta_b_gaps(space, leg);
-    let w_flat: Vec<f64> = z_flat
-        .iter()
-        .zip(sqrt_gaps.iter())
-        .map(|(z, s)| z * s)
-        .collect();
-    let w_mat = space.unflatten(&w_flat, norb);
-    let k_geo_w = kernel_geometry_sym_triplet.scaled(sqrt_omega);
-    let apbw_trans = operator_geometry_derivative_triplet(
-        generated,
-        options,
-        propagator,
-        leg,
-        &w_mat,
-        KAPPA_CPHF_RESTRICTED,
-        &k_geo_w,
-    )?;
-    let sigma_plus = aplusb_triplet_sigma(generated, options, propagator, space, &w_flat)?;
-    let w_rate = canonical_rotation_rate(propagator, leg)?;
-    let sigma_plus_mat = space.unflatten(&sigma_plus, norb);
-    let wact_sigma_flat = space.flatten(&canonical_basis_rate_action(
-        propagator,
-        &w_rate,
-        &sigma_plus_mat,
-    )?);
-    let wact_wplus_flat = space.flatten(&canonical_basis_rate_action(propagator, &w_rate, &w_mat)?);
-    let a_wact_wplus =
-        aplusb_triplet_sigma(generated, options, propagator, space, &wact_wplus_flat)?;
-    let mut apbw_flat = space.flatten(&apbw_trans);
-    for (entry, (ws, aws)) in apbw_flat
-        .iter_mut()
-        .zip(wact_sigma_flat.iter().zip(a_wact_wplus.iter()))
-    {
-        *entry += ws - aws;
-    }
-    let sb_z_flat: Vec<f64> = z_flat
-        .iter()
-        .zip(sqrt_gaps.iter())
-        .zip(delta_b.iter())
-        .map(|((z, s), d)| d / (2.0 * s) * z)
-        .collect();
-    let a_sb_z = aplusb_triplet_sigma(generated, options, propagator, space, &sb_z_flat)?;
-    let mut obz = vec![0.0; dim];
-    for k in 0..dim {
-        let s = sqrt_gaps[k];
-        let sb = delta_b[k] / (2.0 * s);
-        obz[k] = sb * sigma_plus[k] + s * apbw_flat[k] + s * a_sb_z[k];
-    }
-    let omega_derivative: f64 = z_flat
-        .iter()
-        .zip(obz.iter())
-        .map(|(a, b)| a * b)
-        .sum::<f64>()
-        / (2.0 * omega);
-    Ok((obz, omega_derivative))
-}
-
 /// `(A+B)v` on a flat ov vector for the closed-shell SINGLET Casida sector:
 /// `Δv + K[4·Sym(C_v v C_oᵀ)]`, formed as `2·tda_sigma(v) − Δv` (the TDA
 /// singlet sigma carries `κ = 2`, the CPHF operator — which IS the
@@ -1845,7 +1517,7 @@ pub(crate) fn aplusb_sigma(
         propagator,
         space,
         TdSpin::Singlet,
-        false,
+        None,
         flat,
     )?;
     for (s, (x, gap)) in sigma.iter_mut().zip(flat.iter().zip(space.gaps.iter())) {
@@ -1875,774 +1547,13 @@ pub(crate) fn aplusb_triplet_sigma(
         propagator,
         space,
         TdSpin::Triplet,
-        false,
+        None,
         flat,
     )?;
     for (s, (x, gap)) in sigma.iter_mut().zip(flat.iter().zip(space.gaps.iter())) {
         *s = 2.0 * *s - gap * x;
     }
     Ok(sigma)
-}
-
-/// The paired amplitude response of one RPA root along one coordinate
-/// (theory §20.6): `V₊^b = d(X+Y)/dR_b`, `V₋^b = d(X−Y)/dR_b`.
-///
-/// Under the frozen default convention (`rpa` module header) `(A−B) = Δ` is
-/// diagonal, so with `V₊ = X+Y`, `V₋ = X−Y` the Casida equations read
-/// `(A+B)V₊ = ωV₋`, `ΔV₋ = ωV₊` (`V₋ = ωΔ⁻¹V₊`, `⟨V₊, V₋⟩ = 1`), and the
-/// Hermitian form `Ω = Δ^{½}(A+B)Δ^{½}`, `ΩZ = ω²Z` (`V₊ = ω^{−½}Δ^{½}Z`,
-/// `V₋ = ω^{½}Δ^{−½}Z`, `ZᵀZ = 1`) carries the whole geometry dependence.
-/// Differentiating `ΩZ = ω²Z`, `ZᵀZ = 1` totally:
-///
-/// ```text
-///   (Ω − ω²) Z^b = −P_⊥ (Ω^b Z),      ZᵀZ^b = 0,      ω^b = ZᵀΩ^bZ / 2ω,      P_⊥ = 1 − ZZᵀ,
-///   Ω^bZ = S^b(A+B)W₊ + S·(A+B)^b[W₊] + S·(A+B)(S^bZ),
-///   S = Δ^{½},   S^b = Δ^b/2S,   W₊ = SZ,   Δ^b_ai = 𝓕^b_aa − 𝓕^b_ii.
-/// ```
-///
-/// `(A+B)^b[W₊]` is [`operator_geometry_derivative`] with the CPHF
-/// convention (`κ = 4`), `(A+B)` sigmas go through `aplusb_sigma`, and the
-/// `Ω − ω²` solve is the same projected CG as the TDA response (on `Z^⊥`,
-/// Jacobi preconditioner `P_⊥ diag(|Δε² − ω²|)⁻¹ P_⊥`, positive definite
-/// there for the LOWEST root). `V₊^b`, `V₋^b` are recovered from `Z^b` by
-/// the product rule on `V₊ = ω^{−½}SZ`, `V₋ = ω^{½}S⁻¹Z`.
-///
-/// `vplus` is the root's property vector `X+Y` in the `vo` layout;
-/// `kernel_geometry_sym` is `K^{(b)}[Sym(C_v V₊ C_oᵀ)]` (the same
-/// `K^{(b)}[D_s]` object the TDA response takes) for singlets and the
-/// spin-embedded `K^{T,(b)}_unscaled[D_s]` (α channel halved) for triplets.
-///
-/// The paired amplitude response of one RPA root along one coordinate
-/// (theory §20.6): `V₊^b` and `V₋^b` in the `vo` `norb × norb` layout,
-/// `ω^b = ZᵀΩ^bZ/2ω`, the CG residual, and the measured `|ZᵀZ^b|` and
-/// `|V₊^bᵀV₋ + V₊ᵀV₋^b|` constraints (design §2.2).
-#[derive(Clone, Debug)]
-pub struct RpaAmplitudeResponse {
-    /// `V₊^b = d(X+Y)/dR_b` in the `vo` layout.
-    pub vplus: Matrix,
-    /// `V₋^b = d(X−Y)/dR_b` in the `vo` layout.
-    pub vminus: Matrix,
-    /// `ω^b` by the `U^b` route (no Z-vector).
-    pub omega_derivative: f64,
-    /// `‖(Ω − ω²)Z^b + P_⊥Ω^bZ‖ / ‖P_⊥Ω^bZ‖` at exit.
-    pub residual: f64,
-    /// Operator applications taken.
-    pub iterations: usize,
-    /// `residual ≤ config.accept_residual` (design §2.2 convergence policy).
-    pub converged: bool,
-    /// `|ZᵀZ^b|` — the normalization constraint, measured.
-    pub orthogonality: f64,
-    /// `|V₊^bᵀV₋ + V₊ᵀV₋^b|` — the `⟨V₊, V₋⟩ = 1` constraint, measured.
-    pub normalization_defect: f64,
-    /// The `WARNING [cpscf]` lines of this solve (empty when clean).
-    pub warnings: Vec<String>,
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn rpa_amplitude_geometry_response(
-    generated: &mut GeneratedScfState,
-    options: &GeneratedScfOptions,
-    propagator: &OccVirtResponsePropagator,
-    space: &OvSpace,
-    spin: TdSpin,
-    leg: &CompletedLeg,
-    vplus: &Matrix,
-    omega: f64,
-    lowest_root: bool,
-    kernel_geometry_sym: &Matrix,
-    config: &ResponseSolverConfig,
-) -> Result<RpaAmplitudeResponse> {
-    // Triplet RPA is in scope (the triplet `(A+B)^T` arm,
-    // `rpa_omega_b_times_z_triplet` + `aplusb_triplet_sigma` with the
-    // spin-embedded `K^{T,(b)}_unscaled[D_s]`); higher roots go to the
-    // MINRES twin below.
-    if !lowest_root {
-        return rpa_amplitude_geometry_response_minres(
-            generated,
-            options,
-            propagator,
-            space,
-            spin,
-            leg,
-            vplus,
-            omega,
-            kernel_geometry_sym,
-            config,
-        );
-    }
-    config.validate()?;
-    let norb = propagator.num_orbitals();
-    if vplus.nrows() != norb || vplus.ncols() != norb {
-        return Err(GxtbError::DimensionMismatch {
-            context: "td_response::rpa_amplitude_geometry_response: V₊".to_string(),
-            expected: format!("{norb}x{norb}"),
-            actual: format!("{}x{}", vplus.nrows(), vplus.ncols()),
-        });
-    }
-    if !(omega > 0.0) {
-        return Err(GxtbError::InvalidInput(format!(
-            "td_response: the RPA root must have positive ω, got {omega:.6e}"
-        )));
-    }
-    let dim = space.dim();
-    let gaps = &space.gaps;
-    for (k, gap) in gaps.iter().enumerate() {
-        if !(*gap > 0.0) {
-            return Err(GxtbError::InvalidInput(format!(
-                "td_response: the RPA response needs positive orbital-energy gaps; pair {k} \
-                 has Δε = {gap:.6e}"
-            )));
-        }
-    }
-    let vplus_flat = space.flatten(vplus);
-    // V₋ = ωΔ⁻¹V₊ and the ⟨V₊, V₋⟩ = 1 normalization check (the RPA analogue
-    // of the TDA unit-norm check: the Hessian must NOT rescale V₊).
-    let vminus_flat: Vec<f64> = vplus_flat
-        .iter()
-        .zip(gaps.iter())
-        .map(|(v, gap)| omega / gap * v)
-        .collect();
-    let biorthogonal: f64 = vplus_flat
-        .iter()
-        .zip(vminus_flat.iter())
-        .map(|(a, b)| a * b)
-        .sum();
-    if !((biorthogonal - 1.0).abs() <= 1.0e-8) {
-        return Err(GxtbError::InvalidInput(format!(
-            "td_response: the RPA root must satisfy ⟨V₊, V₋⟩ = 1 (V₋ = ωΔ⁻¹V₊), got \
-             {biorthogonal:.12e}"
-        )));
-    }
-    // Z = √ω Δ^{−½} V₊, ‖Z‖ = 1 by the same biorthogonality.
-    let sqrt_omega = omega.sqrt();
-    let sqrt_gaps: Vec<f64> = gaps.iter().map(|gap| gap.sqrt()).collect();
-    let z_flat: Vec<f64> = vplus_flat
-        .iter()
-        .zip(sqrt_gaps.iter())
-        .map(|(v, s)| sqrt_omega * v / s)
-        .collect();
-    // Δ^b from the transported Fock diagonal (shared with the V± product
-    // rule via `delta_b_gaps`).
-    let (obz, omega_derivative) = match spin {
-        TdSpin::Singlet => rpa_omega_b_times_z(
-            generated,
-            options,
-            propagator,
-            space,
-            leg,
-            &z_flat,
-            omega,
-            kernel_geometry_sym,
-        )?,
-        TdSpin::Triplet => rpa_omega_b_times_z_triplet(
-            generated,
-            options,
-            propagator,
-            space,
-            leg,
-            &z_flat,
-            omega,
-            kernel_geometry_sym,
-        )?,
-    };
-    let project = |v: &mut [f64]| {
-        let overlap: f64 = v.iter().zip(z_flat.iter()).map(|(a, b)| a * b).sum();
-        for (entry, zk) in v.iter_mut().zip(z_flat.iter()) {
-            *entry -= overlap * zk;
-        }
-    };
-    let mut rhs: Vec<f64> = obz.iter().map(|v| -v).collect();
-    project(&mut rhs);
-    let b_norm = rhs.iter().map(|v| v * v).sum::<f64>().sqrt();
-    let floor = config.preconditioner_floor;
-    let precond: Vec<f64> = gaps
-        .iter()
-        .map(|gap| 1.0 / (gap * gap - omega * omega).abs().max(floor))
-        .collect();
-    let mut warnings = Vec::new();
-    let label = format!("RPA amplitude response (coordinate {})", leg.coordinate);
-    if b_norm == 0.0 {
-        // A zero projected Casida response still has the orbital-gap
-        // and excitation-frequency derivatives of the V± normalization.
-        let (vplus_b, vminus_b, orthogonality, normalization_defect) =
-            finish_rpa_amplitude_response(
-                space,
-                leg,
-                &z_flat,
-                &rhs,
-                &vplus_flat,
-                &vminus_flat,
-                omega,
-                omega_derivative,
-            )?;
-        return Ok(RpaAmplitudeResponse {
-            vplus: space.unflatten(&vplus_b, norb),
-            vminus: space.unflatten(&vminus_b, norb),
-            omega_derivative,
-            residual: 0.0,
-            iterations: 0,
-            converged: true,
-            orthogonality,
-            normalization_defect,
-            warnings,
-        });
-    }
-    let mut apply = |v: &[f64]| -> Result<Vec<f64>> {
-        let sv: Vec<f64> = v.iter().zip(sqrt_gaps.iter()).map(|(a, s)| a * s).collect();
-        let a = match spin {
-            TdSpin::Singlet => aplusb_sigma(generated, options, propagator, space, &sv)?,
-            TdSpin::Triplet => aplusb_triplet_sigma(generated, options, propagator, space, &sv)?,
-        };
-        let mut sigma: Vec<f64> = a.iter().zip(sqrt_gaps.iter()).map(|(x, s)| x * s).collect();
-        for (s, vk) in sigma.iter_mut().zip(v.iter()) {
-            *s -= omega * omega * vk;
-        }
-        project(&mut sigma);
-        Ok(sigma)
-    };
-    let mut u = vec![0.0; dim];
-    let mut r = rhs.clone();
-    let mut z: Vec<f64> = r.iter().zip(precond.iter()).map(|(a, b)| a * b).collect();
-    project(&mut z);
-    let mut p = z.clone();
-    let mut rz: f64 = r.iter().zip(z.iter()).map(|(a, b)| a * b).sum();
-    let mut residual = 1.0;
-    let mut iterations = 0;
-    let mut converged = false;
-    while iterations < config.max_iterations {
-        let ap = apply(&p)?;
-        iterations += 1;
-        let pap: f64 = p.iter().zip(ap.iter()).map(|(a, b)| a * b).sum();
-        // Tiny `|pap|` (≈ 1e-27) is rounding after an essentially-converged
-        // step (the Lanczos-breakdown analogue: the exact minimizer already
-        // lives in the Krylov space), not an indefinite `Ω − ω²` — the large
-        // negative curvature of a truly higher root is O(1).
-        if pap <= 0.0 && pap.abs() > 1.0e-20 {
-            return Err(GxtbError::InvalidInput(format!(
-                "{label}: non-positive curvature ⟨p, (Ω − ω²)p⟩ = {pap:.3e} on Z^⊥ at CG step \
-                 {iterations}; the root is not the lowest of a stable reference (or the RPA \
-                 spectrum is not converged), and the projected CG is not applicable"
-            )));
-        }
-        if !(pap > 0.0) {
-            // Breakdown: `p` is (numerically) in the nullspace — the current
-            // `u` is the Krylov minimizer; measure the true residual below.
-            break;
-        }
-        let alpha = rz / pap;
-        for k in 0..dim {
-            u[k] += alpha * p[k];
-            r[k] -= alpha * ap[k];
-        }
-        residual = r.iter().map(|v| v * v).sum::<f64>().sqrt() / b_norm;
-        if !residual.is_finite() || residual > config.divergence_factor {
-            return Err(GxtbError::InvalidInput(format!(
-                "{label}: the projected CG diverged (relative residual {residual:.3e} at step \
-                 {iterations})"
-            )));
-        }
-        if residual <= config.tolerance {
-            converged = true;
-            break;
-        }
-        z = r.iter().zip(precond.iter()).map(|(a, b)| a * b).collect();
-        project(&mut z);
-        let rz_new: f64 = r.iter().zip(z.iter()).map(|(a, b)| a * b).sum();
-        let beta = rz_new / rz;
-        rz = rz_new;
-        for k in 0..dim {
-            p[k] = z[k] + beta * p[k];
-        }
-    }
-    if !converged {
-        if residual <= config.accept_residual {
-            converged = true;
-            warnings.push(format!(
-                "WARNING [cpscf] {label}: loosely converged, relative residual {residual:.3e} \
-                 after {iterations} steps (tolerance {:.1e})",
-                config.tolerance
-            ));
-        } else {
-            warnings.push(format!(
-                "WARNING [cpscf] {label}: NOT converged, relative residual {residual:.3e} after \
-                 {iterations} steps (accept threshold {:.1e}); the response is returned as is",
-                config.accept_residual
-            ));
-        }
-    }
-    project(&mut u);
-    let (vplus_b, vminus_b, orthogonality, normalization_defect) = finish_rpa_amplitude_response(
-        space,
-        leg,
-        &z_flat,
-        &u,
-        &vplus_flat,
-        &vminus_flat,
-        omega,
-        omega_derivative,
-    )?;
-    Ok(RpaAmplitudeResponse {
-        vplus: space.unflatten(&vplus_b, norb),
-        vminus: space.unflatten(&vminus_b, norb),
-        omega_derivative,
-        residual,
-        iterations,
-        converged,
-        orthogonality,
-        normalization_defect,
-        warnings,
-    })
-}
-
-// ---------------------------------------------------------------------------
-// The paired RPA amplitude response above the lowest root (MINRES)
-// ---------------------------------------------------------------------------
-
-/// The MINRES twin of [`rpa_amplitude_geometry_response`] for a singlet RPA
-/// root above the lowest (theory §20.8): `(Ω − ω_k²) Z^b = −P_⊥(Ω^b Z_k)`
-/// with `P_⊥` removing ONLY `Z_k` itself — lower roots stay inside the space
-/// with their perturbative components (same argument as the TDA twin).
-///
-/// `(Ω − ω_k²)` is indefinite there, so the projected CG is not applicable.
-/// Same explicit-Lanczos + small-dense-Givens-QR machinery as
-/// [`amplitude_geometry_response_minres`], with the Z-space operator
-/// (`aplusb_sigma` in √Δ sandwich, `−ω²` shift) and the same split Jacobi
-/// preconditioner (`1/|Δε² − ω²|`), converging to the same
-/// [`finish_rpa_amplitude_response`] tail as the CG route. Triplet RPA
-/// higher roots stay refused (CG-only triplet arm).
-///
-/// `vplus` is the `⟨V₊, V₋⟩ = 1` root in the `vo` layout; `omega` its `ω_k`.
-/// Everything else (the `Ω^b Z` right-hand side, `ω^b`, the design §2.2
-/// convergence policy) is identical to the CG route, so on the lowest root
-/// the two agree to solver tolerance — the regression gate.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn rpa_amplitude_geometry_response_minres(
-    generated: &mut GeneratedScfState,
-    options: &GeneratedScfOptions,
-    propagator: &OccVirtResponsePropagator,
-    space: &OvSpace,
-    spin: TdSpin,
-    leg: &CompletedLeg,
-    vplus: &Matrix,
-    omega: f64,
-    kernel_geometry_sym: &Matrix,
-    config: &ResponseSolverConfig,
-) -> Result<RpaAmplitudeResponse> {
-    if spin != TdSpin::Singlet {
-        return Err(GxtbError::NotImplemented {
-            feature: "the RPA amplitude geometry response of a TRIPLET root above the lowest \
-                      (the triplet kernel arm comes first)"
-                .to_string(),
-            stage:
-                "the excited-state Hessian: higher roots (design §2.2 IndefiniteStrategy::Minres)"
-                    .to_string(),
-        });
-    }
-    config.validate()?;
-    let norb = propagator.num_orbitals();
-    if vplus.nrows() != norb || vplus.ncols() != norb {
-        return Err(GxtbError::DimensionMismatch {
-            context: "td_response::rpa_amplitude_geometry_response_minres: V₊".to_string(),
-            expected: format!("{norb}x{norb}"),
-            actual: format!("{}x{}", vplus.nrows(), vplus.ncols()),
-        });
-    }
-    if !(omega > 0.0) {
-        return Err(GxtbError::InvalidInput(format!(
-            "td_response: the RPA root must have positive ω, got {omega:.6e}"
-        )));
-    }
-    let dim = space.dim();
-    let gaps = &space.gaps;
-    for (k, gap) in gaps.iter().enumerate() {
-        if !(*gap > 0.0) {
-            return Err(GxtbError::InvalidInput(format!(
-                "td_response: the RPA response needs positive orbital-energy gaps; pair {k} \
-                 has Δε = {gap:.6e}"
-            )));
-        }
-    }
-    let vplus_flat = space.flatten(vplus);
-    let vminus_flat: Vec<f64> = vplus_flat
-        .iter()
-        .zip(gaps.iter())
-        .map(|(v, gap)| omega / gap * v)
-        .collect();
-    let biorthogonal: f64 = vplus_flat
-        .iter()
-        .zip(vminus_flat.iter())
-        .map(|(a, b)| a * b)
-        .sum();
-    if !((biorthogonal - 1.0).abs() <= 1.0e-8) {
-        return Err(GxtbError::InvalidInput(format!(
-            "td_response: the RPA root must satisfy ⟨V₊, V₋⟩ = 1 (V₋ = ωΔ⁻¹V₊), got \
-             {biorthogonal:.12e}"
-        )));
-    }
-    let sqrt_omega = omega.sqrt();
-    let sqrt_gaps: Vec<f64> = gaps.iter().map(|gap| gap.sqrt()).collect();
-    let z_flat: Vec<f64> = vplus_flat
-        .iter()
-        .zip(sqrt_gaps.iter())
-        .map(|(v, s)| sqrt_omega * v / s)
-        .collect();
-    let (obz, omega_derivative) = rpa_omega_b_times_z(
-        generated,
-        options,
-        propagator,
-        space,
-        leg,
-        &z_flat,
-        omega,
-        kernel_geometry_sym,
-    )?;
-    // Projector removes ONLY Z_k (normalization); lower roots stay inside.
-    let project = |v: &mut [f64]| {
-        let overlap: f64 = v.iter().zip(z_flat.iter()).map(|(a, b)| a * b).sum();
-        for (entry, zk) in v.iter_mut().zip(z_flat.iter()) {
-            *entry -= overlap * zk;
-        }
-    };
-    let mut rhs: Vec<f64> = obz.iter().map(|v| -v).collect();
-    project(&mut rhs);
-    let b_norm = rhs.iter().map(|v| v * v).sum::<f64>().sqrt();
-    let floor = config.preconditioner_floor;
-    let precond: Vec<f64> = gaps
-        .iter()
-        .map(|gap| 1.0 / (gap * gap - omega * omega).abs().max(floor))
-        .collect();
-    let split: Vec<f64> = precond.iter().map(|p| p.sqrt()).collect();
-    let mut warnings = Vec::new();
-    let label = format!(
-        "RPA-MINRES amplitude response (coordinate {})",
-        leg.coordinate
-    );
-    if b_norm == 0.0 {
-        let (vplus_b, vminus_b, orthogonality, normalization_defect) =
-            finish_rpa_amplitude_response(
-                space,
-                leg,
-                &z_flat,
-                &vec![0.0; dim],
-                &vplus_flat,
-                &vminus_flat,
-                omega,
-                omega_derivative,
-            )?;
-        return Ok(RpaAmplitudeResponse {
-            vplus: space.unflatten(&vplus_b, norb),
-            vminus: space.unflatten(&vminus_b, norb),
-            omega_derivative,
-            residual: 0.0,
-            iterations: 0,
-            converged: true,
-            orthogonality,
-            normalization_defect,
-            warnings,
-        });
-    }
-    let apply_hat = |generated: &mut GeneratedScfState,
-                     v_hat: &[f64],
-                     project: &dyn Fn(&mut [f64])|
-     -> Result<Vec<f64>> {
-        // Split-preconditioned Z-space operator `Â = S(Ω − ω²)S` with the
-        // physical `Ω = √Δ (A+B) √Δ` (the same sandwich the CG route applies)
-        // and the Jacobi split `S`.
-        //
-        // THE ORDER MATTERS AND WAS WRONG: the second `S`
-        // must multiply the operator AFTER the `−ω²` shift, exactly as the
-        // TDA twin `amplitude_geometry_response_minres` does it. Folding it
-        // into the `Ω` product and then subtracting `ω²·v` (with `v = S v̂`)
-        // builds `SΩS − ω²S` instead of `SΩS − ω²S²`. That matrix is still
-        // symmetric, so MINRES converged happily on it — to the solution of
-        // `Ωu − ω²S⁻¹u = rhs`, a different equation. Measured on root 1 of
-        // distorted water: the preconditioned residual reached the 1e-10
-        // tolerance while the TRUE residual stood at 1.27e0, the assembled
-        // `d²ω` was 1.06 off a 7.53 scale with a Richardson ratio of 1.000
-        // (h-independent, i.e. not finite-difference error), and the
-        // permutation asymmetry was 3.6e-2 instead of ≤1e-10. The lowest root
-        // never saw it because it routes to the CG twin.
-        let v: Vec<f64> = v_hat.iter().zip(split.iter()).map(|(a, s)| a * s).collect();
-        let sv: Vec<f64> = v.iter().zip(sqrt_gaps.iter()).map(|(a, s)| a * s).collect();
-        let a = aplusb_sigma(generated, options, propagator, space, &sv)?;
-        // Ω v = √Δ (A+B) √Δ v, then the physical shift, then the second S.
-        let mut sigma: Vec<f64> = a.iter().zip(sqrt_gaps.iter()).map(|(x, g)| x * g).collect();
-        for (s, vk) in sigma.iter_mut().zip(v.iter()) {
-            *s -= omega * omega * vk;
-        }
-        for (s, sk) in sigma.iter_mut().zip(split.iter()) {
-            *s *= sk;
-        }
-        project(&mut sigma);
-        Ok(sigma)
-    };
-    let mut b_hat: Vec<f64> = rhs.iter().zip(split.iter()).map(|(a, s)| a * s).collect();
-    project(&mut b_hat);
-    let beta1 = b_hat.iter().map(|v| v * v).sum::<f64>().sqrt();
-    let mut v_basis: Vec<Vec<f64>> = vec![b_hat.iter().map(|v| v / beta1).collect()];
-    let mut alphas: Vec<f64> = Vec::new();
-    let mut betas: Vec<f64> = vec![beta1];
-    let mut iterations = 0;
-    // The Lanczos recursion's own flag (PRECONDITIONED residual); the
-    // reported `converged` is decided from the true residual after the loop.
-    let mut precond_converged = false;
-    let solve_ls = |alphas: &[f64], betas: &[f64]| -> (Vec<f64>, f64) {
-        let m = alphas.len();
-        let mut r = vec![vec![0.0; m]; m + 1];
-        for j in 0..m {
-            r[j][j] = alphas[j];
-            r[j + 1][j] = betas[j + 1];
-            if j > 0 {
-                r[j - 1][j] = betas[j];
-            }
-        }
-        let mut rhs_q = vec![0.0; m + 1];
-        rhs_q[0] = betas[0];
-        for j in 0..m {
-            let (a, b) = (r[j][j], r[j + 1][j]);
-            let hyp = (a * a + b * b).sqrt();
-            if hyp == 0.0 {
-                continue;
-            }
-            let (c, s) = (a / hyp, b / hyp);
-            for k in j..m {
-                let (x0, x1) = (r[j][k], r[j + 1][k]);
-                r[j][k] = c * x0 + s * x1;
-                r[j + 1][k] = -s * x0 + c * x1;
-            }
-            let (y0, y1) = (rhs_q[j], rhs_q[j + 1]);
-            rhs_q[j] = c * y0 + s * y1;
-            rhs_q[j + 1] = -s * y0 + c * y1;
-        }
-        let mut y = vec![0.0; m];
-        for j in (0..m).rev() {
-            let mut acc = rhs_q[j];
-            for k in (j + 1)..m {
-                acc -= r[j][k] * y[k];
-            }
-            y[j] = if r[j][j] != 0.0 { acc / r[j][j] } else { 0.0 };
-        }
-        (y, rhs_q[m].abs())
-    };
-    let mut y_best: Vec<f64> = Vec::new();
-    while iterations < config.max_iterations {
-        let j = v_basis.len() - 1;
-        let mut w = apply_hat(generated, &v_basis[j], &project)?;
-        let alpha: f64 = v_basis[j].iter().zip(w.iter()).map(|(a, b)| a * b).sum();
-        for k in 0..dim {
-            w[k] -= alpha * v_basis[j][k] + betas[j] * if j > 0 { v_basis[j - 1][k] } else { 0.0 };
-        }
-        project(&mut w);
-        let beta_next = w.iter().map(|v| v * v).sum::<f64>().sqrt();
-        alphas.push(alpha);
-        betas.push(beta_next);
-        iterations += 1;
-        let (y, res_hat) = solve_ls(&alphas, &betas);
-        y_best = y;
-        let precond_residual = res_hat / beta1;
-        if !precond_residual.is_finite() || precond_residual > config.divergence_factor {
-            return Err(GxtbError::InvalidInput(format!(
-                "{label}: MINRES diverged (preconditioned relative residual \
-                 {precond_residual:.3e} at step {iterations})"
-            )));
-        }
-        if precond_residual <= config.tolerance {
-            precond_converged = true;
-            break;
-        }
-        if beta_next <= 1.0e-300 * beta1.max(1.0) {
-            break;
-        }
-        v_basis.push(w.iter().map(|v| v / beta_next).collect());
-    }
-    let mut x_hat = vec![0.0; dim];
-    for (col, coeff) in v_basis.iter().zip(y_best.iter()) {
-        for k in 0..dim {
-            x_hat[k] += coeff * col[k];
-        }
-    }
-    let mut u_flat: Vec<f64> = x_hat.iter().zip(split.iter()).map(|(a, s)| a * s).collect();
-    project(&mut u_flat);
-    // True residual by one explicit Z-space apply (same operator and
-    // measure as the CG route).
-    let residual = {
-        let sv: Vec<f64> = u_flat
-            .iter()
-            .zip(sqrt_gaps.iter())
-            .map(|(a, s)| a * s)
-            .collect();
-        let a = aplusb_sigma(generated, options, propagator, space, &sv)?;
-        let mut ax: Vec<f64> = a.iter().zip(sqrt_gaps.iter()).map(|(x, s)| x * s).collect();
-        for (s, vk) in ax.iter_mut().zip(u_flat.iter()) {
-            *s -= omega * omega * vk;
-        }
-        project(&mut ax);
-        let diff: f64 = rhs
-            .iter()
-            .zip(ax.iter())
-            .map(|(a, b)| (a - b) * (a - b))
-            .sum::<f64>()
-            .sqrt();
-        diff / b_norm
-    };
-    // design §2.2: `converged` reports the TRUE residual, never the
-    // preconditioned one the Lanczos recursion minimizes. The Krylov loop
-    // above stops on `res_hat/β₁`, the residual of `Â x̂ = b̂`; a defect in
-    // the preconditioned operator can drive that to zero while the physical
-    // residual stays O(1) — which is exactly what the missing split factor
-    // did (preconditioned 1e-10, physical 1.27). Deciding
-    // here means the report cannot certify a wrong operator.
-    let mut converged = residual <= config.tolerance;
-    if precond_converged && !converged {
-        warnings.push(format!(
-            "WARNING [cpscf] {label}: the preconditioned Lanczos residual met the tolerance \
-             while the TRUE residual is {residual:.3e} — the split-preconditioned operator does \
-             not represent the physical one"
-        ));
-    }
-    if !converged {
-        if residual <= config.accept_residual {
-            converged = true;
-            warnings.push(format!(
-                "WARNING [cpscf] {label}: loosely converged, relative residual {residual:.3e} \
-                 after {iterations} steps (tolerance {:.1e})",
-                config.tolerance
-            ));
-        } else {
-            warnings.push(format!(
-                "WARNING [cpscf] {label}: NOT converged, relative residual {residual:.3e} after \
-                 {iterations} steps (accept threshold {:.1e}); the response is returned as is",
-                config.accept_residual
-            ));
-        }
-    }
-    let (vplus_b, vminus_b, orthogonality, normalization_defect) = finish_rpa_amplitude_response(
-        space,
-        leg,
-        &z_flat,
-        &u_flat,
-        &vplus_flat,
-        &vminus_flat,
-        omega,
-        omega_derivative,
-    )?;
-    Ok(RpaAmplitudeResponse {
-        vplus: space.unflatten(&vplus_b, norb),
-        vminus: space.unflatten(&vminus_b, norb),
-        omega_derivative,
-        residual,
-        iterations,
-        converged,
-        orthogonality,
-        normalization_defect,
-        warnings,
-    })
-}
-
-/// Shared tail of the paired RPA amplitude responses (CG and MINRES): the
-/// `|ZᵀZ^b|` orthogonality, the product rule on `V₊ = ω^{−½}SZ` and
-/// `V₋ = ω^{½}S⁻¹Z` for `(V₊^b, V₋^b)`, and the `⟨V₊, V₋⟩ = 1` defect.
-/// Identical for both solvers by construction — a single function, so the
-/// two routes cannot drift apart.
-#[allow(clippy::too_many_arguments)]
-fn finish_rpa_amplitude_response(
-    space: &OvSpace,
-    leg: &CompletedLeg,
-    z_flat: &[f64],
-    u: &[f64],
-    vplus_flat: &[f64],
-    vminus_flat: &[f64],
-    omega: f64,
-    omega_derivative: f64,
-) -> Result<(Vec<f64>, Vec<f64>, f64, f64)> {
-    let delta_b = delta_b_gaps(space, leg);
-    Ok(finish_rpa_amplitude_response_on(
-        &space.gaps,
-        &delta_b,
-        z_flat,
-        u,
-        vplus_flat,
-        vminus_flat,
-        omega,
-        omega_derivative,
-    ))
-}
-
-/// [`finish_rpa_amplitude_response`] on explicit gap and `Δ^b` arrays — the
-/// UHF twin passes the combined `α ⊕ β` arrays.
-#[allow(clippy::too_many_arguments)]
-fn finish_rpa_amplitude_response_on(
-    gaps: &[f64],
-    delta_b: &[f64],
-    z_flat: &[f64],
-    u: &[f64],
-    vplus_flat: &[f64],
-    vminus_flat: &[f64],
-    omega: f64,
-    omega_derivative: f64,
-) -> (Vec<f64>, Vec<f64>, f64, f64) {
-    let orthogonality: f64 = u
-        .iter()
-        .zip(z_flat.iter())
-        .map(|(a, b)| a * b)
-        .sum::<f64>()
-        .abs();
-    // The product rule on V₊ = ω^{−½}SZ and V₋ = ω^{½}S⁻¹Z.
-    let sqrt_omega = omega.sqrt();
-    let sqrt_gaps: Vec<f64> = gaps.iter().map(|gap| gap.sqrt()).collect();
-    let omega_rate = omega_derivative / (2.0 * omega);
-    let mut vplus_b = vec![0.0; u.len()];
-    let mut vminus_b = vec![0.0; u.len()];
-    for k in 0..u.len() {
-        let s = sqrt_gaps[k];
-        let sb = delta_b[k] / (2.0 * s);
-        let zk = z_flat[k];
-        let uk = u[k];
-        vplus_b[k] = (s * uk + sb * zk - omega_rate * s * zk) / sqrt_omega;
-        vminus_b[k] = sqrt_omega * (uk / s - sb / (s * s) * zk + omega_rate * zk / s);
-    }
-    let normalization_defect: f64 = (vplus_b
-        .iter()
-        .zip(vminus_flat.iter())
-        .map(|(a, b)| a * b)
-        .sum::<f64>()
-        + vplus_flat
-            .iter()
-            .zip(vminus_b.iter())
-            .map(|(a, b)| a * b)
-            .sum::<f64>())
-    .abs();
-    (vplus_b, vminus_b, orthogonality, normalization_defect)
-}
-
-// ---------------------------------------------------------------------------
-// The UHF paired RPA amplitude response
-// ---------------------------------------------------------------------------
-
-/// The per-spin paired amplitude response of one UHF-RPA root along one
-/// coordinate (theory §20.6 on the open-shell arm): the closed-shell
-/// [`RpaAmplitudeResponse`] over the combined `α ⊕ β` space.
-#[derive(Clone, Debug)]
-pub struct UhfRpaAmplitudeResponse {
-    /// `V₊^{b,σ}` per spin in the `vo` layout, CANONICAL gauge (the caller
-    /// moves it with `rpa_to_transport_gauge` per spin).
-    pub vplus: [Matrix; 2],
-    /// `V₋^{b,σ}` per spin, canonical gauge.
-    pub vminus: [Matrix; 2],
-    /// `ω^b = ZᵀΩ^bZ/(2ω)`.
-    pub omega_derivative: f64,
-    /// The TRUE relative residual of the projected solve.
-    pub residual: f64,
-    /// Operator applications taken.
-    pub iterations: usize,
-    /// design §2.2 verdict on the true residual.
-    pub converged: bool,
-    /// `|ZᵀZ^b|` over the combined space.
-    pub orthogonality: f64,
-    /// `|V₊^bᵀV₋ + V₊ᵀV₋^b|` over the combined space.
-    pub normalization_defect: f64,
-    /// The `WARNING [cpscf]` lines of this solve.
-    pub warnings: Vec<String>,
 }
 
 /// `(A+B)^UHF v` on the combined flat `α ⊕ β` vector: `2·𝒜^UHF v − Δ v`
@@ -2669,6 +1580,7 @@ fn aplusb_sigma_uhf(
         beta_space,
         base_alpha,
         base_beta,
+        None,
         flat,
     )?;
     let gaps = alpha_space.gaps.iter().chain(beta_space.gaps.iter());
@@ -2678,49 +1590,341 @@ fn aplusb_sigma_uhf(
     Ok(sigma)
 }
 
-/// `ℛ̇V` per spin on a combined flat vector (each spin's own canonical rate,
-/// [`canonical_basis_rate_action`]), returned flat.
-fn canonical_rate_action_uhf(
-    propagators: [&OccVirtResponsePropagator; 2],
-    spaces: [&OvSpace; 2],
-    rates: &[Matrix; 2],
-    flat: &[f64],
-) -> Result<Vec<f64>> {
-    let dim_alpha = spaces[0].dim();
-    let mut out = Vec::with_capacity(flat.len());
-    for s in 0..2 {
-        let part = if s == 0 {
-            &flat[..dim_alpha]
-        } else {
-            &flat[dim_alpha..]
-        };
-        let v = spaces[s].unflatten(part, propagators[s].num_orbitals());
-        out.extend(spaces[s].flatten(&canonical_basis_rate_action(propagators[s], &rates[s], &v)?));
-    }
-    Ok(out)
+/// `(A−B)^b[V] = [𝓕^b_vv V − V 𝓕^b_oo]_vo`, the geometry derivative of the
+/// kernel-free Casida difference operator in the parallel-transport gauge.
+///
+/// At the reference geometry `A−B` is the diagonal `Δε`; along the
+/// transported orbitals it is the full `F_vv ⊗ 1 − 1 ⊗ F_oo`, whose
+/// derivative keeps the off-diagonal `oo`/`vv` elements of `𝓕^b`. No
+/// orbital-energy denominator appears, so a degenerate same-block orbital
+/// pair is an ordinary case.
+fn aminusb_geometry_derivative(
+    propagator: &OccVirtResponsePropagator,
+    leg: &CompletedLeg,
+    v: &Matrix,
+) -> Result<Matrix> {
+    let f = &leg.transported_fock;
+    let mut out = f.mul(v)?;
+    out.add_scaled_assign(&v.mul(f)?, -1.0)?;
+    Ok(mask_vo(propagator, &out))
 }
 
-/// Solve the paired UHF-RPA eigenproblem's geometry derivative for one root
-/// along one coordinate (theory §20.6, open-shell arm):
+/// The paired amplitude response of one RPA root along one coordinate
+/// (theory §20.6): `V₊^b = d(X+Y)/dR_b` and `V₋^b = d(X−Y)/dR_b` in the `vo`
+/// `norb × norb` layout and in the parallel-transport gauge the Hessian
+/// assembly contracts, `ω^b`, the solver residual, and the measured
+/// normalization constraints (design §2.2).
+#[derive(Clone, Debug)]
+pub struct RpaAmplitudeResponse {
+    /// `V₊^b = d(X+Y)/dR_b`, transported gauge.
+    pub vplus: Matrix,
+    /// `V₋^b = d(X−Y)/dR_b`, transported gauge.
+    pub vminus: Matrix,
+    /// `ω^b` by the `U^b` route (no Z-vector).
+    pub omega_derivative: f64,
+    /// The TRUE relative residual of the projected solve.
+    pub residual: f64,
+    /// Operator applications taken.
+    pub iterations: usize,
+    /// `residual ≤ config.accept_residual` (design §2.2 convergence policy).
+    pub converged: bool,
+    /// `|Zᵀy|` — the homogeneous component left in the projected solution.
+    pub orthogonality: f64,
+    /// `|V₊^bᵀV₋ + V₊ᵀV₋^b|` — the `⟨V₊, V₋⟩ = 1` constraint, measured.
+    pub normalization_defect: f64,
+    /// The `WARNING [cpscf]` lines of this solve (empty when clean).
+    pub warnings: Vec<String>,
+}
+
+/// The flat vectors and solver report of `solve_paired_rpa`.
+struct PairedRpaSolution {
+    vplus: Vec<f64>,
+    vminus: Vec<f64>,
+    omega_derivative: f64,
+    residual: f64,
+    iterations: usize,
+    converged: bool,
+    orthogonality: f64,
+    normalization_defect: f64,
+    warnings: Vec<String>,
+}
+
+fn flat_dot(a: &[f64], b: &[f64]) -> f64 {
+    a.iter().zip(b).map(|(x, y)| x * y).sum()
+}
+
+/// `V₋ = ωΔ⁻¹V₊`, after checking what the paired response assumes of a root:
+/// `ω > 0`, positive orbital-energy gaps, and `⟨V₊, V₋⟩ = 1`.
+fn paired_rpa_vminus(
+    what: &str,
+    gaps: &[f64],
+    vplus_flat: &[f64],
+    omega: f64,
+) -> Result<Vec<f64>> {
+    if !(omega > 0.0) {
+        return Err(GxtbError::InvalidInput(format!(
+            "td_response: the {what} root must have positive ω, got {omega:.6e}"
+        )));
+    }
+    for (k, gap) in gaps.iter().enumerate() {
+        if !(*gap > 0.0) {
+            return Err(GxtbError::InvalidInput(format!(
+                "td_response: the {what} response needs positive orbital-energy gaps; pair {k} \
+                 has Δε = {gap:.6e}"
+            )));
+        }
+    }
+    let vminus_flat: Vec<f64> = vplus_flat
+        .iter()
+        .zip(gaps)
+        .map(|(v, gap)| omega / gap * v)
+        .collect();
+    let biorthogonal = flat_dot(vplus_flat, &vminus_flat);
+    if !((biorthogonal - 1.0).abs() <= 1.0e-8) {
+        return Err(GxtbError::InvalidInput(format!(
+            "td_response: the {what} root must satisfy ⟨V₊, V₋⟩ = 1 (V₋ = ωΔ⁻¹V₊), got \
+             {biorthogonal:.12e}"
+        )));
+    }
+    Ok(vminus_flat)
+}
+
+/// Solve the geometry derivative of the paired Casida equations in the
+/// parallel-transport gauge (theory §20.6).
+///
+/// Under the default convention (`rpa` module header) `A−B = Δ` at the
+/// reference, and a root satisfies `(A+B)V₊ = ωV₋`, `(A−B)V₋ = ωV₊`,
+/// `⟨V₊, V₋⟩ = 1`, so `2ω = ⟨V₊,(A+B)V₊⟩ + ⟨V₋,(A−B)V₋⟩` is stationary in the
+/// pair. Differentiating all three along the transported orbitals:
 ///
 /// ```text
-///   Ω = Δ^½ (A+B)^UHF Δ^½  on the combined α ⊕ β space,   Z = √ω Δ^{−½} V₊,
-///   (Ω − ω²) Z^b = −P_⊥(Ω^b Z),   ZᵀZ^b = 0,   ω^b = ZᵀΩ^bZ / (2ω),
+///   2ω^b = ⟨V₊,(A+B)^bV₊⟩ + ⟨V₋,(A−B)^bV₋⟩,
+///   (A+B)V₊^b − ωV₋^b = −(A+B)^bV₊ + ω^bV₋,
+///   ΔV₋^b − ωV₊^b     = −(A−B)^bV₋ + ω^bV₊.
 /// ```
 ///
-/// with `Ω^b Z` formed exactly as the closed-shell [`rpa_omega_b_times_z`]
-/// forms it — the transported-gauge `(A+B)^{b}` (the per-spin
-/// [`operator_geometry_derivative_uhf`] at `κ = 2`), the canonical-gauge
-/// commutator `+ ℛ̇(A+B)W₊ − (A+B)ℛ̇W₊` with EACH spin's own rotation rate, and
-/// the `S^b = Δ^b/(2√Δ)` product-rule terms from each spin's transported Fock
-/// diagonal — and finished by the shared product rule
-/// ([`finish_rpa_amplitude_response_on`]) for `(V₊^b, V₋^b)`.
+/// Eliminating `V₋^b` and writing `V₊^b = Δ^½ y` gives the symmetric system
+///
+/// ```text
+///   (Ω − ω²) y = Δ^½ [ −(A+B)^bV₊ + 2ω^bV₋ − ωΔ⁻¹(A−B)^bV₋ ],   Ω = Δ^½(A+B)Δ^½,
+/// ```
+///
+/// singular only along `Z = √ω Δ^{−½}V₊`, where the right-hand side vanishes
+/// by the expression for `ω^b`. The `Z` component of `y` follows from the
+/// normalization: `V₊^b = Δ^½y_⊥ + γV₊`, `γ = −(ω^b − ⟨V₋,(A−B)^bV₋⟩)/2ω`.
+///
+/// Both operator derivatives are the TRANSPORTED ones. Following the
+/// canonical orbitals instead would divide `𝓕^b_pq` by `ε_p − ε_q` inside the
+/// occupied and virtual blocks and fail for every molecule with a degenerate
+/// orbital pair, although the excited state itself is regular there.
 ///
 /// ONE solver for every root: the projected split-preconditioned MINRES
-/// ([`projected_minres`], split `1/√|Δ² − ω²|`) is exact on the positive
-/// definite lowest-root operator as well as on the indefinite higher-root
-/// one, so the lowest and the higher roots share one code path (the
-/// closed-shell RPA keeps its historical CG for the lowest root).
+/// ([`projected_minres`]) is exact on the positive definite lowest-root
+/// operator as well as on the indefinite operator above it. Lower roots stay
+/// inside the space with their ordinary perturbative components.
+fn solve_paired_rpa(
+    gaps: &[f64],
+    vplus_flat: &[f64],
+    vminus_flat: &[f64],
+    omega: f64,
+    aplusb_rate: &[f64],
+    aminusb_rate: &[f64],
+    aplusb: &mut dyn FnMut(&[f64]) -> Result<Vec<f64>>,
+    config: &ResponseSolverConfig,
+    label: &str,
+) -> Result<PairedRpaSolution> {
+    let dim = gaps.len();
+    let sqrt_gaps: Vec<f64> = gaps.iter().map(|gap| gap.sqrt()).collect();
+    let sqrt_omega = omega.sqrt();
+    let z_flat: Vec<f64> = vplus_flat
+        .iter()
+        .zip(&sqrt_gaps)
+        .map(|(v, s)| sqrt_omega * v / s)
+        .collect();
+    let minus_expectation = flat_dot(vminus_flat, aminusb_rate);
+    let omega_derivative = 0.5 * (flat_dot(vplus_flat, aplusb_rate) + minus_expectation);
+    let mut rhs: Vec<f64> = (0..dim)
+        .map(|k| {
+            sqrt_gaps[k]
+                * (-aplusb_rate[k] + 2.0 * omega_derivative * vminus_flat[k]
+                    - omega / gaps[k] * aminusb_rate[k])
+        })
+        .collect();
+    project_tda_root(&mut rhs, &z_flat);
+    let rhs_scale = normalize_tda_rhs(&mut rhs);
+    let floor = config.preconditioner_floor;
+    let split: Vec<f64> = gaps
+        .iter()
+        .map(|gap| (1.0 / (gap * gap - omega * omega).abs().max(floor)).sqrt())
+        .collect();
+    let (y, residual, iterations, converged, warnings) = if rhs_scale == 0.0 {
+        (vec![0.0; dim], 0.0, 0, true, Vec::new())
+    } else {
+        let mut b_hat: Vec<f64> = rhs.iter().zip(&split).map(|(a, s)| a * s).collect();
+        project_tda_root(&mut b_hat, &z_flat);
+        let mut shifted_apply = |v: &[f64]| -> Result<Vec<f64>> {
+            let sv: Vec<f64> = v.iter().zip(&sqrt_gaps).map(|(a, s)| a * s).collect();
+            let mut sigma = aplusb(&sv)?;
+            for ((value, s), vk) in sigma.iter_mut().zip(&sqrt_gaps).zip(v) {
+                *value = *value * s - omega * omega * vk;
+            }
+            Ok(sigma)
+        };
+        let solved = projected_minres(
+            &mut shifted_apply,
+            &z_flat,
+            &split,
+            &rhs,
+            &b_hat,
+            1.0,
+            config,
+            label,
+        )?;
+        (
+            solved.solution.iter().map(|v| v * rhs_scale).collect(),
+            solved.residual,
+            solved.iterations,
+            solved.converged,
+            solved.warnings,
+        )
+    };
+    let orthogonality = flat_dot(&y, &z_flat).abs();
+    let gamma = -(omega_derivative - minus_expectation) / (2.0 * omega);
+    let vplus: Vec<f64> = (0..dim)
+        .map(|k| sqrt_gaps[k] * y[k] + gamma * vplus_flat[k])
+        .collect();
+    let vminus: Vec<f64> = (0..dim)
+        .map(|k| {
+            (omega * vplus[k] + omega_derivative * vplus_flat[k] - aminusb_rate[k]) / gaps[k]
+        })
+        .collect();
+    let normalization_defect =
+        (flat_dot(&vplus, vminus_flat) + flat_dot(vplus_flat, &vminus)).abs();
+    Ok(PairedRpaSolution {
+        vplus,
+        vminus,
+        omega_derivative,
+        residual,
+        iterations,
+        converged,
+        orthogonality,
+        normalization_defect,
+        warnings,
+    })
+}
+
+/// The paired amplitude response of closed-shell RPA root `V₊` (every root,
+/// singlet and triplet) along one coordinate: `solve_paired_rpa` with the
+/// spin sector's `(A+B)` and its transported derivative at `κ = 4`.
+///
+/// `vplus` is the root's `X+Y` in the `vo` layout with `⟨V₊, V₋⟩ = 1`;
+/// `kernel_geometry_sym` is `K^{(b)}[Sym(C_v V₊ C_oᵀ)]` for singlets and the
+/// spin-embedded `K^{T,(b)}_unscaled[D_s]` (α channel halved) for triplets.
+///
+/// # Errors
+/// A non-positive `ω` or orbital-energy gap, a root that violates the
+/// biorthogonal normalization, a diverging or singular solve, shape
+/// mismatches.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn rpa_amplitude_geometry_response(
+    generated: &mut GeneratedScfState,
+    options: &GeneratedScfOptions,
+    propagator: &OccVirtResponsePropagator,
+    space: &OvSpace,
+    spin: TdSpin,
+    leg: &CompletedLeg,
+    vplus: &Matrix,
+    omega: f64,
+    kernel_geometry_sym: &Matrix,
+    config: &ResponseSolverConfig,
+) -> Result<RpaAmplitudeResponse> {
+    config.validate()?;
+    let norb = propagator.num_orbitals();
+    if vplus.nrows() != norb || vplus.ncols() != norb {
+        return Err(GxtbError::DimensionMismatch {
+            context: "td_response::rpa_amplitude_geometry_response: V₊".to_string(),
+            expected: format!("{norb}x{norb}"),
+            actual: format!("{}x{}", vplus.nrows(), vplus.ncols()),
+        });
+    }
+    let vplus_flat = space.flatten(vplus);
+    let vminus_flat = paired_rpa_vminus("RPA", &space.gaps, &vplus_flat, omega)?;
+    let derivative = match spin {
+        TdSpin::Singlet => operator_geometry_derivative,
+        TdSpin::Triplet => operator_geometry_derivative_triplet,
+    };
+    let aplusb_rate = space.flatten(&derivative(
+        generated,
+        options,
+        propagator,
+        leg,
+        vplus,
+        KAPPA_CPHF_RESTRICTED,
+        kernel_geometry_sym,
+    )?);
+    let aminusb_rate = space.flatten(&aminusb_geometry_derivative(
+        propagator,
+        leg,
+        &space.unflatten(&vminus_flat, norb),
+    )?);
+    let sigma = match spin {
+        TdSpin::Singlet => aplusb_sigma,
+        TdSpin::Triplet => aplusb_triplet_sigma,
+    };
+    let solved = solve_paired_rpa(
+        &space.gaps,
+        &vplus_flat,
+        &vminus_flat,
+        omega,
+        &aplusb_rate,
+        &aminusb_rate,
+        &mut |v| sigma(generated, options, propagator, space, v),
+        config,
+        &format!("RPA amplitude response (coordinate {})", leg.coordinate),
+    )?;
+    Ok(RpaAmplitudeResponse {
+        vplus: space.unflatten(&solved.vplus, norb),
+        vminus: space.unflatten(&solved.vminus, norb),
+        omega_derivative: solved.omega_derivative,
+        residual: solved.residual,
+        iterations: solved.iterations,
+        converged: solved.converged,
+        orthogonality: solved.orthogonality,
+        normalization_defect: solved.normalization_defect,
+        warnings: solved.warnings,
+    })
+}
+
+/// The per-spin paired amplitude response of one UHF-RPA root along one
+/// coordinate: the closed-shell [`RpaAmplitudeResponse`] over the combined
+/// `α ⊕ β` space.
+#[derive(Clone, Debug)]
+pub struct UhfRpaAmplitudeResponse {
+    /// `V₊^{b,σ}` per spin in the `vo` layout, transported gauge.
+    pub vplus: [Matrix; 2],
+    /// `V₋^{b,σ}` per spin, transported gauge.
+    pub vminus: [Matrix; 2],
+    /// `ω^b` by the `U^b` route.
+    pub omega_derivative: f64,
+    /// The TRUE relative residual of the projected solve.
+    pub residual: f64,
+    /// Operator applications taken.
+    pub iterations: usize,
+    /// design §2.2 verdict on the true residual.
+    pub converged: bool,
+    /// `|Zᵀy|` over the combined space.
+    pub orthogonality: f64,
+    /// `|V₊^bᵀV₋ + V₊ᵀV₋^b|` over the combined space.
+    pub normalization_defect: f64,
+    /// The `WARNING [cpscf]` lines of this solve.
+    pub warnings: Vec<String>,
+}
+
+/// The paired UHF-RPA response for one root (every root) along one
+/// coordinate: `solve_paired_rpa` over the combined `α ⊕ β` space, with
+/// `(A+B)^UHF`, its transported derivative
+/// ([`operator_geometry_derivative_uhf`] at `κ = 2`), and each spin's own
+/// `(A−B)^b`.
 ///
 /// `vplus` is the root's `V₊ = X+Y` per spin (`vo` layout) with
 /// `⟨V₊, V₋⟩ = 1` over the combined space; `k_geo` the per-spin
@@ -2728,8 +1932,8 @@ fn canonical_rate_action_uhf(
 ///
 /// # Errors
 /// A non-positive `ω` or orbital-energy gap; a root that violates the
-/// biorthogonal normalization; a degenerate same-block orbital pair (the
-/// canonical rotation rate is singular); a diverging solve; shape mismatches.
+/// biorthogonal normalization; a diverging or singular solve; shape
+/// mismatches.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn uhf_rpa_amplitude_geometry_response(
     generated: &mut GeneratedScfState,
@@ -2746,13 +1950,7 @@ pub(crate) fn uhf_rpa_amplitude_geometry_response(
     config: &ResponseSolverConfig,
 ) -> Result<UhfRpaAmplitudeResponse> {
     config.validate()?;
-    if !(omega > 0.0) {
-        return Err(GxtbError::InvalidInput(format!(
-            "td_response: the UHF-RPA root must have positive ω, got {omega:.6e}"
-        )));
-    }
     let propagators = [&system.alpha, &system.beta];
-    let spaces = [alpha_space, beta_space];
     let norbs = [system.alpha.num_orbitals(), system.beta.num_orbitals()];
     for s in 0..2 {
         if vplus[s].nrows() != norbs[s] || vplus[s].ncols() != norbs[s] {
@@ -2764,159 +1962,41 @@ pub(crate) fn uhf_rpa_amplitude_geometry_response(
         }
     }
     let dim_alpha = alpha_space.dim();
+    let combine = |alpha: &Matrix, beta: &Matrix| -> Vec<f64> {
+        let mut flat = alpha_space.flatten(alpha);
+        flat.extend(beta_space.flatten(beta));
+        flat
+    };
+    let split_spins = |flat: &[f64]| -> [Matrix; 2] {
+        [
+            alpha_space.unflatten(&flat[..dim_alpha], norbs[0]),
+            beta_space.unflatten(&flat[dim_alpha..], norbs[1]),
+        ]
+    };
     let gaps: Vec<f64> = alpha_space
         .gaps
         .iter()
         .chain(beta_space.gaps.iter())
         .copied()
         .collect();
-    let dim = gaps.len();
-    for (k, gap) in gaps.iter().enumerate() {
-        if !(*gap > 0.0) {
-            return Err(GxtbError::InvalidInput(format!(
-                "td_response: the UHF-RPA response needs positive orbital-energy gaps; pair {k} \
-                 has Δε = {gap:.6e}"
-            )));
-        }
-    }
-    let mut vplus_flat = alpha_space.flatten(vplus[0]);
-    vplus_flat.extend(beta_space.flatten(vplus[1]));
-    let vminus_flat: Vec<f64> = vplus_flat
-        .iter()
-        .zip(gaps.iter())
-        .map(|(v, gap)| omega / gap * v)
-        .collect();
-    let biorthogonal: f64 = vplus_flat
-        .iter()
-        .zip(vminus_flat.iter())
-        .map(|(a, b)| a * b)
-        .sum();
-    if !((biorthogonal - 1.0).abs() <= 1.0e-8) {
-        return Err(GxtbError::InvalidInput(format!(
-            "td_response: the UHF-RPA root must satisfy ⟨V₊, V₋⟩ = 1 over α ⊕ β (V₋ = ωΔ⁻¹V₊), \
-             got {biorthogonal:.12e}"
-        )));
-    }
-    let sqrt_omega = omega.sqrt();
-    let sqrt_gaps: Vec<f64> = gaps.iter().map(|gap| gap.sqrt()).collect();
-    let z_flat: Vec<f64> = vplus_flat
-        .iter()
-        .zip(sqrt_gaps.iter())
-        .map(|(v, s)| sqrt_omega * v / s)
-        .collect();
-    let mut delta_b = delta_b_gaps(alpha_space, legs[0]);
-    delta_b.extend(delta_b_gaps(beta_space, legs[1]));
-
-    // --- Ω^b Z (the closed-shell construction, spin block by spin block) ---
-    let w_flat: Vec<f64> = z_flat
-        .iter()
-        .zip(sqrt_gaps.iter())
-        .map(|(z, s)| z * s)
-        .collect();
-    let w_alpha = alpha_space.unflatten(&w_flat[..dim_alpha], norbs[0]);
-    let w_beta = beta_space.unflatten(&w_flat[dim_alpha..], norbs[1]);
-    let k_geo_w = [k_geo[0].scaled(sqrt_omega), k_geo[1].scaled(sqrt_omega)];
-    let apbw_trans = operator_geometry_derivative_uhf(
-        generated,
-        options,
-        system,
-        legs,
-        [&w_alpha, &w_beta],
-        2.0,
-        [&k_geo_w[0], &k_geo_w[1]],
-        base_alpha,
-        base_beta,
+    let vplus_flat = combine(vplus[0], vplus[1]);
+    let vminus_flat = paired_rpa_vminus("UHF-RPA", &gaps, &vplus_flat, omega)?;
+    let aplusb_rate = operator_geometry_derivative_uhf(
+        generated, options, system, legs, vplus, 2.0, k_geo, base_alpha, base_beta,
     )?;
-    let mut apbw_flat = alpha_space.flatten(&apbw_trans[0]);
-    apbw_flat.extend(beta_space.flatten(&apbw_trans[1]));
-    let sigma_plus = aplusb_sigma_uhf(
-        generated,
-        options,
-        system,
-        alpha_space,
-        beta_space,
-        base_alpha,
-        base_beta,
-        &w_flat,
-    )?;
-    let rates = [
-        canonical_rotation_rate(propagators[0], legs[0])?,
-        canonical_rotation_rate(propagators[1], legs[1])?,
-    ];
-    let wact_sigma = canonical_rate_action_uhf(propagators, spaces, &rates, &sigma_plus)?;
-    let wact_wplus = canonical_rate_action_uhf(propagators, spaces, &rates, &w_flat)?;
-    let a_wact_wplus = aplusb_sigma_uhf(
-        generated,
-        options,
-        system,
-        alpha_space,
-        beta_space,
-        base_alpha,
-        base_beta,
-        &wact_wplus,
-    )?;
-    for (entry, (ws, aws)) in apbw_flat
-        .iter_mut()
-        .zip(wact_sigma.iter().zip(a_wact_wplus.iter()))
-    {
-        *entry += ws - aws;
-    }
-    let sb_z: Vec<f64> = z_flat
-        .iter()
-        .zip(sqrt_gaps.iter())
-        .zip(delta_b.iter())
-        .map(|((z, s), d)| d / (2.0 * s) * z)
-        .collect();
-    let a_sb_z = aplusb_sigma_uhf(
-        generated,
-        options,
-        system,
-        alpha_space,
-        beta_space,
-        base_alpha,
-        base_beta,
-        &sb_z,
-    )?;
-    let mut obz = vec![0.0; dim];
-    for k in 0..dim {
-        let s = sqrt_gaps[k];
-        let sb = delta_b[k] / (2.0 * s);
-        obz[k] = sb * sigma_plus[k] + s * apbw_flat[k] + s * a_sb_z[k];
-    }
-    let omega_derivative: f64 = z_flat
-        .iter()
-        .zip(obz.iter())
-        .map(|(a, b)| a * b)
-        .sum::<f64>()
-        / (2.0 * omega);
-
-    // --- (Ω − ω²) Z^b = −P(Ω^b Z) on Z^⊥, MINRES --------------------------
-    let project = |v: &mut [f64]| {
-        let overlap: f64 = v.iter().zip(z_flat.iter()).map(|(a, b)| a * b).sum();
-        for (entry, zk) in v.iter_mut().zip(z_flat.iter()) {
-            *entry -= overlap * zk;
-        }
-    };
-    let mut rhs: Vec<f64> = obz.iter().map(|v| -v).collect();
-    project(&mut rhs);
-    let b_norm = rhs.iter().map(|v| v * v).sum::<f64>().sqrt();
-    let floor = config.preconditioner_floor;
-    let split: Vec<f64> = gaps
-        .iter()
-        .map(|gap| (1.0 / (gap * gap - omega * omega).abs().max(floor)).sqrt())
-        .collect();
-    let label = format!(
-        "UHF-RPA-MINRES amplitude response (coordinate {})",
-        legs[0].coordinate
-    );
-    let (u, residual, iterations, converged, warnings) = if b_norm == 0.0 {
-        (vec![0.0; dim], 0.0, 0, true, Vec::new())
-    } else {
-        let mut b_hat: Vec<f64> = rhs.iter().zip(split.iter()).map(|(a, s)| a * s).collect();
-        project(&mut b_hat);
-        let mut shifted_apply = |v: &[f64]| -> Result<Vec<f64>> {
-            let sv: Vec<f64> = v.iter().zip(sqrt_gaps.iter()).map(|(a, s)| a * s).collect();
-            let a = aplusb_sigma_uhf(
+    let vminus = split_spins(&vminus_flat);
+    let solved = solve_paired_rpa(
+        &gaps,
+        &vplus_flat,
+        &vminus_flat,
+        omega,
+        &combine(&aplusb_rate[0], &aplusb_rate[1]),
+        &combine(
+            &aminusb_geometry_derivative(propagators[0], legs[0], &vminus[0])?,
+            &aminusb_geometry_derivative(propagators[1], legs[1], &vminus[1])?,
+        ),
+        &mut |v| {
+            aplusb_sigma_uhf(
                 generated,
                 options,
                 system,
@@ -2924,58 +2004,25 @@ pub(crate) fn uhf_rpa_amplitude_geometry_response(
                 beta_space,
                 base_alpha,
                 base_beta,
-                &sv,
-            )?;
-            let mut sigma: Vec<f64> = a.iter().zip(sqrt_gaps.iter()).map(|(x, s)| x * s).collect();
-            for (s, vk) in sigma.iter_mut().zip(v.iter()) {
-                *s -= omega * omega * vk;
-            }
-            Ok(sigma)
-        };
-        let ProjectedMinres {
-            solution,
-            residual,
-            iterations,
-            converged,
-            warnings,
-        } = projected_minres(
-            &mut shifted_apply,
-            &z_flat,
-            &split,
-            &rhs,
-            &b_hat,
-            b_norm,
-            config,
-            &label,
-        )?;
-        (solution, residual, iterations, converged, warnings)
-    };
-    let (vplus_b, vminus_b, orthogonality, normalization_defect) = finish_rpa_amplitude_response_on(
-        &gaps,
-        &delta_b,
-        &z_flat,
-        &u,
-        &vplus_flat,
-        &vminus_flat,
-        omega,
-        omega_derivative,
-    );
+                v,
+            )
+        },
+        config,
+        &format!(
+            "UHF-RPA amplitude response (coordinate {})",
+            legs[0].coordinate
+        ),
+    )?;
     Ok(UhfRpaAmplitudeResponse {
-        vplus: [
-            alpha_space.unflatten(&vplus_b[..dim_alpha], norbs[0]),
-            beta_space.unflatten(&vplus_b[dim_alpha..], norbs[1]),
-        ],
-        vminus: [
-            alpha_space.unflatten(&vminus_b[..dim_alpha], norbs[0]),
-            beta_space.unflatten(&vminus_b[dim_alpha..], norbs[1]),
-        ],
-        omega_derivative,
-        residual,
-        iterations,
-        converged,
-        orthogonality,
-        normalization_defect,
-        warnings,
+        vplus: split_spins(&solved.vplus),
+        vminus: split_spins(&solved.vminus),
+        omega_derivative: solved.omega_derivative,
+        residual: solved.residual,
+        iterations: solved.iterations,
+        converged: solved.converged,
+        orthogonality: solved.orthogonality,
+        normalization_defect: solved.normalization_defect,
+        warnings: solved.warnings,
     })
 }
 
@@ -3208,6 +2255,87 @@ mod tests {
     use crate::response::gradient::excited_state_gradient;
     use crate::response::kernel_jet::FrozenKernelJet;
     use crate::response::{TdMethod, TdOptions, excitations_from_state};
+
+/// `ℛ̇V`, the basis-rotation rate of `vo` components from the transported to
+    /// the canonical orbitals (theory §20.6): with `C_can = C_t·(1 + h𝒲^b)`,
+    /// `V_can = R_vv⁻¹·V_trans·R_oo⁻ᵀ`, so on `vo` entries
+    /// `(ℛ̇V)_ai = −Σ_b 𝒲^b_ab V_bi + Σ_j V_aj 𝒲^b_ji` — the `vv` part negated,
+    /// the `oo` part NOT (the `R_oo⁻ᵀ = 1 + h𝒲^b_oo` transpose flips it back).
+    /// A plain `−𝒲^b·V` product gets the `oo` part backwards; that error is
+    /// invisible in `ω^b` (it contracts to ~0 with `Z`) but breaks the decoupled
+    /// pairs of the amplitude response at O(1e-2).
+    fn canonical_basis_rate_action(
+        propagator: &OccVirtResponsePropagator,
+        w_rate: &Matrix,
+        v: &Matrix,
+    ) -> Result<Matrix> {
+        let norb = propagator.num_orbitals();
+        if v.nrows() != norb || v.ncols() != norb {
+            return Err(GxtbError::DimensionMismatch {
+                context: "td_response::canonical_basis_rate_action: V".to_string(),
+                expected: format!("{norb}x{norb}"),
+                actual: format!("{}x{}", v.nrows(), v.ncols()),
+            });
+        }
+        let occupied = propagator.occupied_indices();
+        let virtuals = propagator.virtual_indices();
+        let mut out = Matrix::zeros(norb, norb);
+        for &i in &occupied {
+            for &a in &virtuals {
+                let mut acc = 0.0;
+                for &b in &virtuals {
+                    acc -= w_rate[(a, b)] * v[(b, i)];
+                }
+                for &j in &occupied {
+                    acc += v[(a, j)] * w_rate[(j, i)];
+                }
+                out[(a, i)] = acc;
+            }
+        }
+        Ok(out)
+    }
+
+    /// `𝒲^b`, the `oo`/`vv` rotation rate from the transported to the canonical
+    /// orbitals: `𝒲^b_pq = −𝓕^b_pq / (ε_p − ε_q)` in each block. Reconverged SCF
+    /// orbitals are canonical, so a gate that differences their amplitudes needs
+    /// it; the production response does not.
+    fn canonical_rotation_rate(
+        propagator: &OccVirtResponsePropagator,
+        leg: &CompletedLeg,
+    ) -> Result<Matrix> {
+        let norb = propagator.num_orbitals();
+        let eps = &propagator.orbital_energies;
+        let transported = &leg.transported_fock;
+        let occupied = propagator.occupied_indices();
+        let virtuals = propagator.virtual_indices();
+        let mut w = Matrix::zeros(norb, norb);
+        for block in [&occupied, &virtuals] {
+            for &p in block.iter() {
+                for &q in block.iter() {
+                    if p != q {
+                        let gap = eps[p] - eps[q];
+                        assert!(gap.abs() > 1.0e-6, "degenerate fixture orbitals ({p}, {q})");
+                        w[(p, q)] = -transported[(p, q)] / gap;
+                    }
+                }
+            }
+        }
+        Ok(w)
+    }
+
+    /// `V^b_can = V^b_trans + ℛ̇V`: the response that follows the canonical
+    /// orbitals, for comparison with reconverged roots.
+    fn to_canonical_gauge(
+        propagator: &OccVirtResponsePropagator,
+        leg: &CompletedLeg,
+        v: &Matrix,
+        v_b: &Matrix,
+    ) -> Matrix {
+        let rate = canonical_rotation_rate(propagator, leg).expect("canonical rate");
+        let mut out = canonical_basis_rate_action(propagator, &rate, v).expect("rate action");
+        out.add_assign(v_b).expect("shape");
+        out
+    }
 
     fn calculator() -> GxtbCalculator {
         GxtbCalculator::new(ParameterStore::from_path("data/parameters").expect("parameters"))
@@ -3547,7 +2675,6 @@ mod tests {
             &leg,
             &root.x,
             root.omega,
-            true,
             &kernel_geometry,
             &config,
         )
@@ -3572,7 +2699,6 @@ mod tests {
                 &tiny,
                 &root.x,
                 root.omega,
-                true,
                 &kernel_geometry.scaled(factor),
                 &config,
             )
@@ -3871,7 +2997,6 @@ mod tests {
                 &leg,
                 &root.x,
                 root.omega,
-                true,
                 &kernel_geometry[b],
                 &config,
             )
@@ -4049,7 +3174,6 @@ mod tests {
                 &leg,
                 &root.x,
                 root.omega,
-                true,
                 &kernel_geometry[b],
                 &config,
             )
@@ -4225,7 +3349,6 @@ mod tests {
                 &leg,
                 &root.vplus,
                 root.omega,
-                true,
                 &kernel_geometry[b],
                 &config,
             )
@@ -4380,7 +3503,6 @@ mod tests {
             &leg,
             &root.x,
             root.omega,
-            true,
             &kernel_geometry,
             &config,
         )
@@ -4595,8 +3717,8 @@ mod tests {
 
     /// Gate 2RPA (theory §20.7, the RPA analogue of TDA gate 2): the
     /// gauge-free symmetric transition densities `D_s^± = Sym(C V± Cᵀ)` and
-    /// their analytic derivatives (transported `V±^b` via
-    /// [`rpa_to_transport_gauge`] plus the full-`U^b` rotation) against the
+    /// their analytic derivatives (transported `V±^b` plus the
+    /// full-`U^b` rotation) against the
     /// Richardson difference of re-converged Davidson RPA roots. `D_s^±` live
     /// in the populated block (the Davidson roots get them right), so this
     /// FD is valid where the raw-amplitude FD is blind.
@@ -4646,7 +3768,6 @@ mod tests {
             &leg,
             &root.vplus,
             root.omega,
-            true,
             &kernel_geometry,
             &config,
         )
@@ -4660,14 +3781,12 @@ mod tests {
         };
         let mut worst = 0.0_f64;
         let mut scale_all = 0.0_f64;
-        for (v, vb_can, what) in [
+        for (v, v_b, what) in [
             (&root.vplus, &response.vplus, "D_s^+"),
             (&vminus_mat, &response.vminus, "D_s^-"),
         ] {
-            let vb_trans =
-                rpa_to_transport_gauge(&root.propagator, &leg, v, vb_can).expect("transport gauge");
             let mut analytic =
-                symmetric_transition_density(&root.propagator, &vb_trans).expect("Sym");
+                symmetric_transition_density(&root.propagator, v_b).expect("Sym");
             let mut rotated = leg.rotation.mul(v).expect("U V");
             rotated
                 .add_assign(&v.mul(&leg.rotation.transpose()).expect("V Uᵀ"))
@@ -4877,7 +3996,6 @@ mod tests {
                 &leg,
                 &root.vplus,
                 root.omega,
-                true,
                 &kernel_geometry[b],
                 &config,
             )
@@ -4892,8 +4010,17 @@ mod tests {
             let expected = reference.excitation_gradient[b / 3][b % 3];
             gradient_scale = gradient_scale.max(expected.abs());
             worst_omega = worst_omega.max((response.omega_derivative - expected).abs());
-            let vp_b = root.space.flatten(&response.vplus);
-            let vm_b = root.space.flatten(&response.vminus);
+            let canonical = |v: &Matrix, v_b: &Matrix| {
+                root.space
+                    .flatten(&to_canonical_gauge(&root.propagator, &leg, v, v_b))
+            };
+            let vp_b = canonical(&root.vplus, &response.vplus);
+            let vm_b = canonical(
+                &root
+                    .space
+                    .unflatten(&root.vminus_flat, root.propagator.num_orbitals()),
+                &response.vminus,
+            );
             let analytic_x: Vec<f64> = vp_b
                 .iter()
                 .zip(vm_b.iter())

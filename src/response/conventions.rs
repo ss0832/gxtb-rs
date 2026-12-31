@@ -18,7 +18,7 @@
 //! (`bloch_fold_2x2` vs `crate::periodic::complex::bloch_matrix`;
 //! `StrainBasis::Engineering` vs `elastic::voigt_strain` in `strain_frame`).
 //!
-//! | ID | Convention | Where it bites |
+//! | ID | Convention | Where it matters |
 //! |---|---|---|
 //! | [`CONV_BLOCH`] | `M(k) = Σ_T M(T) e^{+ik·T}` | every fold/unfold, `D(q)` |
 //! | [`CONV_ROWMOD`] | `δP_{(Lμ),(L+Tν)} = e^{iq·L} b(T)` | phased kernels, `δpop` |

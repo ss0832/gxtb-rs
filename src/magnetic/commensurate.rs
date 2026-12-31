@@ -65,8 +65,9 @@
 //! exchange in a restricted fixed-basis model at magnetic Γ.
 //! [`periodic_magnetic_gamma_unrestricted_scf`] uses separate occupied spin
 //! channels at fixed populations in the same orbital field.
-//! The general magnetic `k`-SCF has a separate capability error in
-//! [`periodic_magnetic_scf`].
+//! [`periodic_magnetic_scf`] re-converges a mesh of magnetic momenta, and
+//! [`CommensurateField`] turns a field of any commensurate direction into the
+//! one-plane problem of this module.
 
 use faer::c64;
 use faer::mat::Mat;
@@ -79,12 +80,21 @@ use crate::periodic::complex::{ComplexEigenDecomposition, generalized_hermitian_
 use super::giao::SPEED_OF_LIGHT_AU;
 
 mod acp;
+mod field_basis;
 mod gaussian_kinetic;
+mod image_operators;
 mod magnetic_density;
+mod momentum_mesh;
 mod peierls_response;
 mod self_consistent;
+pub use field_basis::{CommensurateField, FluxOrientation};
 use gaussian_kinetic::GaussianKineticImages;
+pub(in crate::magnetic) use gaussian_kinetic::GaussianKineticTensors;
 pub use magnetic_density::MagneticPrimitiveDensity;
+pub use momentum_mesh::{
+    MagneticFluxRequest, MagneticMeshOptions, MagneticMeshScf, MagneticMeshSolution,
+    periodic_magnetic_scf,
+};
 pub use peierls_response::{
     FrozenPeierlsDensityDerivative, FrozenPeierlsFourthResponse, FrozenPeierlsOptions,
     FrozenPeierlsResponse,
@@ -498,8 +508,13 @@ impl MagneticImages {
 #[derive(Clone, Debug)]
 pub struct MagneticCell {
     lattice: Lattice,
-    /// In-plane dual vectors of the physical field-normal plane.
+    /// The flux-plane coordinates of a position: the dual vectors after the
+    /// projection along the field.
     plane_dual: [[f64; 3]; 2],
+    /// The unit vector of a positive field.
+    field_direction: [f64; 3],
+    /// Area of the in-plane cell projected along the field.
+    projected_area: f64,
     /// Orbital positions inside the home cell (Cartesian, bohr).
     positions: Vec<[f64; 3]>,
     /// Integer lattice translations of the blocks.
@@ -613,12 +628,56 @@ impl MagneticCell {
         Ok(Self {
             lattice,
             plane_dual,
+            field_direction: unit,
+            projected_area: area,
             positions,
             translations,
             images,
             gaussian_kinetic: None,
             plane,
         })
+    }
+
+    /// Direct the field along the lattice vector outside the flux plane
+    /// instead of the plane normal.
+    ///
+    /// Every face that contains this vector then encloses no flux, so a
+    /// lattice whose third vector is oblique to the plane needs no further
+    /// commensurability condition. [`CommensurateField`] gives the basis for
+    /// a field in any admissible direction.
+    ///
+    /// # Errors
+    /// [`GxtbError::InvalidInput`] when the lattice is not periodic along all
+    /// three vectors or the kinetic images were already built.
+    pub fn with_field_along_lattice_vector(mut self) -> Result<Self> {
+        if self.lattice.periodicity().axes() != [true; 3] {
+            return Err(GxtbError::InvalidInput(
+                "a field along a lattice vector needs three periodic lattice vectors".into(),
+            ));
+        }
+        if self.gaussian_kinetic.is_some() {
+            return Err(GxtbError::InvalidInput(
+                "choose the field direction before building the magnetic kinetic images".into(),
+            ));
+        }
+        let vectors = *self.lattice.vectors();
+        let (first, second) = self.plane;
+        let third = vectors[3 - first - second];
+        let normal = cross_product(vectors[first], vectors[second]);
+        let volume = crate::molecule::dot(normal, third);
+        let length = crate::molecule::norm(third);
+        self.field_direction = third.map(|x| x * volume.signum() / length);
+        self.projected_area = volume.abs() / length;
+        self.plane_dual = [
+            cross_product(vectors[second], third).map(|x| x / volume),
+            cross_product(third, vectors[first]).map(|x| x / volume),
+        ];
+        Ok(self)
+    }
+
+    /// Unit vector of the field for a positive flux.
+    pub fn field_direction(&self) -> [f64; 3] {
+        self.field_direction
     }
 
     /// Add the pair-midpoint Gaussian orbital kinetic energy to the Peierls
@@ -667,13 +726,10 @@ impl MagneticCell {
             .iter()
             .map(|&image| self.cell_vector(image))
             .collect();
-        let a = self.lattice.vectors()[self.plane.0];
-        let b = self.lattice.vectors()[self.plane.1];
-        let normal = cross_product(a, b).map(|x| x / self.cell_area());
         self.gaussian_kinetic = Some(GaussianKineticImages::build(
             primitive,
             &translations,
-            normal,
+            self.field_direction,
             dimension,
         )?);
         Ok(self)
@@ -777,17 +833,11 @@ impl MagneticCell {
         &self.positions
     }
 
-    /// The signed in-plane cell area `(a_{p0} × a_{p1}) · n̂`, in bohr².
+    /// The in-plane cell area perpendicular to the field, in bohr². The field
+    /// is normal to the plane unless
+    /// [`Self::with_field_along_lattice_vector`] tilted it.
     pub fn cell_area(&self) -> f64 {
-        let vectors = self.lattice.vectors();
-        let a = vectors[self.plane.0];
-        let b = vectors[self.plane.1];
-        let cross = [
-            a[1] * b[2] - a[2] * b[1],
-            a[2] * b[0] - a[0] * b[2],
-            a[0] * b[1] - a[1] * b[0],
-        ];
-        (cross[0] * cross[0] + cross[1] * cross[1] + cross[2] * cross[2]).sqrt()
+        self.projected_area
     }
 
     /// Cartesian displacement of an integer cell translation.
@@ -1079,12 +1129,7 @@ impl<'a> MagneticSupercell<'a> {
         self.image_phase_at(image, self.cell.positions[bra], self.cell.positions[ket])
     }
 
-    fn image_phase_at(
-        &self,
-        image: &MagneticImagePlacement,
-        bra: [f64; 3],
-        ket: [f64; 3],
-    ) -> c64 {
+    fn image_phase_at(&self, image: &MagneticImagePlacement, bra: [f64; 3], ket: [f64; 3]) -> c64 {
         let bra_position = std::array::from_fn(|a| bra[a] + image.bra_shift[a]);
         let ket_position = std::array::from_fn(|a| ket[a] + image.ket_shift[a]);
         let v_ket = self.cell.plane_coordinates(ket)[1];
@@ -1341,8 +1386,6 @@ impl<'a> MagneticSupercell<'a> {
     }
 }
 
-/// `n̂ · (R_A × R_B)` with `n̂` the plane normal — the area the symmetric-gauge
-/// pair phase integrates.
 fn cross_product(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [
         a[1] * b[2] - a[2] * b[1],
@@ -1351,23 +1394,10 @@ fn cross_product(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     ]
 }
 
+/// `n̂ · (R_A × R_B)` with `n̂` the field direction: the area the
+/// symmetric-gauge pair phase integrates.
 fn signed_area(a: [f64; 3], b: [f64; 3], cell: &MagneticCell) -> f64 {
-    let vectors = cell.lattice.vectors();
-    let (u_axis, v_axis) = cell.plane;
-    let u = vectors[u_axis];
-    let v = vectors[v_axis];
-    let normal = [
-        u[1] * v[2] - u[2] * v[1],
-        u[2] * v[0] - u[0] * v[2],
-        u[0] * v[1] - u[1] * v[0],
-    ];
-    let norm = (normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]).sqrt();
-    let cross = [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ];
-    (cross[0] * normal[0] + cross[1] * normal[1] + cross[2] * normal[2]) / norm
+    crate::molecule::dot(cross_product(a, b), cell.field_direction)
 }
 
 fn hermiticity_defect(matrix: &Mat<c64>) -> f64 {
@@ -1448,8 +1478,9 @@ pub fn magnetic_bands(
             "the magnetic band mesh needs at least one point per axis, got {mesh:?}"
         )));
     }
-    let mut kpoints = Vec::with_capacity(mesh[0] * mesh[1] * mesh[2]);
-    let mut energies = Vec::with_capacity(mesh[0] * mesh[1] * mesh[2]);
+    let points = crate::periodic::kpoints::grid_points(mesh)?;
+    let mut kpoints = crate::periodic::kpoints::reserve_points(points)?;
+    let mut energies = crate::periodic::kpoints::reserve_points(points)?;
     let mut spectrum = Vec::new();
     for n0 in 0..mesh[0] {
         for n1 in 0..mesh[1] {
@@ -1555,51 +1586,4 @@ impl crate::dfpt::hall::OccupiedManifold for MagneticManifold<'_> {
     fn occupied_bands(&self) -> usize {
         self.occupied
     }
-}
-
-// ---------------------------------------------------------------------------
-// What is NOT built
-// ---------------------------------------------------------------------------
-
-/// Capability guard for the general self-consistent magnetic `k`-SCF.
-///
-/// Use [`periodic_magnetic_gamma_scf`] for the restricted fixed-basis Γ model.
-/// A general magnetic momentum mesh also needs to assemble the shared density
-/// and exchange kernel from all its complex momentum blocks.
-///
-/// # Errors
-/// Always [`GxtbError::NotImplemented`].
-pub fn periodic_magnetic_scf() -> Result<()> {
-    Err(GxtbError::NotImplemented {
-        feature: "a SELF-CONSISTENT finite-B periodic SCF on the magnetic supercell: the \
-                  magnetic bands of the commensurate-flux magnetic supercell are the Peierls spectrum of the converged \
-                  ZERO-FIELD Hamiltonian, and re-converging the density in the field needs \
-                  the complex k-SCF on the magnetic supercell together with the exchange \
-                  kernel on a COMPLEX real-space density (the design §12 (the primitive-cell Fock) blocker that also \
-                  holds §8.6 step 2 of design §8.6)"
-            .to_string(),
-        stage: "the self-consistent periodic magnetic SCF (design §8.8 follow-on)".to_string(),
-    })
-}
-
-/// A general THREE-DIMENSIONAL `B` — REFUSED by name.
-///
-/// design §8.8 scopes the commensurate-flux magnetic supercell to two dimensions, or a 3D cell with `B`
-/// along a reciprocal-lattice vector and the flux taken through the plane
-/// normal to it. A general 3D `B` needs commensuration in two INDEPENDENT
-/// plaquettes at once, which is a different supercell construction.
-///
-/// # Errors
-/// Always [`GxtbError::NotImplemented`].
-pub fn general_three_dimensional_field(field: [f64; 3]) -> Result<()> {
-    Err(GxtbError::NotImplemented {
-        feature: format!(
-            "a general three-dimensional B = [{:.6e}, {:.6e}, {:.6e}] a.u.: commensuration in \
-             ONE plaquette gives the q x 1 magnetic cell of the commensurate-flux magnetic supercell, but a field with \
-             components through two independent plaquettes must be commensurate in BOTH at \
-             once, and the magnetic cell is then q1 x q2",
-            field[0], field[1], field[2]
-        ),
-        stage: "a general three-dimensional magnetic field (design §8.8 scope)".to_string(),
-    })
 }

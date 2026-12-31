@@ -46,6 +46,11 @@
 
 use super::*;
 
+mod periodic;
+pub(crate) mod thermal;
+
+pub use periodic::{PeriodicRoks, PeriodicRoksRequest, periodic_roks};
+
 /// Largest trust radius of the ROKS SOSCF steps (radians).
 const ROKS_MAX_TRUST: f64 = 0.5;
 /// Guest–Saunders + DIIS cycles before SOSCF takes over (`kT = 0`).
@@ -55,6 +60,11 @@ const ROKS_GS_HANDOVER: f64 = 1.0e-4;
 /// SOSCF iterations (`kT = 0`), or alternations (`kT > 0`).
 const ROKS_SOSCF_CYCLES: usize = 60;
 const ROKS_SMEARED_CYCLES: usize = 300;
+/// The largest orbital gradient or occupation change at which a smeared run
+/// starts Newton steps on the coupled problem.
+const ROKS_NEWTON_ONSET: f64 = 0.05;
+/// SCF cycles spent on the collinear seed before the second-order retry.
+const SEED_CYCLES: usize = 150;
 /// Two orbitals whose occupations agree to this in both spins are a
 /// redundant rotation.
 const ROKS_REDUNDANT_PAIR: f64 = 1.0e-12;
@@ -93,6 +103,10 @@ pub struct RoksReference {
     pub free_energy_electronic: f64,
     /// The UHF electronic energy the reference was started from.
     pub uhf_energy_electronic: f64,
+    /// Whether that UHF state converged. The restricted minimization needs its
+    /// densities only as a start, so an unconverged one is accepted; its
+    /// energy is then the functional at those densities, not a UHF minimum.
+    pub uhf_converged: bool,
     pub alpha_density: Matrix,
     pub beta_density: Matrix,
     /// `F^σ = ∂E/∂P^σ` at the ROKS densities (AO).
@@ -231,6 +245,8 @@ struct RoksModel<'a> {
     f_alpha: Vec<f64>,
     f_beta: Vec<f64>,
     pairs: Vec<(usize, usize)>,
+    /// The torus whose primitive translations every orbital step keeps.
+    torus: Option<&'a crate::integrals::kscf::KpointSpec>,
 }
 
 impl RoksModel<'_> {
@@ -269,10 +285,22 @@ impl RoksModel<'_> {
     }
 
     fn rotated(&mut self, point: &RoksPoint, step: &[f64]) -> Result<RoksPoint> {
-        let n = point.coefficients.nrows();
         let rotation =
-            super::direct_minimization::orthogonal_exponential(&generator(&self.pairs, step, n))?;
+            super::direct_minimization::orthogonal_exponential(&self.generator(point, step)?)?;
         self.point(point.coefficients.mul(&rotation)?)
+    }
+
+    /// The generator of a step; on a torus its translation-invariant part, so
+    /// that rounding does not grow into a symmetry-broken state.
+    fn generator(&self, point: &RoksPoint, step: &[f64]) -> Result<Matrix> {
+        let d = generator(&self.pairs, step, point.coefficients.nrows());
+        let Some(spec) = self.torus else {
+            return Ok(d);
+        };
+        let c = &point.coefficients;
+        let average = periodic::translation_average(spec, &c.mul(&d)?.mul(&c.transpose())?).0;
+        let sc = self.input.overlap.mul(c)?;
+        sc.transpose().mul(&average)?.mul(&sc)
     }
 
     fn occupations(&self) -> [&[f64]; 2] {
@@ -350,6 +378,67 @@ impl RoksModel<'_> {
             antisymmetric_part(&self.pairs, &m3, &mut out, 1.0);
         }
         Ok(out)
+    }
+
+    /// The joint second variation of the restricted Mermin functional over the
+    /// rotations `t` and the occupations `φ^σ` (theory §31.10a), WITHOUT the
+    /// entropy diagonal `kT/[f(1−f)]`, which the caller's scaled occupation
+    /// variables turn into the identity:
+    ///
+    /// ```text
+    ///   (∂g/∂t) t + Σ_σ { 2F̃^σ_pq (φ^σ_q − φ^σ_p) + 2 K̃^σ[φ]_pq (f^σ_q − f^σ_p) }
+    ///   [F̃^σ, D]_pp + K̃^σ[δP]_pp
+    /// ```
+    ///
+    /// with `δP^σ = C([D, f^σ] + diag φ^σ)Cᵀ`. Both off-diagonal blocks are the
+    /// transpose of each other term by term.
+    ///
+    /// # Errors
+    /// Anything the kernel returns.
+    fn joint_action(
+        &mut self,
+        point: &RoksPoint,
+        kernel: &super::direct_minimization::KernelAt,
+        direction: &[f64],
+        occupation: [&[f64]; 2],
+    ) -> Result<(Vec<f64>, [Vec<f64>; 2])> {
+        let c = &point.coefficients;
+        let n = c.nrows();
+        let ct = c.transpose();
+        let d = generator(&self.pairs, direction, n);
+        let fractions = [self.f_alpha.clone(), self.f_beta.clone()];
+        let mut out = self.hessian_action(point, kernel, direction)?;
+        // The occupation direction's kernel images and the rotation's: one
+        // linear kernel, evaluated on the two density legs separately because
+        // `hessian_action` already holds the rotation's share of `out`.
+        let mut rotation_density = Vec::with_capacity(2);
+        let mut occupation_density = Vec::with_capacity(2);
+        for s in 0..2 {
+            rotation_density.push(
+                c.mul(&commutator_diagonal_right(&d, &fractions[s]))?
+                    .mul(&ct)?,
+            );
+            occupation_density.push(weighted_density(c, occupation[s]));
+        }
+        let from_rotation =
+            super::direct_minimization::apply_kernel(self.potential, kernel, &rotation_density)?;
+        let from_occupation =
+            super::direct_minimization::apply_kernel(self.potential, kernel, &occupation_density)?;
+        let mut levels = [vec![0.0; n], vec![0.0; n]];
+        for s in 0..2 {
+            let fock = &point.mo_focks[s];
+            let k_rotation = ct.mul(&from_rotation[s])?.mul(c)?;
+            let k_occupation = ct.mul(&from_occupation[s])?.mul(c)?;
+            for (value, &(p, q)) in out.iter_mut().zip(self.pairs.iter()) {
+                *value += 2.0 * fock[(p, q)] * (occupation[s][q] - occupation[s][p])
+                    + 2.0 * k_occupation[(p, q)] * (fractions[s][q] - fractions[s][p]);
+            }
+            for p in 0..n {
+                let rotated: f64 = (0..n).map(|q| -2.0 * d[(p, q)] * fock[(p, q)]).sum();
+                levels[s][p] = rotated + k_rotation[(p, p)] + k_occupation[(p, p)];
+            }
+        }
+        Ok((out, levels))
     }
 
     /// Resolve the near-stationary orbital residual of a small fractional
@@ -520,7 +609,48 @@ impl RoksModel<'_> {
     }
 }
 
-/// The ROKS reference from a CONVERGED UHF generated state of the same
+/// The collinear state the ROKS and spinor minimizations start from. They only
+/// take its geometry tables and a starting density, so a self-consistent field
+/// that does not converge does not stop them: it is continued once with the
+/// second-order mixer from where it stopped, and the better-converged of the
+/// two is used, its own `converged` flag telling which it was.
+///
+/// # Errors
+/// Anything [`crate::calculator::GxtbCalculator::generate_scf_state`] returns
+/// other than the convergence failure.
+pub(crate) fn open_shell_seed_state(
+    calculator: &crate::calculator::GxtbCalculator,
+    molecule: &Molecule,
+    options: &GeneratedScfOptions,
+) -> Result<GeneratedScfState> {
+    let mut seed = options.clone();
+    seed.permit_unconverged_scf = true;
+    seed.scf.max_cycles = seed.scf.max_cycles.min(SEED_CYCLES);
+    let first = calculator.generate_scf_state(molecule, seed.clone())?;
+    let converged = |state: &GeneratedScfState| match &state.unrestricted_scf {
+        Some(unrestricted) => unrestricted.converged,
+        None => state.scf.converged,
+    };
+    if converged(&first) || seed.scf.dc.is_some() {
+        return Ok(first);
+    }
+    seed.scf.mixer = Some(crate::accel::MixerKind::AdiisCdiisSoscf);
+    match &first.unrestricted_scf {
+        Some(unrestricted) => {
+            seed.initial_spin_density = Some((
+                unrestricted.alpha_density.clone(),
+                unrestricted.beta_density.clone(),
+            ));
+        }
+        None => seed.initial_density = Some(first.scf.density.clone()),
+    }
+    match calculator.generate_scf_state(molecule, seed) {
+        Ok(second) if converged(&second) => Ok(second),
+        _ => Ok(first),
+    }
+}
+
+/// The ROKS reference from a UHF generated state of the same
 /// system (theory §31.2, §31.2a; MRSF the ROKS reference): a molecule or a Γ-point cell, at
 /// `kT = 0` or `kT > 0`, with or without NN shifts and a solvent.
 /// `n_open = N_α − N_β ≥ 0` (0 is the closed-shell limit, gated against RHF).
@@ -534,6 +664,7 @@ pub(crate) fn roks_from_unrestricted_state(
     options: &GeneratedScfOptions,
     tolerance: f64,
     driver: RoksDriver,
+    torus: Option<&crate::integrals::kscf::KpointSpec>,
 ) -> Result<RoksReference> {
     refuse_out_of_scope(generated, options)?;
     let unrestricted = generated.unrestricted_scf.clone().ok_or_else(|| {
@@ -590,12 +721,16 @@ pub(crate) fn roks_from_unrestricted_state(
         f_alpha,
         f_beta,
         pairs,
+        torus,
     };
     // The model IS the UHF functional: it must reproduce the UHF energy at
     // the UHF densities before it is trusted with anything else.
     let (_, _, uhf_model_energy) =
         model.evaluate(&unrestricted.alpha_density, &unrestricted.beta_density)?;
-    if (uhf_model_energy - unrestricted.energy_electronic).abs()
+    // (A UHF seed that stopped short of convergence records the energy of its
+    // last mixed iterate, which is no test of the functional.)
+    if unrestricted.converged
+        && (uhf_model_energy - unrestricted.energy_electronic).abs()
         > 1.0e-8 * unrestricted.energy_electronic.abs().max(1.0)
     {
         return Err(GxtbError::InvalidInput(format!(
@@ -623,6 +758,8 @@ pub(crate) fn roks_from_unrestricted_state(
         let mut trust = 0.1_f64;
         let mut mixing = 1.0_f64;
         let mut last_change = f64::INFINITY;
+        let mut newton: Option<thermal::ThermalNewton> = None;
+        let mut newton_refusals = 0;
         for _ in 0..ROKS_SMEARED_CYCLES {
             cycle += 1;
             let target_alpha = diagonal_filling(&point.mo_focks[0], n_alpha_electrons, kt);
@@ -638,6 +775,31 @@ pub(crate) fn roks_from_unrestricted_state(
             if g_max <= tolerance && change <= tolerance {
                 converged = true;
                 break;
+            }
+            // Near the solution the two residuals feed each other: Newton on
+            // the coupled problem. A refused step goes back to alternating.
+            // Close to it, where only rounding refuses a step, always again.
+            let distance = g_max.max(change);
+            if newton.is_none()
+                && distance <= ROKS_NEWTON_ONSET
+                && (newton_refusals < 3 || distance <= 1.0e-6)
+            {
+                let (start, moved) = thermal::ThermalNewton::start(
+                    &mut model,
+                    point,
+                    kt,
+                    [n_alpha_electrons, n_beta_electrons],
+                )?;
+                newton = Some(start);
+                point = moved;
+            }
+            if let Some(solver) = newton.as_mut() {
+                if let Some(next) = solver.step(&mut model, &point)? {
+                    point = next;
+                    continue;
+                }
+                newton = None;
+                newton_refusals += 1;
             }
             // Occupations and orbitals are coupled unknowns. A below-tolerance
             // occupation residual must not freeze a nonstationary orbital
@@ -710,7 +872,10 @@ pub(crate) fn roks_from_unrestricted_state(
                     Some(values) => Matrix::from_vec(n, n, values)?,
                     None => effective_ao,
                 };
-                let mut symmetric = mixed;
+                let mut symmetric = match torus {
+                    Some(spec) => periodic::translation_average(spec, &mixed).0,
+                    None => mixed,
+                };
                 symmetric.symmetrize();
                 let next = eigen.eigen(&symmetric)?;
                 point = model.point(next.vectors)?;
@@ -797,7 +962,12 @@ pub(crate) fn roks_from_unrestricted_state(
         energy_electronic: point.energy,
         entropy_term,
         free_energy_electronic: point.energy + entropy_term,
-        uhf_energy_electronic: unrestricted.energy_electronic,
+        uhf_energy_electronic: if unrestricted.converged {
+            unrestricted.energy_electronic
+        } else {
+            uhf_model_energy
+        },
+        uhf_converged: unrestricted.converged,
         alpha_density,
         beta_density,
         alpha_fock,
@@ -830,9 +1000,21 @@ pub fn restricted_open_shell_reference(
     gradient_tolerance: f64,
     driver: RoksDriver,
 ) -> Result<(GeneratedScfState, RoksReference)> {
-    let mut generated = calculator.generate_scf_state(molecule, options.clone())?;
+    if options.kpoint_grid.is_some_and(|grid| grid != [1; 3]) {
+        return Err(GxtbError::InvalidInput(
+            "the ROKS reference of a k mesh is integrals::periodic_roks, which normalizes the \
+             Born–von Kármán torus per primitive cell"
+                .to_string(),
+        ));
+    }
+    let mut options = options.clone();
+    options.kpoint_grid = None;
+    // The refill at the ROKS densities reads every derivative table.
+    options.derivative_streaming = false;
+    let options = &options;
+    let mut generated = open_shell_seed_state(calculator, molecule, options)?;
     let reference =
-        roks_from_unrestricted_state(&mut generated, options, gradient_tolerance, driver)?;
+        roks_from_unrestricted_state(&mut generated, options, gradient_tolerance, driver, None)?;
     Ok((generated, reference))
 }
 
@@ -869,9 +1051,12 @@ pub(crate) fn collinear_kernel_at_reference(
 }
 
 /// The reference's scope: a molecule or a Γ-point cell, with or without
-/// smearing, NN shifts and a solvent. Refused by name: divide and conquer,
-/// and `k`-point sampling (Bloch orbitals shared by two spins per `k` are not
-/// derived in §31.2a).
+/// smearing, NN shifts and a solvent, and a molecule in a uniform electric
+/// field (the field term is part of the unrestricted functional the model is
+/// checked against). A `k` mesh runs through `integrals::periodic_roks`, which holds
+/// the Bloch-periodic orbitals on the Born–von Kármán torus. Refused by name:
+/// divide and conquer, and a finite magnetic field (its London orbitals are
+/// complex, and the shared real rotations here are not the stationary set).
 fn refuse_out_of_scope(generated: &GeneratedScfState, options: &GeneratedScfOptions) -> Result<()> {
     let refuse = |what: &str| -> Result<()> {
         Err(GxtbError::NotImplemented {
@@ -882,11 +1067,11 @@ fn refuse_out_of_scope(generated: &GeneratedScfState, options: &GeneratedScfOpti
     if options.scf.dc.is_some() {
         return refuse("under divide and conquer");
     }
-    if options.electric_field.is_some() || options.magnetic_field.is_some() {
-        return refuse("in an applied electric or magnetic field");
+    if options.magnetic_field.is_some() {
+        return refuse("in a finite magnetic field (its orbitals are complex)");
     }
     if generated.kpoint_bands.is_some() {
-        return refuse("with k-point sampling (the Γ-point supercell is supported)");
+        return refuse("on a k-point stack (a k mesh runs through integrals::periodic_roks)");
     }
     Ok(())
 }
@@ -944,6 +1129,7 @@ impl<'a> RoksOrbitalHessian<'a> {
             f_alpha: reference.alpha_occupations.clone(),
             f_beta: reference.beta_occupations.clone(),
             pairs,
+            torus: None,
         };
         let point = model.point(reference.coefficients.clone())?;
         let kernel = super::direct_minimization::kernel_at(
@@ -981,6 +1167,19 @@ impl<'a> RoksOrbitalHessian<'a> {
         max_abs(&self.model.gradient(&self.point))
     }
 
+    /// [`RoksModel::joint_action`] at the reference.
+    ///
+    /// # Errors
+    /// Anything the kernel returns.
+    pub(crate) fn apply_joint(
+        &mut self,
+        direction: &[f64],
+        occupation: [&[f64]; 2],
+    ) -> Result<(Vec<f64>, [Vec<f64>; 2])> {
+        self.model
+            .joint_action(&self.point, &self.kernel, direction, occupation)
+    }
+
     /// `(𝒦^α, 𝒦^β)[δP^α, δP^β]`: the exact UCPHF kernel at the reference.
     ///
     /// # Errors
@@ -998,6 +1197,9 @@ pub struct RoksGradient {
     pub energy_total: f64,
     /// `dE/dR` (Eh/bohr), per atom.
     pub gradient: Vec<[f64; 3]>,
+    /// Dipole moment of the ROKS density (e·bohr) about the coordinate
+    /// origin; `None` for a cell, whose dipole is not a cell property.
+    pub dipole: Option<[f64; 3]>,
 }
 
 /// The ROKS gradient at a converged reference. With the orbitals parameterized as
@@ -1019,32 +1221,16 @@ pub struct RoksGradient {
 /// gradient and the generated state refilled at the ROKS densities (the
 /// frame the MRSF gradient differentiates in).
 ///
+/// A `post-scf` CPCM-X request adds the non-electrostatic `ΔG(q)` and its
+/// gradient, whose charge response is that of the ROKS orbitals.
+///
 /// # Errors
-/// A periodic cell (the refill is molecular); CPCM-X (not gated); a missing derivative-buffer
-/// family; anything the assembly returns.
+/// A missing derivative-buffer family; anything the assembly returns.
 pub(crate) fn roks_gradient_at_reference(
     calculator: &crate::calculator::GxtbCalculator,
     generated: &GeneratedScfState,
     reference: &RoksReference,
 ) -> Result<(RoksGradient, GeneratedScfState)> {
-    if generated.scc_potential.molecule.cell().is_some() {
-        return Err(GxtbError::NotImplemented {
-            feature: "the ROKS nuclear gradient of a periodic cell".to_string(),
-            stage: "the ROKS gradient (molecular; the cell reference itself is supported)"
-                .to_string(),
-        });
-    }
-    if generated
-        .scc_options
-        .solvation
-        .as_ref()
-        .is_some_and(|request| request.method == crate::solvation::SolvationMethod::Cpcm)
-    {
-        return Err(GxtbError::NotImplemented {
-            feature: "the ROKS nuclear gradient in CPCM-X".to_string(),
-            stage: "the ROKS gradient (the gas phase, ALPB and NN shifts are gated)".to_string(),
-        });
-    }
     if generated
         .electronic_state
         .overlap_derivatives
@@ -1057,6 +1243,17 @@ pub(crate) fn roks_gradient_at_reference(
                 .to_string(),
         ));
     }
+    roks_energy_and_gradient(calculator, generated, reference)
+}
+
+/// [`roks_gradient_at_reference`] on a state that may carry no derivative
+/// buffers: the total energy is complete either way, the gradient then empty
+/// of every term that needs them and not to be read.
+fn roks_energy_and_gradient(
+    calculator: &crate::calculator::GxtbCalculator,
+    generated: &GeneratedScfState,
+    reference: &RoksReference,
+) -> Result<(RoksGradient, GeneratedScfState)> {
     let c = &reference.coefficients;
     let mut half_sum = reference.multipliers.clone();
     half_sum.add_assign(&reference.multipliers.transpose())?;
@@ -1076,18 +1273,63 @@ pub(crate) fn roks_gradient_at_reference(
     let result = calculator.calculate(&molecule, &state)?;
     let mut refilled = generated.clone();
     refilled.electronic_state = state;
-    Ok((
-        RoksGradient {
-            energy_total: result.energy.total() + reference.entropy_term,
-            gradient: result.gradient,
-        },
-        refilled,
-    ))
+    let dipole = if molecule.cell().is_none() {
+        Some(crate::response::apt::state_dipole(&molecule, &refilled)?)
+    } else {
+        None
+    };
+    let mut gradient = RoksGradient {
+        energy_total: result.energy.total() + reference.entropy_term,
+        gradient: result.gradient,
+        dipole,
+    };
+    if crate::solvation::cpcmx_post::requested(&generated.scc_options) {
+        let mut response_state = generated.clone();
+        let (first, legs) = crate::response::mrsf::hessian::roks_first_order_legs(
+            calculator,
+            &molecule,
+            &generated.scc_options,
+            &mut response_state,
+            &refilled,
+            reference,
+            1.0e-10,
+            molecule.cell().is_none(),
+            1,
+        )?;
+        if let Some(dipole) = gradient.dipole.as_mut() {
+            let extra = crate::solvation::cpcmx_post::electric::dipole_from_density_response(
+                &refilled,
+                &generated.scc_options,
+                &first.field_density,
+            )?;
+            for (value, extra) in dipole.iter_mut().zip(extra) {
+                *value += extra;
+            }
+        }
+        let density: Vec<Matrix> = legs
+            .density
+            .iter()
+            .map(|[alpha, beta]| summed_spin_density(alpha, beta))
+            .collect::<Result<_>>()?;
+        let correction = crate::solvation::cpcmx_post::correction_at_density_response(
+            &molecule,
+            &generated.scc_options,
+            &refilled,
+            &density,
+        )?;
+        gradient.energy_total += correction.energy;
+        for (value, extra) in gradient.gradient.iter_mut().zip(correction.gradient) {
+            for axis in 0..3 {
+                value[axis] += extra[axis];
+            }
+        }
+    }
+    Ok((gradient, refilled))
 }
 
 /// The ROKS reference of `molecule` with its total energy and analytic
 /// nuclear gradient (MRSF the ROKS gradient). As [`restricted_open_shell_reference`], plus
-/// the gradient's own refusals (a periodic cell, CPCM-X, no derivative buffers).
+/// the gradient's own refusal (no derivative buffers).
 ///
 /// # Errors
 /// As the two functions it chains, and a reference that did not converge.
@@ -1221,7 +1463,7 @@ mod tests {
     ) -> RoksReference {
         let mut generated = uhf(molecule, options);
         let reference =
-            roks_from_unrestricted_state(&mut generated, options, 1.0e-8, RoksDriver::Both)
+            roks_from_unrestricted_state(&mut generated, options, 1.0e-8, RoksDriver::Both, None)
                 .unwrap_or_else(|error| panic!("{label}: ROKS failed: {error}"));
         assert!(reference.converged, "{label}: ROKS did not converge");
         let unrestricted = generated.unrestricted_scf.clone().expect("UHF");
@@ -1241,6 +1483,7 @@ mod tests {
             f_alpha: reference.alpha_occupations.clone(),
             f_beta: reference.beta_occupations.clone(),
             pairs,
+            torus: None,
         };
         let minimum = model
             .point(reference.coefficients.clone())
@@ -1376,13 +1619,14 @@ mod tests {
         let options = tight();
         let mut generated = uhf(&molecule, &options);
         let integer =
-            roks_from_unrestricted_state(&mut generated, &options, 1.0e-9, RoksDriver::Both)
+            roks_from_unrestricted_state(&mut generated, &options, 1.0e-9, RoksDriver::Both, None)
                 .expect("integer");
         let mut cold = tight();
         cold.scf.electronic_kt = Some(1.0e-4);
         let mut generated = uhf(&molecule, &cold);
-        let smeared = roks_from_unrestricted_state(&mut generated, &cold, 1.0e-9, RoksDriver::Both)
-            .expect("smeared");
+        let smeared =
+            roks_from_unrestricted_state(&mut generated, &cold, 1.0e-9, RoksDriver::Both, None)
+                .expect("smeared");
         eprintln!(
             "ROKS kT -> 0: integer E {:.12}, kT = 1e-4 A {:.12} (E {:.12}, -TS {:.3e})",
             integer.energy_electronic,
@@ -1407,14 +1651,16 @@ mod tests {
     fn guest_saunders_diis_and_soscf_reach_the_same_roks_energy() {
         let options = tight();
         let mut generated = uhf(&twisted_ethylene(), &options);
-        let both = roks_from_unrestricted_state(&mut generated, &options, 1.0e-9, RoksDriver::Both)
-            .expect("both");
+        let both =
+            roks_from_unrestricted_state(&mut generated, &options, 1.0e-9, RoksDriver::Both, None)
+                .expect("both");
         let mut generated = uhf(&twisted_ethylene(), &options);
         let diis = roks_from_unrestricted_state(
             &mut generated,
             &options,
             1.0e-9,
             RoksDriver::GuestSaunders,
+            None,
         )
         .expect("GS-DIIS");
         eprintln!(
@@ -1598,6 +1844,7 @@ mod tests {
                     &smeared,
                     1.0e-10,
                     RoksDriver::Both,
+                    None,
                 )
                 .expect("ROKS (converged or not)");
                 let label = format!("atom {atom} axis {axis} step {step:+.1e}");
@@ -1648,7 +1895,7 @@ mod tests {
         .expect("water");
         let mut generated = uhf(&water, &options);
         let reference =
-            roks_from_unrestricted_state(&mut generated, &options, 1.0e-9, RoksDriver::Both)
+            roks_from_unrestricted_state(&mut generated, &options, 1.0e-9, RoksDriver::Both, None)
                 .expect("ROKS");
         let rhf = calculator()
             .generate_scf_state(&water, tight())

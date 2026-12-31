@@ -11,6 +11,7 @@ use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
 mod commands;
+mod companions;
 mod floquet;
 mod generalized_ks;
 mod usage;
@@ -18,6 +19,7 @@ mod vibronic_absorption;
 mod hall;
 mod virtual_orbitals;
 mod molecular_curie;
+mod restricted_open;
 
 use usage::print_usage;
 
@@ -157,6 +159,9 @@ fn run(args: Vec<String>) -> crate::Result<()> {
     // The UHF loop on a multiplicity-1 closed-shell molecule (broken-symmetry
     // M_s = 0). Restricted stays the default, so no existing run moves a bit.
     let mut force_unrestricted = false;
+    let mut keep_degenerate_state = false;
+    let mut saddle_check: Option<crate::response::saddle_reference::SaddleCheck> = None;
+    let mut descend_saddle = false;
     // Whether `--multipole-rank` was GIVEN, as opposed to left at its default.
     // The rank alone cannot say: the default is a real rank the report always
     // uses, so a run that never asked is indistinguishable from one that asked
@@ -190,8 +195,7 @@ fn run(args: Vec<String>) -> crate::Result<()> {
     let mut cd_profile: Option<crate::magnetic::CdLineShape> = None;
     let mut cd_points = 2001usize;
     let mut cd_range: Option<[f64; 2]> = None;
-    let mut run_roks = false;
-    let mut run_roks_hessian = false;
+    let mut roks = restricted_open::Request::default();
     let mut gks = generalized_ks::Request::default();
     let mut mrsf_states: Option<usize> = None;
     let mut mrsf_state: Option<String> = None;
@@ -201,6 +205,10 @@ fn run(args: Vec<String>) -> crate::Result<()> {
     let mut run_polarizability = false;
     let mut run_ir = false;
     let mut run_raman = false;
+    let mut diffuse: Option<crate::response::diffuse::DiffuseOptions> = None;
+    let mut diffuse_memory: Option<u64> = None;
+    let mut excitation_shifts: Option<PathBuf> = None;
+    let mut shift_derivatives: Option<PathBuf> = None;
     let mut vib_step: Option<f64> = None;
     let mut vib_broadening_cm = 10.0_f64;
     let mut ir_spectrum: Option<PathBuf> = None;
@@ -230,6 +238,9 @@ fn run(args: Vec<String>) -> crate::Result<()> {
     let mut quartic_fc_save: Option<PathBuf> = None;
     let mut quartic_fc_step: Option<f64> = None;
     let mut quartic_fc_route: Option<String> = None;
+    // `--mixed-derivatives SPEC` (v0.6.0): mixed analytic third/fourth
+    // derivatives over pattern, strain and field slots, `response::slot_spec`.
+    let mut mixed_derivatives_spec: Option<String> = None;
     let mut static_dielectric: Option<[usize; 3]> = None;
     let mut static_dielectric_epsilon: Option<f64> = None;
     // ---- the periodic electric-field response family (design §6) -----------
@@ -237,6 +248,8 @@ fn run(args: Vec<String>) -> crate::Result<()> {
     // these observables converge in is THIS number, not the SCF's `--kpoints`.
     let mut dielectric_tensor: Option<[usize; 3]> = None;
     let mut dielectric_tensor_save: Option<PathBuf> = None;
+    let mut quantum_metric: Option<[usize; 3]> = None;
+    let mut quantum_metric_save: Option<PathBuf> = None;
     let mut periodic_beta: Option<[usize; 3]> = None;
     let mut periodic_raman: Option<[usize; 3]> = None;
     let mut periodic_raman_modes = false;
@@ -290,6 +303,7 @@ fn run(args: Vec<String>) -> crate::Result<()> {
     let mut piezo_save: Option<PathBuf> = None;
     let mut run_hyperfine = false;
     let mut run_magnetizability = false;
+    let mut run_magnetizability_gradient = false;
     let mut run_hypermagnetizability = false;
     // ---- design §9: the collinear spin response -----------------------------
     let mut run_cotton_mouton = false;
@@ -308,6 +322,7 @@ fn run(args: Vec<String>) -> crate::Result<()> {
     // Pair-midpoint London RPA length-gauge ECD.
     let mut run_td_ecd_giao = false;
     let mut ecd_full_phase = false;
+    let mut ecd_tda = false;
     // design §9.3 magnon DFPT: the transverse (spin-flip) susceptibility
     // chi+-(q = 0) of a molecular reference (the molecular magnon steps).
     let mut run_magnon = false;
@@ -351,10 +366,15 @@ fn run(args: Vec<String>) -> crate::Result<()> {
     // changing the reference class) ------------------------------------------
     let mut run_stability = false;
     let mut run_stability_follow = false;
+    let mut stability_follow_external = false;
     let mut stability_max_descents: Option<usize> = None;
     // ---- design §10 (dynamic polarizability): alpha(omega) --------------------------------------
     let mut alpha_omegas: Option<Vec<f64>> = None;
     let mut alpha_damping: Option<f64> = None;
+    let mut lanczos = LanczosRequest::default();
+    // Opt-in time-odd exchange for --alpha-omega, --beta and --gamma
+    // (`response::time_odd_exchange`); the default keeps (A-B) = Delta.
+    let mut time_odd_exchange = false;
     let mut scf_max_cycles: Option<usize> = None;
     let mut scf_mixer: Option<crate::accel::MixerKind> = None;
     let mut scf_energy_tol: Option<f64> = None;
@@ -499,6 +519,7 @@ fn run(args: Vec<String>) -> crate::Result<()> {
     let mut exafs_window: f64 = 1.0;
     let mut exafs_temperature: f64 = 300.0;
     let mut exafs_sigma2: Option<Vec<f64>> = None;
+    let mut exafs_qgrid: Option<[usize; 3]> = None;
     // Directional / block selective 3rd-4th derivatives on normal modes
     // (1-based mode indices) or atom blocks (1-based atom indices).
     let mut cubic_along: Option<Vec<[usize; 3]>> = None;
@@ -1241,6 +1262,18 @@ fn run(args: Vec<String>) -> crate::Result<()> {
                 }
                 quartic_fc_step = Some(parsed);
             }
+            "--mixed-derivatives" => {
+                i += 1;
+                let Some(value) = args.get(i) else {
+                    return Err(crate::GxtbError::InvalidInput(
+                        "--mixed-derivatives requires a slot list such as \
+                         \"c0,c0,e1;c3,c3,e0,e1\" (c = Cartesian coordinate, e = engineering \
+                         Voigt strain, f = field axis)"
+                            .to_string(),
+                    ));
+                };
+                mixed_derivatives_spec = Some(value.clone());
+            }
             "--quartic-fc-route" => {
                 i += 1;
                 let Some(value) = args.get(i) else {
@@ -1368,6 +1401,23 @@ fn run(args: Vec<String>) -> crate::Result<()> {
                     ));
                 };
                 dielectric_tensor_save = Some(PathBuf::from(value));
+            }
+            "--quantum-metric" => {
+                quantum_metric = Some(parse_replication(
+                    &args,
+                    &mut i,
+                    "--quantum-metric",
+                    "the k grid the metric of the occupied bands is averaged over",
+                )?);
+            }
+            "--quantum-metric-save" => {
+                i += 1;
+                let Some(value) = args.get(i) else {
+                    return Err(crate::GxtbError::InvalidInput(
+                        "--quantum-metric-save requires a path".to_string(),
+                    ));
+                };
+                quantum_metric_save = Some(PathBuf::from(value));
             }
             "--born-charges" => {
                 born_charges = Some(parse_replication(
@@ -2096,6 +2146,9 @@ fn run(args: Vec<String>) -> crate::Result<()> {
             "--magnetizability" => {
                 run_magnetizability = true;
             }
+            "--magnetizability-gradient" => {
+                run_magnetizability_gradient = true;
+            }
             "--hypermagnetizability" => {
                 run_hypermagnetizability = true;
             }
@@ -2296,6 +2349,10 @@ fn run(args: Vec<String>) -> crate::Result<()> {
             "--td-ecd-giao-full-phase" => {
                 run_td_ecd_giao = true;
                 ecd_full_phase = true;
+            }
+            "--td-ecd-giao-tda" => {
+                run_td_ecd_giao = true;
+                ecd_tda = true;
             }
             "--spin-spiral" => {
                 i += 1;
@@ -2509,6 +2566,23 @@ fn run(args: Vec<String>) -> crate::Result<()> {
             "--unrestricted" => {
                 force_unrestricted = true;
             }
+            "--keep-degenerate-state" => {
+                keep_degenerate_state = true;
+            }
+            "--saddle-check" => {
+                i += 1;
+                let value = args.get(i).ok_or_else(|| {
+                    crate::GxtbError::InvalidInput("--saddle-check requires transition-metals, all or off".into())
+                })?;
+                saddle_check = Some(crate::response::saddle_reference::SaddleCheck::parse(value).ok_or_else(|| {
+                    crate::GxtbError::InvalidInput(format!(
+                        "--saddle-check {value}: expected transition-metals, all or off"
+                    ))
+                })?);
+            }
+            "--descend-saddle" => {
+                descend_saddle = true;
+            }
             "--stab" => {
                 run_stability = true;
             }
@@ -2535,6 +2609,11 @@ fn run(args: Vec<String>) -> crate::Result<()> {
                 run_stability = true;
                 run_stability_follow = true;
             }
+            "--stab-follow-external" => {
+                run_stability = true;
+                run_stability_follow = true;
+                stability_follow_external = true;
+            }
             "--alpha-omega" => {
                 i += 1;
                 let Some(value) = args.get(i) else {
@@ -2559,6 +2638,14 @@ fn run(args: Vec<String>) -> crate::Result<()> {
                     })?);
                 }
                 alpha_omegas = Some(omegas);
+            }
+            "--time-odd-exchange" => time_odd_exchange = true,
+            flag @ ("--lanczos-spectrum"
+            | "--lanczos-range"
+            | "--lanczos-width"
+            | "--lanczos-vectors"
+            | "--lanczos-tolerance") => {
+                lanczos.parse(flag, &args, &mut i)?;
             }
             "--alpha-damping" => {
                 i += 1;
@@ -3135,10 +3222,12 @@ fn run(args: Vec<String>) -> crate::Result<()> {
             | "--ionic-parent-hessian" | "--ionic-attachment-hessian"
             | "--extended-ground-gradient" | "--extended-tda-gradient" | "--extended-rpa-gradient"
             | "--extended-ground-hessian" | "--extended-tda-hessian" | "--extended-rpa-hessian"
-            | "--ionic-spin-orbit-excitations" | "--ionic-mcd-curie" | "--ionic-mcd-temperature"
+            | "--ionic-spin-orbit-excitations" | "--ionic-two-component-excitations"
+            | "--ionic-mcd-curie" | "--ionic-mcd-temperature"
             | "--extended-tda" | "--extended-rpa"
             | "--ionic-virtuals" | "--ionic-shells" | "--ionic-exponent" | "--ionic-ratio"
-            | "--ionic-max-l" | "--ionic-multiplicity" | "--ionic-metric-cutoff" => {
+            | "--ionic-max-l" | "--ionic-multiplicity" | "--ionic-metric-cutoff"
+            | "--ionic-memory-limit" => {
                 ionic_virtuals.parse(&args, &mut i)?;
             }
             "--molecular-mcd-curie" | "--mcd-guide-charge" | "--mcd-active-orbitals"
@@ -3351,6 +3440,24 @@ fn run(args: Vec<String>) -> crate::Result<()> {
                     })?);
                 }
                 exafs_sigma2 = Some(parsed);
+            }
+            "--exafs-qgrid" => {
+                let mut grid = [0usize; 3];
+                for slot in &mut grid {
+                    i += 1;
+                    *slot = args
+                        .get(i)
+                        .and_then(|value| value.parse().ok())
+                        .filter(|&count| count > 0)
+                        .ok_or_else(|| {
+                            crate::GxtbError::InvalidInput(
+                                "--exafs-qgrid requires three positive integers (n1 n2 n3): the \
+                                 q grid of the phonons behind a crystal's sigma^2"
+                                    .to_string(),
+                            )
+                        })?;
+                }
+                exafs_qgrid = Some(grid);
             }
             "--anharm-intensities" => anharm_intensities = true,
             "--anharm-intensities-raman" => {
@@ -3734,11 +3841,17 @@ fn run(args: Vec<String>) -> crate::Result<()> {
                 }
             }
             "--td-full" => td_full_rpa = true,
-            "--roks" => run_roks = true,
-            "--roks-hessian" => run_roks_hessian = true,
+            "--roks" => roks.enabled = true,
+            "--roks-hessian" => roks.hessian = true,
+            "--roks-stress" => roks.stress = true,
             "--gks" => gks.order = Some(gks.order.unwrap_or(0)),
             "--gks-gradient" => gks.order = Some(gks.order.unwrap_or(0).max(1)),
             "--gks-hessian" => gks.order = Some(2),
+            "--gks-stress" => {
+                gks.stress = true;
+                gks.order = Some(gks.order.unwrap_or(0));
+            }
+            "--gks-follow-instabilities" => gks.follow_instabilities = true,
             "--gks-spin-weights" => gks.spin_weights = true,
             "--gks-soc" => gks.spin_orbit = true,
             "--gks-orbital-magnetization" => {
@@ -3883,6 +3996,40 @@ fn run(args: Vec<String>) -> crate::Result<()> {
             "--polarizability" => run_polarizability = true,
             "--ir" => run_ir = true,
             "--raman" => run_raman = true,
+            "--diffuse" => diffuse = Some(Default::default()),
+            "--diffuse-memory-limit" => {
+                i += 1;
+                let value = args.get(i).map_or("", |s| s.as_str());
+                diffuse_memory = Some(
+                    value
+                        .parse::<u64>()
+                        .ok()
+                        .and_then(|mebibytes| mebibytes.checked_mul(1 << 20))
+                        .ok_or_else(|| {
+                            crate::GxtbError::InvalidInput(format!(
+                                "--diffuse-memory-limit requires a number of MiB, got '{value}'"
+                            ))
+                        })?,
+                );
+            }
+            "--excitation-shifts" => {
+                i += 1;
+                let path = args.get(i).ok_or_else(|| {
+                    crate::GxtbError::InvalidInput(
+                        "--excitation-shifts requires the path of a TOML file".to_string(),
+                    )
+                })?;
+                excitation_shifts = Some(PathBuf::from(path));
+            }
+            "--shift-derivatives-save" => {
+                i += 1;
+                let path = args.get(i).ok_or_else(|| {
+                    crate::GxtbError::InvalidInput(
+                        "--shift-derivatives-save requires an output path".to_string(),
+                    )
+                })?;
+                shift_derivatives = Some(PathBuf::from(path));
+            }
             "--vib-step" => {
                 i += 1;
                 let Some(value) = args.get(i) else {
@@ -4052,16 +4199,34 @@ fn run(args: Vec<String>) -> crate::Result<()> {
         i += 1;
     }
 
+    if time_odd_exchange
+        && alpha_omegas.is_none()
+        && lanczos.path.is_none()
+        && !run_beta
+        && !run_gamma
+        && td_states.is_none()
+    {
+        return Err(crate::GxtbError::InvalidInput(
+            "--time-odd-exchange configures the excitations and the frequency-dependent \
+             response; add --td, --alpha-omega, --lanczos-spectrum, --beta or --gamma, \
+             otherwise nothing would consume it"
+                .into(),
+        ));
+    }
+    lanczos.validate()?;
+    if quantum_metric.is_none() && quantum_metric_save.is_some() {
+        return Err(crate::GxtbError::InvalidInput(
+            "--quantum-metric-save writes the metric at every k point; add --quantum-metric N1 \
+             N2 N3"
+                .to_string(),
+        ));
+    }
     if alpha_damping.is_some() && alpha_omegas.is_none() {
         return Err(crate::GxtbError::InvalidInput(
             "--alpha-damping requires --alpha-omega".into(),
         ));
     }
-    if run_roks_hessian && !run_roks {
-        return Err(crate::GxtbError::InvalidInput(
-            "--roks-hessian configures ROKS; add --roks".to_string(),
-        ));
-    }
+    roks.validate(nn_model_path.is_some())?;
     gks.validate()?;
     if gks.order.is_some() && nn_model_path.is_some() {
         return Err(crate::GxtbError::InvalidInput(
@@ -4080,15 +4245,13 @@ fn run(args: Vec<String>) -> crate::Result<()> {
             "--fc-spectrum and --vibronic-absorption require separate output files".into(),
         ));
     }
-    if run_opt && run_roks && nn_model_path.is_some() {
-        // Refused before any SCF: the NN force chain (per-geometry shift
-        // re-prediction and dE/dDp dDp/dR) is wired for the UHF/RHF gradient.
-        return Err(crate::GxtbError::NotImplemented {
-            feature: "ROKS geometry optimization under an NN model (the per-geometry shift \
-                      re-prediction and its force chain)"
+    if run_opt && roks.enabled && kpoint_grid.is_some_and(|grid| grid != [1, 1, 1]) {
+        return Err(crate::GxtbError::InvalidInput(
+            "--roks --opt descends the Gamma-point ROKS surface of the input cell; with a k mesh \
+             use the ASE calculator (roks=True, kpts=...), whose forces and stress are per \
+             primitive cell"
                 .to_string(),
-            stage: "RO-g-xTB (theory §31.2a)".to_string(),
-        });
+        ));
     }
     if stability_max_descents.is_some() && !run_stability_follow {
         return Err(crate::GxtbError::InvalidInput(
@@ -4139,11 +4302,21 @@ fn run(args: Vec<String>) -> crate::Result<()> {
     if elastic_response_iterations.is_some() && !(run_elastic || run_elastic_moduli || run_christoffel) {
         return Err(crate::GxtbError::InvalidInput("--elastic-response-iterations requires --elastic, --elastic-moduli or --christoffel".into()));
     }
+    if let Some((option, requests)) = companions::without_its_request(&given) {
+        let requests = match requests {
+            [one] => one.to_string(),
+            [first @ .., last] => format!("{} or {last}", first.join(", ")),
+            [] => unreachable!("every option configures a request"),
+        };
+        return Err(crate::GxtbError::InvalidInput(format!(
+            "{option} requires {requests}"
+        )));
+    }
     let mut elastic_solver = crate::response::ResponseSolverConfig::default();
     if let Some(n) = elastic_response_iterations {
         elastic_solver.max_iterations = n;
     }
-    if ionic_virtuals.enabled() && (run_roks || run_stability_follow) {
+    if ionic_virtuals.enabled() && (roks.enabled || run_stability_follow) {
         return Err(crate::GxtbError::InvalidInput(
             "augmented orbital calculations require a collinear ground-state SCF reference".into()
         ));
@@ -4167,6 +4340,10 @@ fn run(args: Vec<String>) -> crate::Result<()> {
             )),
             other => other,
         })?;
+    // `--mixed-derivatives`: the slot text is checked before any SCF.
+    if let Some(spec) = &mixed_derivatives_spec {
+        crate::response::slot_spec::parse_request(spec, molecule.len(), None)?;
+    }
     // Reduced periodicity (slab / chain): the features that treat every
     // lattice vector as a cell degree of freedom are refused up front, before
     // any SCF is paid for. `--stress` is NOT in this list: it is the exact
@@ -4194,6 +4371,7 @@ fn run(args: Vec<String>) -> crate::Result<()> {
             // the polarization quantum a/V), which a slab or a chain does not
             // have — the vacuum direction would set the scale.
             ("--dielectric-tensor", dielectric_tensor.is_some()),
+            ("--quantum-metric", quantum_metric.is_some()),
             ("--periodic-beta", periodic_beta.is_some()),
             ("--periodic-raman", periodic_raman.is_some()),
             ("--dielectric-q", dielectric_q.is_some()),
@@ -4532,14 +4710,18 @@ fn run(args: Vec<String>) -> crate::Result<()> {
         let defaults = crate::TdOptions::default();
         crate::TdOptions {
             n_states: td_states.unwrap_or(defaults.n_states),
-            method: crate::TdMethod::Rpa,
+            method: if ecd_tda { crate::TdMethod::Tda } else { crate::TdMethod::Rpa },
             spin: if td_triplets { crate::TdSpin::Triplet } else { crate::TdSpin::Singlet },
             tolerance: td_tolerance.unwrap_or(defaults.tolerance),
             ..defaults
         }
     });
     if let Some(request) = &giao_ecd_request {
+        use crate::magnetic::field::LondonPhaseModel;
         crate::magnetic::ecd::validate_giao_request(&molecule, request)?;
+        if ecd_full_phase {
+            crate::magnetic::ecd::validate_giao_phase(&molecule, LondonPhaseModel::FullOperator)?;
+        }
     }
     // Spin-orbit coupling, validated HERE, ahead of the SCF: the zeta source
     // is an INPUT, a broken table or a contradictory request must cost
@@ -4711,19 +4893,17 @@ fn run(args: Vec<String>) -> crate::Result<()> {
         });
     }
     // design §9 and §10 dynamic polarizability: the molecular-only response routes. `--hyperfine`
-    // has its own fronted refusal further down (it is a post-SCF report), and
-    // `--nmr-shielding` has its own typed converse-NMR refusal further down (periodic
-    // NMR is the specified converse NMR, not a category error); the routes
-    // listed here each cost a full response stencil, so they are refused up
-    // front.
+    // has its own fronted refusal further down (it is a post-SCF report). The
+    // routes listed here each cost a full response stencil, so they are refused
+    // up front. The responses to a uniform magnetic field (`--magnetizability`,
+    // `--hypermagnetizability`, `--nmr-shielding`) have a periodic form.
     if molecule.cell().is_some() {
         for (flag, requested) in [
             ("--spin-susceptibility", run_spin_susceptibility),
             ("--spin-couplings", run_spin_couplings),
             ("--alpha-omega", alpha_omegas.is_some()),
+            ("--lanczos-spectrum", lanczos.path.is_some()),
             ("--gamma", run_gamma),
-            ("--magnetizability", run_magnetizability),
-            ("--hypermagnetizability", run_hypermagnetizability),
             ("--vcd", run_vcd),
             ("--cotton-mouton", run_cotton_mouton),
             ("--j-couplings", run_j_couplings),
@@ -4779,6 +4959,57 @@ fn run(args: Vec<String>) -> crate::Result<()> {
     // the request contradicts itself.
     run_ir |= ir_spectrum.is_some() || apt_save.is_some();
     run_raman |= raman_spectrum.is_some() || dalphadr_save.is_some();
+    match (&mut diffuse, diffuse_memory) {
+        (Some(_), _) if !(run_raman || run_polarizability || td_states.is_some()) => {
+            return Err(crate::GxtbError::InvalidInput(
+                "--diffuse changes --polarizability, --raman and --td; give one of them"
+                    .to_string(),
+            ));
+        }
+        (Some(options), limit) => options.memory_limit_bytes = limit,
+        (None, Some(_)) => {
+            return Err(crate::GxtbError::InvalidInput(
+                "--diffuse-memory-limit requires --diffuse".to_string(),
+            ));
+        }
+        (None, None) => {}
+    }
+    if diffuse.is_some() && td_states.is_some() {
+        for (flag, requested) in [
+            ("--td-hessian", td_hessian_state.is_some()),
+            ("--td-ecd", run_td_ecd),
+            ("--td-ecd-giao", run_td_ecd_giao),
+            ("--opt-excited", opt_excited.is_some()),
+            ("--fc-spectrum", fc_spectrum.is_some()),
+            ("--vibronic-absorption", absorption.path.is_some()),
+        ] {
+            if requested {
+                return Err(crate::GxtbError::InvalidInput(format!(
+                    "--td with --diffuse gives excitation energies, strengths and gradients; it \
+                     does not take {flag}"
+                )));
+            }
+        }
+        if td_gradient_state.is_some() && excitation_shifts.is_some() {
+            return Err(crate::GxtbError::InvalidInput(
+                "--td-state with --diffuse does not take --excitation-shifts".to_string(),
+            ));
+        }
+    } else {
+        for (flag, requested) in [
+            ("--excitation-shifts", excitation_shifts.is_some()),
+            ("--shift-derivatives-save", shift_derivatives.is_some()),
+        ] {
+            if requested {
+                return Err(crate::GxtbError::InvalidInput(format!(
+                    "{flag} requires --td N --diffuse"
+                )));
+            }
+        }
+    }
+    let excitation_shifts = excitation_shifts
+        .map(|path| read_excitation_shifts(&path))
+        .transpose()?;
     if !use_generated_scf {
         if run_xanes {
             // `--xanes` refuses on every path it reaches; `--static-state`
@@ -4836,6 +5067,7 @@ fn run(args: Vec<String>) -> crate::Result<()> {
             ("--anharm-intensities", anharm_intensities),
             ("--polarizability", run_polarizability),
             ("--alpha-omega", alpha_omegas.is_some()),
+            ("--lanczos-spectrum", lanczos.path.is_some()),
             ("--beta", run_beta),
             ("--gamma", run_gamma),
             ("--td", td_states.is_some()),
@@ -4869,11 +5101,13 @@ fn run(args: Vec<String>) -> crate::Result<()> {
             ("--phonon-thermo", phonon_thermo.is_some()),
             ("--static-dielectric", static_dielectric.is_some()),
             ("--dielectric-tensor", dielectric_tensor.is_some()),
+            ("--quantum-metric", quantum_metric.is_some()),
             ("--born-charges", born_charges.is_some()),
             ("--berry-polarization", berry_polarization.is_some()),
             ("--piezo", piezo.is_some()),
             ("--hyperfine", run_hyperfine),
             ("--magnetizability", run_magnetizability),
+            ("--magnetizability-gradient", run_magnetizability_gradient),
             ("--hypermagnetizability", run_hypermagnetizability),
             ("--vcd", run_vcd),
             ("--nmr-shielding", run_nmr_shielding),
@@ -4982,6 +5216,13 @@ fn run(args: Vec<String>) -> crate::Result<()> {
             )));
         }
     }
+    if cpcmx_mode.as_deref() == Some("post-scf") {
+        let read: Vec<&str> =
+            CONDUCTOR_PROPERTIES.iter().copied().filter(|flag| given.iter().any(|g| g == flag)).collect();
+        if !read.is_empty() {
+            println!("{}", crate::solvation::restoring_strength::conductor_note(&read.join(", ")));
+        }
+    }
     let calculator = {
         let mut calc_options = crate::CalculationOptions::default();
         calc_options.electric_field = electric_field;
@@ -4990,6 +5231,7 @@ fn run(args: Vec<String>) -> crate::Result<()> {
     };
     let mut orbital_analysis: Option<crate::OrbitalAnalysis> = None;
     let mut stress_output: Option<[[f64; 3]; 3]> = None;
+    let mut nn_stress_point: Option<crate::nn::ConsistentPoint> = None;
     // Slab / chain only: the post-SCF stack-electrostatics report (what the
     // 3D Ewald sum over the padded cell adds, and the gate it passed).
     let mut stack_report: Option<String> = None;
@@ -5022,6 +5264,19 @@ fn run(args: Vec<String>) -> crate::Result<()> {
             options.scf.mixer = Some(value);
         }
         options.force_unrestricted = force_unrestricted;
+        options.settle_degenerate_shell = !keep_degenerate_state;
+        if let Some(check) = saddle_check {
+            options.saddle_check = check;
+        }
+        options.descend_saddle = descend_saddle;
+        if keep_degenerate_state {
+            // Say so: on a molecule with no degenerate shell the flag changes
+            // nothing, and a silent flag reads as one that was not taken.
+            println!(
+                "degenerate shell     = kept as the SCF leaves it (--keep-degenerate-state; \
+                 no settling to the lowest state)"
+            );
+        }
         if (run_hessian || run_ir || run_raman || run_vcd) && !hessian_numerical {
             crate::hessian::apply_periodic_hessian_reference_mixer(&molecule, &mut options);
         }
@@ -5220,6 +5475,7 @@ fn run(args: Vec<String>) -> crate::Result<()> {
         if kpoint_grid.is_some_and(|grid| grid != [1, 1, 1]) {
             for (flag, requested) in [
                 ("--phonons", run_phonons.is_some()),
+                ("--exafs-qgrid", exafs_qgrid.is_some()),
                 ("--gruneisen", run_gruneisen.is_some()),
                 ("--phonon-thermo", phonon_thermo.is_some()),
                 ("--qha", qha.is_some()),
@@ -5229,6 +5485,7 @@ fn run(args: Vec<String>) -> crate::Result<()> {
                 ("--static-dielectric", static_dielectric.is_some()),
                 ("--crystal-ir", crystal_ir.is_some()),
                 ("--dielectric-tensor", dielectric_tensor.is_some()),
+                ("--quantum-metric", quantum_metric.is_some()),
                 ("--dielectric-q", dielectric_q.is_some()),
                 ("--born-charges", born_charges.is_some()),
                 ("--berry-polarization", berry_polarization.is_some()),
@@ -5254,8 +5511,10 @@ fn run(args: Vec<String>) -> crate::Result<()> {
                 }
             }
         }
-        let periodic_gks_input = (gks.order.is_some() && molecule.cell().is_some())
-            .then(|| molecule.clone());
+        let periodic_roks_input =
+            (roks.enabled && molecule.cell().is_some()).then(|| molecule.clone());
+        let periodic_gks_input =
+            (gks.order.is_some() && molecule.cell().is_some()).then(|| molecule.clone());
         if gks.orbital_magnetization && periodic_gks_input.is_none() {
             return Err(crate::GxtbError::InvalidInput(
                 "--gks-orbital-magnetization needs a periodic cell".into(),
@@ -5283,7 +5542,7 @@ fn run(args: Vec<String>) -> crate::Result<()> {
             }
             options.kpoint_grid = Some(grid);
             options.reduce_kpoints_by_time_reversal = reduce_kpoints;
-            if periodic_gks_input.is_none() {
+            if periodic_gks_input.is_none() && periodic_roks_input.is_none() {
                 println!(
                 "kpoints: Γ-centered {}x{}x{} (BvK supercell engine; energies are per \
                  supercell = {} primitive cells)",
@@ -5425,12 +5684,36 @@ fn run(args: Vec<String>) -> crate::Result<()> {
         }
         if let Some(primitive) = periodic_gks_input {
             const GKS_CONTROLS: &[&str] = &[
-                "--gks", "--gks-gradient", "--gks-hessian", "--gks-spin", "--gks-spin-weights",
-                "--gks-orbital-magnetization", "--gks-orbital-mu",
-                "--gks-soc", "--soc-zeta", "--soc-model", "--params", "--set-param", "--scale-term",
-                "--charge", "--multiplicity", "--uhf", "--bohr", "--angstrom", "--kpoints", "--pbc",
-                "--etemp", "--scf-max-cycles", "--scf-energy-tol", "--scf-density-tol",
-                "--scf-residual-tol", "--scf-verbose", "--mixer", "--unrestricted",
+                "--gks",
+                "--gks-gradient",
+                "--gks-hessian",
+                "--gks-spin",
+                "--gks-spin-weights",
+                "--gks-stress",
+                "--gks-follow-instabilities",
+                "--gks-orbital-magnetization",
+                "--gks-orbital-mu",
+                "--gks-soc",
+                "--soc-zeta",
+                "--soc-model",
+                "--params",
+                "--set-param",
+                "--scale-term",
+                "--charge",
+                "--multiplicity",
+                "--uhf",
+                "--bohr",
+                "--angstrom",
+                "--kpoints",
+                "--pbc",
+                "--etemp",
+                "--scf-max-cycles",
+                "--scf-energy-tol",
+                "--scf-density-tol",
+                "--scf-residual-tol",
+                "--scf-verbose",
+                "--mixer",
+                "--unrestricted",
             ];
             if let Some(flag) = given.iter().find(|flag| !GKS_CONTROLS.contains(&flag.as_str())) {
                 return Err(crate::GxtbError::InvalidInput(format!(
@@ -5441,6 +5724,48 @@ fn run(args: Vec<String>) -> crate::Result<()> {
             crate::profiler::print_profile_report();
             return Ok(());
         }
+        // The k-point SCF below runs restricted or unrestricted, and nothing
+        // there reads the restricted open-shell torus: its report is a run of its own.
+        if let Some(primitive) = periodic_roks_input
+            .as_ref()
+            .filter(|_| kpoint_grid.is_some_and(|grid| grid != [1, 1, 1]))
+        {
+            const ROKS_CONTROLS: &[&str] = &[
+                "--roks",
+                "--roks-hessian",
+                "--roks-stress",
+                "--params",
+                "--set-param",
+                "--scale-term",
+                "--charge",
+                "--multiplicity",
+                "--uhf",
+                "--bohr",
+                "--angstrom",
+                "--kpoints",
+                "--pbc",
+                "--etemp",
+                "--scf-max-cycles",
+                "--scf-energy-tol",
+                "--scf-density-tol",
+                "--scf-residual-tol",
+                "--scf-verbose",
+                "--mixer",
+                "--unrestricted",
+            ];
+            if let Some(flag) = given
+                .iter()
+                .find(|flag| !ROKS_CONTROLS.contains(&flag.as_str()))
+            {
+                return Err(crate::GxtbError::InvalidInput(format!(
+                    "--roks on a k mesh cannot combine with {flag}: that option does not consume \
+                     the restricted open-shell Bloch state"
+                )));
+            }
+            roks.report(&calculator, &molecule, Some(primitive), &options, None)?;
+            crate::profiler::print_profile_report();
+            return Ok(());
+        }
         if let Some(path) = &nn_model_path {
             // Refused here as well as inside the driver, so the user is told
             // before an expensive run rather than after it — and so the reason
@@ -5448,10 +5773,12 @@ fn run(args: Vec<String>) -> crate::Result<()> {
             for (flag, engaged, reason) in [
                 (
                     "--hessian-analytic",
-                    run_hessian && !hessian_numerical && molecule.cell().is_some(),
-                    "under a cell: the NN-xTB analytic Hessian (the network's nuclear second \
-                     derivatives through the SCF-relaxed parameter chain) is molecular in this \
-                     version",
+                    run_hessian
+                        && !hessian_numerical
+                        && molecule.cell().is_some()
+                        && (run_ir || run_raman),
+                    "with --ir or --raman under a cell: these intensities are molecular \
+                     (--crystal-ir is the infrared response of a cell)",
                 ),
                 (
                     "--dc",
@@ -5460,10 +5787,16 @@ fn run(args: Vec<String>) -> crate::Result<()> {
                      validated",
                 ),
                 (
-                    "--anharm",
-                    run_anharmonic,
-                    "it needs the third and fourth nuclear derivatives of the NN-xTB energy, \
-                     which are not implemented (the analytic NN-xTB Hessian is)",
+                    "--magnetizability-gradient",
+                    run_magnetizability_gradient,
+                    "the shifts of the network change with the geometry, and this derivative \
+                     holds them fixed",
+                ),
+                (
+                    "--mrsf-state / --mrsf-hessian",
+                    mrsf_state.is_some() || mrsf_hessian.is_some(),
+                    "the shifts of the network change with the geometry, and the MRSF \
+                     derivatives at fixed shifts would leave that part out",
                 ),
                 (
                     "--molden",
@@ -5471,13 +5804,6 @@ fn run(args: Vec<String>) -> crate::Result<()> {
                     "the exported basis rebuild does not thread the NN parameter shifts \
                      yet, so the written wavefunction would refer to a different basis \
                      than the SCF used",
-                ),
-                (
-                    "--hessian-numerical",
-                    run_hessian && hessian_numerical,
-                    "the numerical Hessian differentiates FIXED-SHIFT gradients, which do \
-                     not integrate the NN energy; the consistent-force FD Hessian is the \
-                     deferred NN x property integration",
                 ),
                 (
                     "--td-state",
@@ -5493,20 +5819,6 @@ fn run(args: Vec<String>) -> crate::Result<()> {
                      same run reports, and its excited-state frequencies need the \
                      excited-state PES, not the ground-state one",
                 ),
-                (
-                    "--ir",
-                    run_ir,
-                    "IR needs the nuclear derivative of the dipole, including the geometry \
-                     dependence of the learned parameter shifts in the atomic polar tensor",
-                ),
-                (
-                    "--raman",
-                    run_raman,
-                    "dalpha/dR under --nn would omit the d(shift)/dR chain on both \
-                     routes: the analytic response solve does not carry it, and the \
-                     displaced-polarizability fallback would disagree with the \
-                     consistent forces the same run reports",
-                ),
             ] {
                 if engaged {
                     return Err(crate::GxtbError::InvalidInput(format!(
@@ -5517,11 +5829,19 @@ fn run(args: Vec<String>) -> crate::Result<()> {
             let model = crate::nn::load_model(path)?;
             let prepared = crate::nn::prepare_forward(&model, &molecule)?;
             let shifts = prepared.shifts().clone();
-            options.nn_shifts = Some(shifts.clone());
+            // Shifts that follow the structure: a route that moves the atoms or
+            // the cell predicts again at every one of them, a derivative
+            // carries the network's own, and one that does not carry it is
+            // refused.
+            options.nn_shifts = Some(std::sync::Arc::new(
+                crate::nn::NnParameterShifts::following(
+                    std::sync::Arc::new(model.clone()),
+                    &molecule,
+                )?,
+            ));
             nn_prepared = Some(prepared);
             nn_model_loaded = Some(model);
             let model = nn_model_loaded.as_ref().expect("just stored");
-            let uncovered = crate::nn::uncovered_atoms(model, &molecule);
             println!(
                 "nn: {} — [EXPERIMENTAL] MACE, {} layers, lmax {}, correlation {}, {} channels, \
                  cutoff {:.2} A; max |raw shift| {:.3e}",
@@ -5533,14 +5853,15 @@ fn run(args: Vec<String>) -> crate::Result<()> {
                 model.architecture.cutoff / crate::nn::model::ANGSTROM_TO_BOHR,
                 shifts.max_abs()
             );
-            if !uncovered.is_empty() {
-                println!(
-                    "nn: warning — {} of {} atoms are of elements this checkpoint was not \
-                     trained on and fall back to baseline g-xTB: {:?}",
-                    uncovered.len(),
-                    molecule.len(),
-                    uncovered
-                );
+            let elements: Vec<u8> = molecule.atoms().iter().map(|a| a.atomic_number).collect();
+            if let Some(warning) = crate::nn::coverage_warning(model, &elements) {
+                println!("nn: warning — {warning}");
+            }
+            let environment = ["--alpb", "--cpcmx", "--efield"]
+                .iter()
+                .any(|flag| given.iter().any(|seen| seen == flag));
+            for line in crate::nn::unverified::warnings_of_flags(&given, environment) {
+                println!("{line}");
             }
             if model.has_global_heads() {
                 if model.global_heads_active(&molecule) {
@@ -5560,10 +5881,17 @@ fn run(args: Vec<String>) -> crate::Result<()> {
                     );
                 }
             }
+            if model.has_density_head() {
+                println!(
+                    "nn: density head active: a correction of at most {:.0} kcal/mol per atom \
+                     that reads the atomic charges and spin moments of the SCF",
+                    crate::nn::density::DENSITY_BOUND * 627.50947428
+                );
+            }
             println!(
                 "nn: forces are CONSISTENT with the NN energy — the (dE/dDp)(dDp/dR) chain \
-                 is assembled from the analytic parameter slopes of the same converged state \
-                 and the network's position VJP (no extra SCF)."
+                 is assembled from the parameter slopes of the same converged state and the \
+                 network's position VJP (no extra SCF)."
             );
         }
         // DIVIDE-AND-CONQUER x everything else, validated HERE — ahead of every
@@ -5619,6 +5947,7 @@ fn run(args: Vec<String>) -> crate::Result<()> {
                 ("--response-save", response_save.is_some()),
                 ("--polarizability", run_polarizability),
                 ("--alpha-omega", alpha_omegas.is_some()),
+                ("--lanczos-spectrum", lanczos.path.is_some()),
                 ("--beta", run_beta),
                 ("--gamma", run_gamma),
                 ("--td", td_states.is_some()),
@@ -5630,6 +5959,7 @@ fn run(args: Vec<String>) -> crate::Result<()> {
                 ("--vibronic-absorption", absorption.path.is_some()),
                 ("--hall-conductivity", hall.geometry.is_some()),
                 ("--magnetizability", run_magnetizability),
+                ("--magnetizability-gradient", run_magnetizability_gradient),
                 ("--hypermagnetizability", run_hypermagnetizability),
                 ("--vcd", run_vcd),
                 ("--mcd", run_mcd),
@@ -5704,6 +6034,7 @@ fn run(args: Vec<String>) -> crate::Result<()> {
                 ("--phonon-thermo", phonon_thermo.is_some()),
                 ("--static-dielectric", static_dielectric.is_some()),
                 ("--dielectric-tensor", dielectric_tensor.is_some()),
+                ("--quantum-metric", quantum_metric.is_some()),
                 ("--born-charges", born_charges.is_some()),
                 ("--berry-polarization", berry_polarization.is_some()),
                 ("--piezo", piezo.is_some()),
@@ -5811,15 +6142,14 @@ fn run(args: Vec<String>) -> crate::Result<()> {
         if molecule.cell().is_some() {
             for (flag, requested) in [
                 ("--anharm-intensities", anharm_intensities),
-                ("--opt-excited", opt_excited.is_some()),
                 ("--fc-spectrum", fc_spectrum.is_some()),
                 ("--vibronic-absorption", absorption.path.is_some()),
             ] {
                 if requested {
                     return Err(crate::GxtbError::InvalidInput(format!(
                         "{flag} is molecular-only: the anharmonic intensities differentiate \
-                         the molecular property surfaces, and the excited-state gradient / \
-                         Hessian behind the vibronic band are molecular (periodic excited states)"
+                         the molecular property surfaces, and the vibronic band is built from \
+                         the normal modes of an isolated molecule"
                     )));
                 }
             }
@@ -5891,6 +6221,7 @@ fn run(args: Vec<String>) -> crate::Result<()> {
                 beta_process.as_deref(),
                 beta_omegas.as_deref(),
                 beta_damping,
+                time_odd_exchange,
             )?
         } else {
             None
@@ -5917,6 +6248,7 @@ fn run(args: Vec<String>) -> crate::Result<()> {
                 gamma_process.as_deref(),
                 gamma_omega,
                 gamma_damping,
+                time_odd_exchange,
             )?)
         } else {
             None
@@ -5941,6 +6273,7 @@ fn run(args: Vec<String>) -> crate::Result<()> {
             ("--exafs-scattering", exafs_scattering.is_some()),
             ("--exafs-save", exafs_save.is_some()),
             ("--exafs-sigma2", exafs_sigma2.is_some()),
+            ("--exafs-qgrid", exafs_qgrid.is_some()),
         ] {
             if requested && !run_exafs {
                 return Err(crate::GxtbError::InvalidInput(format!(
@@ -5962,11 +6295,12 @@ fn run(args: Vec<String>) -> crate::Result<()> {
                 exafs_window,
                 exafs_temperature,
                 exafs_sigma2.clone(),
+                exafs_qgrid,
             )?;
             let save = exafs_save
                 .clone()
                 .unwrap_or_else(|| xyz.with_extension("exafs.dat"));
-            Some((exafs_options, exafs_tables, save))
+            Some((exafs_options, exafs_tables, exafs_qgrid, save))
         } else {
             None
         };
@@ -5985,6 +6319,7 @@ fn run(args: Vec<String>) -> crate::Result<()> {
             if let Some(n) = stability_max_descents {
                 stabilize_options.max_descents = n;
             }
+            stabilize_options.follow_external = stability_follow_external;
             let (report, stabilized) = crate::response::stability::stabilize(
                 &calculator,
                 &molecule,
@@ -6054,6 +6389,16 @@ fn run(args: Vec<String>) -> crate::Result<()> {
                 // on fixed-shift forces would descend a surface that is not
                 // the reported energy. Cost: 2 x shift slots extra SCF
                 // solves per optimization step.
+                Some(model) if roks.enabled => {
+                    let (_, gradient, _, _) = crate::nn::consistent_roks_calculate(
+                        &calculator,
+                        model,
+                        trial,
+                        optimize_scf.clone(),
+                        1.0e-9,
+                    )?;
+                    Ok((gradient.energy_total, gradient.gradient))
+                }
                 Some(model) => {
                     let (result, _state, _shifts, _largest) = crate::nn::consistent_calculate(
                         &calculator,
@@ -6061,12 +6406,15 @@ fn run(args: Vec<String>) -> crate::Result<()> {
                         trial,
                         optimize_scf.clone(),
                     )?;
-                    Ok((result.energy.total(), result.gradient.clone()))
+                    Ok((result.energy.free_energy(), result.gradient.clone()))
                 }
                 // RO-g-xTB: the ROKS energy and its analytic gradient
                 // (MRSF the ROKS gradient), so the optimizer descends the surface
                 // `--roks` reports.
-                None if run_roks => {
+                None if gks.order.is_some() => {
+                    gks.surface(&calculator, trial, &optimize_scf, soc_zeta_model.as_ref())
+                }
+                None if roks.enabled => {
                     let (_, gradient) = crate::integrals::restricted_open_shell_gradient(
                         &calculator,
                         trial,
@@ -6084,7 +6432,7 @@ fn run(args: Vec<String>) -> crate::Result<()> {
                     }
                     let result =
                         calculator.calculate_with_generated_scf(trial, optimize_scf.clone())?;
-                    Ok((result.energy.total(), result.gradient.clone()))
+                    Ok((result.energy.free_energy(), result.gradient.clone()))
                 }
             };
             let observer =
@@ -6208,6 +6556,7 @@ fn run(args: Vec<String>) -> crate::Result<()> {
                     crate::TdSpin::Singlet
                 },
                 tolerance: td_tolerance.unwrap_or(crate::TdOptions::default().tolerance),
+                include_antisym_exchange: time_odd_exchange,
                 ..crate::TdOptions::default()
             };
             let excited_options =
@@ -6302,6 +6651,7 @@ fn run(args: Vec<String>) -> crate::Result<()> {
                     crate::TdSpin::Singlet
                 },
                 tolerance: td_tolerance.unwrap_or(crate::TdOptions::default().tolerance),
+                include_antisym_exchange: time_odd_exchange,
                 ..crate::TdOptions::default()
             };
             report_franck_condon(
@@ -6357,7 +6707,9 @@ fn run(args: Vec<String>) -> crate::Result<()> {
                 cell_factor: None,
                 electronic_kt: options.resolved_electronic_kt(),
             };
-            let optimize_scf = options.clone();
+            let mut optimize_scf = options.clone();
+            // Predicted again at every trial cell.
+            optimize_scf.nn_shifts = None;
             let periodic_scf = std::cell::RefCell::new(
                 crate::calculator::periodic_optimizer::PeriodicScfEvaluator::new(
                     &calculator,
@@ -6371,7 +6723,25 @@ fn run(args: Vec<String>) -> crate::Result<()> {
             let optimized = crate::optimizer::optimize_periodic_variable_cell_with_observer(
                 &molecule,
                 &opt_options,
-                |trial| periodic_scf.borrow_mut().evaluate(trial, true),
+                |trial| match nn_model_loaded.as_ref() {
+                    Some(model) => {
+                        let point = crate::nn::consistent_periodic_calculate(
+                            &calculator,
+                            model,
+                            trial,
+                            optimize_scf.clone(),
+                        )?;
+                        let stress = point.stress.ok_or_else(|| {
+                            crate::GxtbError::InvalidInput("no NN-xTB stress".to_string())
+                        })?;
+                        Ok((
+                            point.result.energy.free_energy(),
+                            point.result.gradient,
+                            stress,
+                        ))
+                    }
+                    None => periodic_scf.borrow_mut().evaluate(trial, true),
+                },
                 |iteration, trial, gradient| {
                     periodic_scf.borrow_mut().accept_latest();
                     if let Some(writer) = &mut cell_trajectory {
@@ -6419,6 +6789,12 @@ fn run(args: Vec<String>) -> crate::Result<()> {
                 opt_path.display()
             );
             molecule = optimized.molecule;
+            // As after --opt: the installed shifts belong to the input cell.
+            if let Some(model) = &nn_model_loaded {
+                let prepared = crate::nn::prepare_forward(model, &molecule)?;
+                options.nn_shifts = Some(prepared.shifts().clone());
+                nn_prepared = Some(prepared);
+            }
         }
         // Validated above, on the command line; the geometry checks run
         // again inside, on whatever geometry the relaxations left behind,
@@ -6444,13 +6820,14 @@ fn run(args: Vec<String>) -> crate::Result<()> {
                 std::fs::write(path, output)?;
             }
         }
-        if let Some((exafs_options, exafs_tables, exafs_path)) = &exafs_request {
+        if let Some((exafs_options, exafs_tables, exafs_qgrid, exafs_path)) = &exafs_request {
             report_exafs(
                 &calculator,
                 &molecule,
                 &options,
                 exafs_options,
                 exafs_tables,
+                *exafs_qgrid,
                 exafs_path,
             )?;
         }
@@ -6470,14 +6847,38 @@ fn run(args: Vec<String>) -> crate::Result<()> {
             }
             let mut stress_scf = options.clone();
             stress_scf.include_derivative_buffers = false;
-            // Analytic stress (single SCF) for closed shells, FD fallback for open
-            // shells — see `periodic_stress`.
-            stress_output = Some(crate::periodic_stress(
-                &calculator,
-                &molecule,
-                &stress_scf,
-                1.0e-4,
-            )?);
+            // Under a model the stress differentiates the NN energy, shifts
+            // and all; otherwise the analytic stress (single SCF) for closed
+            // shells and the FD fallback for open shells — see
+            // `periodic_stress`.
+            let consistent_point =
+                options.include_derivative_buffers && molecule.spin_multiplicity() == 1;
+            stress_output = Some(match nn_model_loaded.as_ref() {
+                // The single point below needs the forces of the same
+                // calculation, so it takes this one.
+                Some(model) if consistent_point => {
+                    stress_scf.nn_shifts = None;
+                    let point = crate::nn::consistent_periodic_calculate(
+                        &calculator,
+                        model,
+                        &molecule,
+                        stress_scf,
+                    )?;
+                    let stress = point.stress.ok_or_else(|| {
+                        crate::GxtbError::InvalidInput("no NN-xTB stress".to_string())
+                    })?;
+                    nn_stress_point = Some(point);
+                    stress
+                }
+                Some(model) => crate::nn::consistent_periodic_stress(
+                    &calculator,
+                    model,
+                    &molecule,
+                    &stress_scf,
+                    1.0e-4,
+                )?,
+                None => crate::periodic_stress(&calculator, &molecule, &stress_scf, 1.0e-4)?,
+            });
         }
         // Cross-flag validation for the elastic / higher-order / cubic-FC
         // family, placed BEFORE the first consumer below — the band path's
@@ -7001,6 +7402,20 @@ fn run(args: Vec<String>) -> crate::Result<()> {
             )?;
         }
         // Spectrum/tensor outputs imply their computation.
+        if let Some(diffuse) = &diffuse {
+            // Refuse before the Hessian rather than after it.
+            if nn_model_loaded.is_some() {
+                if run_raman {
+                    return Err(crate::GxtbError::InvalidInput(
+                        "--raman with --diffuse does not take --nn: the derivative leaves out how \
+                         the network shifts move with the structure"
+                            .to_string(),
+                    ));
+                }
+                println!("note: --diffuse with --nn takes the ground state of the network model");
+            }
+            crate::response::diffuse::applies(&molecule, &options, &diffuse.parameters)?;
+        }
         if (run_ir || run_raman) && molecule.cell().is_some() {
             return Err(crate::GxtbError::InvalidInput(
                 "--ir/--raman are molecular-only: IR intensities and Raman activities \
@@ -7040,14 +7455,6 @@ fn run(args: Vec<String>) -> crate::Result<()> {
                  no periodic images)"
                     .to_string(),
             ));
-        }
-        // Fronted copy of the library's own refusal
-        // (shielding::periodic_nmr_deferral, same wording) so a periodic
-        // input fails HERE, before the periodic SCF it would otherwise pay
-        // for first. A typed deferral (not molecular-only InvalidInput) because
-        // periodic NMR is specified deferred work: the converse NMR.
-        if run_nmr_shielding && molecule.cell().is_some() {
-            return Err(crate::magnetic::shielding::periodic_nmr_deferral());
         }
         // Band-path cross-flag validation, BEFORE any SCF is paid for.
         if phonons_band.is_some() && run_phonons.is_none() {
@@ -7115,6 +7522,35 @@ fn run(args: Vec<String>) -> crate::Result<()> {
                 // network's exact nuclear Jacobian and Hessian carried through
                 // the SCF-relaxed parameter chain (nn::hessian). The fixed-shift
                 // Hessian would describe a surface the run does not report.
+                crate::HessianMethod::Analytic
+                    if nn_model_loaded.as_ref().is_some_and(|model| {
+                        model.has_density_head()
+                            || molecule.cell().is_some()
+                            || !matches!(
+                                options.reference_class_for(&molecule),
+                                crate::integrals::ReferenceClass::Restricted
+                            )
+                    }) =>
+                {
+                    let model = nn_model_loaded.as_ref().expect("checked");
+                    let mut base = options.clone();
+                    base.nn_shifts = None;
+                    let started = std::time::Instant::now();
+                    let report = crate::nn::consistent_hessian(
+                        &calculator,
+                        model,
+                        &molecule,
+                        &base,
+                        &crate::response::ResponseSolverConfig::default(),
+                    )?;
+                    println!(
+                        "nn: analytic NN-xTB Hessian (full 3N x 3N, network chain included): \
+                         {:.1} s, antisymmetry before symmetrization {:.2e} Eh/bohr^2",
+                        started.elapsed().as_secs_f64(),
+                        report.antisymmetry
+                    );
+                    report
+                }
                 crate::HessianMethod::Analytic if nn_model_loaded.is_some() => {
                     let model = nn_model_loaded.as_ref().expect("checked");
                     let mut base = options.clone();
@@ -7282,26 +7718,46 @@ fn run(args: Vec<String>) -> crate::Result<()> {
                 let mut vib_options = crate::VibrationalOptions {
                     ir: run_ir,
                     raman: run_raman,
+                    diffuse: diffuse.clone().filter(|_| run_raman),
                     ..Default::default()
                 };
                 vib_options.hessian.method = method;
                 if let Some(step) = vib_step {
                     vib_options.step_bohr = step;
                 }
-                let vib = crate::vibrational::vibrational_analysis_from_hessian_report_with_cache(
-                    &calculator,
-                    &molecule,
-                    &options,
-                    &vib_options,
-                    hessian_report,
-                    geometry_cache.as_mut(),
-                    &crate::response::ResponseSolverConfig::default(),
-                )?;
+                let solver = crate::response::ResponseSolverConfig::default();
+                let vib = match nn_model_loaded.as_ref() {
+                    // The property derivatives of the NN-xTB density, the
+                    // shifts predicted again at every displaced geometry.
+                    Some(model) => crate::nn::consistent_vibrational_analysis_from_report(
+                        &calculator,
+                        model,
+                        &molecule,
+                        &options,
+                        &vib_options,
+                        &solver,
+                        hessian_report,
+                    )?,
+                    None => {
+                        crate::vibrational::vibrational_analysis_from_hessian_report_with_cache(
+                            &calculator,
+                            &molecule,
+                            &options,
+                            &vib_options,
+                            hessian_report,
+                            geometry_cache.as_mut(),
+                            &solver,
+                        )?
+                    }
+                };
                 print_vibrational_table(&vib);
                 if let Some(source) = vib.apt_provenance {
                     println!("APT (dmu/dR) provenance: {source:?}");
                 }
                 if let Some(source) = vib.dalpha_dr_provenance {
+                    if diffuse.is_some() {
+                        println!("Raman (dalpha/dR) with diffuse functions");
+                    }
                     println!("Raman (dalpha/dR) provenance: {source:?}");
                 }
                 if let Some(path) = &ir_spectrum {
@@ -7380,10 +7836,11 @@ fn run(args: Vec<String>) -> crate::Result<()> {
         // `generate_scf_state` + `calculate` under a comment claiming it was
         // "identical to calculate_with_generated_scf"; it had drifted, and the
         // electronic entropy the library computes never reached this report.
+        let reads_families = multipole_gradient.is_some() || run_magnetizability_gradient;
         let (result, mut generated) = match nn_model_loaded.as_ref() {
             // Under a model the gradient is corrected by the (dE/dDp)(dDp/dR)
             // chain, so what the report prints integrates the energy it prints.
-            Some(_) if !options.include_derivative_buffers && multipole_gradient.is_none() => {
+            Some(_) if !options.include_derivative_buffers && !reads_families => {
                 calculator.calculate_with_generated_state(&molecule, options.clone())?
             }
             Some(model) => {
@@ -7392,7 +7849,9 @@ fn run(args: Vec<String>) -> crate::Result<()> {
                 // As the plain branch below: the multipole gradient reads the
                 // `3N` families from THIS state, so it keeps the materialized
                 // route; everything else streams when it can.
-                let (result, state, _, largest) = if multipole_gradient.is_some() {
+                let (result, state, _, largest) = if let Some(point) = nn_stress_point.take() {
+                    (point.result, point.state, point.shifts, point.chain_max)
+                } else if reads_families {
                     crate::nn::consistent_calculate_materialized(
                         &calculator,
                         model,
@@ -7415,12 +7874,12 @@ fn run(args: Vec<String>) -> crate::Result<()> {
                 // design §12 (response caching and streaming (iv)), decision: an eligible molecular
                 // gradient takes the streamed route. The state it returns has
                 // no `3N` derivative families, which every report below reads
-                // only through its own SCF — except the multipole gradient,
-                // which reads them from THIS state and keeps the materialized
-                // route. Only this call's copy of the options is streamed: the
+                // only through its own SCF — except the multipole and the
+                // magnetizability gradient, which read them from THIS state
+                // and keep the materialized route. Only this call's copy of the options is streamed: the
                 // reports that run their own SCF take `options` unchanged.
                 let mut single_point = options.clone();
-                if multipole_gradient.is_none()
+                if !reads_families
                     && crate::calculator::streams_by_default(&molecule, &options)
                 {
                     single_point.derivative_streaming = true;
@@ -7429,10 +7888,19 @@ fn run(args: Vec<String>) -> crate::Result<()> {
             }
         };
         if let Some(request) = &floquet_options {
-            let model = crate::floquet::FrozenFloquetModel::from_state(
-                &calculator, &molecule, &options, &generated,
-            )?;
-            floquet::print_spectrum(&model.solve(request)?);
+            // An unrestricted reference solves one frozen Sambe problem per
+            // spin channel; a restricted singlet keeps the restricted model.
+            if generated.unrestricted_scf.is_some() {
+                let model = crate::floquet::UnrestrictedFloquetModel::from_state(
+                    &calculator, &molecule, &options, &generated,
+                )?;
+                floquet::print_unrestricted_spectrum(&model.solve(request)?);
+            } else {
+                let model = crate::floquet::FrozenFloquetModel::from_state(
+                    &calculator, &molecule, &options, &generated,
+                )?;
+                floquet::print_spectrum(&model.solve(request)?);
+            }
         }
         if let Some((report, stabilized_energy)) = &stabilization
             && !report.descents.is_empty()
@@ -7461,6 +7929,13 @@ fn run(args: Vec<String>) -> crate::Result<()> {
             let (origin, lines) = molecular_multipole_lines(&generated, multipole_rank)?;
             multipole_origin = origin;
             multipole_lines = lines;
+            if crate::solvation::cpcmx_post::requested(&options) {
+                multipole_lines.push(
+                    "multipole_density = conductor SCF (dipole_au alone includes the response of \
+                     the post-SCF free energy)"
+                        .into(),
+                );
+            }
         }
         let orbital_report = crate::output::orbitals::orbital_report_for_run(
             &generated.electronic_state,
@@ -7774,6 +8249,40 @@ fn run(args: Vec<String>) -> crate::Result<()> {
         if run_eos {
             report_equation_of_state(&calculator, &molecule, &options)?;
         }
+        if let Some(spec) = &mixed_derivatives_spec {
+            let request = crate::response::slot_spec::parse_request(spec, molecule.len(), None)?;
+            let result = crate::response::slot_spec::mixed_derivatives(
+                &calculator,
+                &molecule,
+                &options,
+                &crate::response::cubic_force::AnalyticCubicOptions::default(),
+                &crate::response::quartic_force::AnalyticQuarticOptions::default(),
+                &request,
+            )?;
+            println!();
+            println!(
+                "mixed analytic derivatives (slots: c = Cartesian coordinate in bohr, e = \
+                 engineering Voigt strain, f = field in au; values in Eh per unit of each slot)"
+            );
+            for (tuple, value) in result.tuples.iter().zip(&result.values) {
+                let label: Vec<String> = tuple
+                    .iter()
+                    .map(|slot| crate::response::slot_spec::slot_token(*slot, 'c'))
+                    .collect();
+                println!("  [{}]  {value:+.10e}", label.join(" "));
+            }
+            println!(
+                "  leg solves {}, pair solves {}, converged {}, max residual {:.3e}, provenance {:?}",
+                result.leg_solves,
+                result.pair_solves,
+                result.converged,
+                result.max_residual,
+                result.provenance
+            );
+            for warning in &result.warnings {
+                println!("  {warning}");
+            }
+        }
         if let Some(replication) = quartic_fc {
             let route = match quartic_fc_route.as_deref() {
                 Some("hessian-differences") => {
@@ -7810,6 +8319,20 @@ fn run(args: Vec<String>) -> crate::Result<()> {
                 replication,
                 dielectric_tensor_save.as_deref(),
             )?;
+        }
+        if let Some(replication) = quantum_metric {
+            let report = crate::dfpt::quantum_metric::quantum_metric_report(
+                &calculator,
+                &molecule,
+                &options,
+                replication,
+            )?;
+            for line in &report.messages {
+                println!("{line}");
+            }
+            if let Some(path) = &quantum_metric_save {
+                write_quantum_metric(path, &report)?;
+            }
         }
         if let Some(replication) = periodic_beta {
             report_periodic_beta(&calculator, &molecule, &options, replication)?;
@@ -8083,7 +8606,6 @@ fn run(args: Vec<String>) -> crate::Result<()> {
                 &molecule,
                 &options,
                 Some(prefix.as_path()),
-                nn_model_loaded.is_some(),
             )?;
             for line in &report.messages {
                 println!("{line}");
@@ -8170,17 +8692,10 @@ fn run(args: Vec<String>) -> crate::Result<()> {
             )?;
         }
         if let Some(n_states) = td_states {
-            // Periodic (Γ-BvK) TD works (velocity gauge), but the analytic
-            // excited-state GRADIENT and the length-gauge spectrum are
-            // molecular-only — the position operator is ill-defined under PBC.
+            // Periodic (Γ-BvK) TD, its gradient and its Hessian run in the
+            // velocity gauge; the length-gauge spectrum is molecular-only —
+            // the position operator is ill-defined under PBC.
             if molecule.cell().is_some() {
-                if td_gradient_state.is_some() {
-                    // The LIBRARY's typed refusal, fronted here so it arrives
-                    // before any SCF is paid for (a review finding 1:
-                    // this used to be the CLI's own string, and the library
-                    // had no guard at all).
-                    return Err(crate::response::gradient::periodic_excited_gradient_deferral());
-                }
                 if td_spectrum.is_some() {
                     return Err(crate::GxtbError::InvalidInput(
                         "--td-spectrum uses the length-gauge oscillator strength, which is \
@@ -8194,11 +8709,6 @@ fn run(args: Vec<String>) -> crate::Result<()> {
                     // here so the message arrives before the TD solve rather
                     // than after it.
                     return Err(crate::magnetic::ecd::periodic_refusal());
-                }
-                if td_hessian_state.is_some() {
-                    // The library's own typed, stage-named refusal, fronted
-                    // here so the message arrives before any SCF is paid for.
-                    return Err(crate::response::excited_hessian::periodic_td_hessian_refusal());
                 }
                 println!(
                     "note: periodic TD — length-gauge transition dipoles/f are zero (position \
@@ -8240,114 +8750,163 @@ fn run(args: Vec<String>) -> crate::Result<()> {
                     crate::TdSpin::Singlet
                 },
                 tolerance: td_tolerance.unwrap_or(crate::TdOptions::default().tolerance),
+                include_antisym_exchange: time_odd_exchange,
                 ..crate::TdOptions::default()
             };
-            let (td_result, excited_gradient) = if let Some(state_index) = td_gradient_state {
-                let (td_result, gradient) = crate::excited_state_gradient(
-                    &calculator,
-                    &molecule,
-                    &options,
-                    &td,
-                    state_index,
-                )?;
-                (td_result, Some((state_index, gradient)))
+            // The other outputs of `--td` were refused with `--diffuse`.
+            if let Some(diffuse) = &diffuse {
+                let (result, gradient) = match td_gradient_state {
+                    Some(state_index) => {
+                        let (result, gradient) =
+                            crate::response::diffuse::diffuse_excited_gradient(
+                                &calculator, &molecule, &options, diffuse, &td, state_index,
+                            )?;
+                        (result, Some((state_index, gradient)))
+                    }
+                    None => (
+                        crate::response::diffuse::diffuse_excitations_from_state(
+                            &mut generated,
+                            diffuse,
+                            &td,
+                            excitation_shifts.as_ref(),
+                        )?,
+                        None,
+                    ),
+                };
+                print_diffuse_excitations(&result, time_odd_exchange, excitation_shifts.is_some());
+                if let Some((state_index, gradient)) = &gradient {
+                    print_excited_gradient(*state_index, gradient);
+                }
+                if let Some(path) = &shift_derivatives {
+                    write_shift_derivatives(path, &result)?;
+                    println!("shift derivatives written to {}", path.display());
+                }
+                if let Some(path) = &td_spectrum {
+                    let sticks: Vec<[f64; 3]> = result
+                        .states
+                        .iter()
+                        .map(|s| [s.omega_ev(), s.wavelength_nm(), s.oscillator_strength])
+                        .collect();
+                    write_td_spectrum(path, &sticks, td_broadening_ev, None)?;
+                    println!("broadened spectrum written to {}", path.display());
+                }
             } else {
-                (
-                    crate::excitations_from_state(&mut generated, &options, &td)?,
-                    None,
-                )
-            };
-            print_td_result(&td_result);
-            if let Some((state_index, gradient)) = &excited_gradient {
-                print_excited_gradient(*state_index, &td_result, gradient);
-            }
-            if let Some(state_index) = td_hessian_state {
-                // The Hessian solves its own SCF + TD inside
-                // `excited_state_hessian` (it needs derivative buffers the
-                // shared `generated` state does not carry), like `--td-state`
-                // does for the gradient. Triplet higher-root requests surface
-                // the library's own typed, stage-named refusal from that call
-                // (every open-shell TDA/RPA root is computed).
-                let hessian = crate::response::excited_hessian::excited_state_hessian(
-                    &calculator,
-                    &molecule,
-                    &options,
-                    &td,
-                    state_index,
-                    &crate::response::ResponseSolverConfig::default(),
-                )?;
-                print_excited_hessian(
-                    state_index, &td_result, &hessian, &molecule, options.electric_field,
-                )?;
-            }
-            // ECD: the rotatory-strength moments must be contracted against
-            // the amplitudes of the state they were SOLVED from — an
-            // independent SCF would be numerically identical but its orbital
-            // PHASES are arbitrary, and a flipped MO phase flips the sign of
-            // every amplitude it touches. The `--td-state` route solves its TD
-            // inside `excited_state_gradient`, on its own SCF state, so the
-            // ECD is solved once more here on `generated` rather than borrowing
-            // amplitudes across two references.
-            let ecd_spectrum = if run_td_ecd {
-                let ecd_options = crate::magnetic::ecd::EcdOptions::default();
-                Some(if excited_gradient.is_some() {
-                    crate::magnetic::ecd::td_ecd_from_state(
-                        &mut generated,
+                let (td_result, excited_gradient) = if let Some(state_index) = td_gradient_state {
+                    let (td_result, gradient) = crate::excited_state_gradient(
+                        &calculator,
+                        &molecule,
                         &options,
                         &td,
-                        &ecd_options,
-                    )?
-                    .1
+                        state_index,
+                    )?;
+                    (td_result, Some((state_index, gradient)))
                 } else {
-                    crate::magnetic::ecd::rotatory_strengths(
-                        &generated,
-                        &td_result,
-                        td.tolerance,
-                        &ecd_options,
-                    )?
-                })
-            } else {
-                None
-            };
-            if let Some(spectrum) = &ecd_spectrum {
-                print_td_ecd(spectrum);
-            }
-            if let (Some(path), Some(spectrum)) = (&ecd_spectrum_file, &ecd_spectrum) {
-                let low = spectrum
-                    .states
-                    .iter()
-                    .map(|s| s.omega_ev)
-                    .fold(f64::INFINITY, f64::min);
-                let high = spectrum
-                    .states
-                    .iter()
-                    .map(|s| s.omega_ev)
-                    .fold(0.0_f64, f64::max);
-                let width = cd_fwhm.unwrap_or(0.4);
-                let range = cd_range.unwrap_or([(low - 8.0 * width).max(0.0), high + 8.0 * width]);
-                let options = crate::magnetic::CdBroadening {
-                    start: range[0],
-                    stop: range[1],
-                    points: cd_points,
-                    fwhm: width,
-                    profile: cd_profile.unwrap_or(crate::magnetic::CdLineShape::Gaussian),
+                    (
+                        crate::excitations_from_state(&mut generated, &options, &td)?,
+                        None,
+                    )
                 };
-                let length = crate::magnetic::broaden_ecd(
-                    spectrum,
-                    crate::magnetic::EcdGauge::Length,
-                    &options,
-                )?;
-                let velocity = crate::magnetic::broaden_ecd(
-                    spectrum,
-                    crate::magnetic::EcdGauge::Velocity,
-                    &options,
-                )?;
-                write_continuous_cd(path, &length, Some(&velocity))?;
-                println!("continuous ECD spectrum written to {}", path.display());
-            }
-            if let Some(path) = &td_spectrum {
-                write_td_spectrum(path, &td_result, td_broadening_ev, ecd_spectrum.as_ref())?;
-                println!("broadened spectrum written to {}", path.display());
+                print_td_result(&td_result);
+                if time_odd_exchange {
+                    println!(
+                        "  time-odd exchange included: A and B hold the exchange in its own index \
+                         order"
+                    );
+                }
+                if let Some((state_index, gradient)) = &excited_gradient {
+                    print_excited_gradient(*state_index, gradient);
+                }
+                if let Some(state_index) = td_hessian_state {
+                    // The Hessian solves its own SCF + TD inside
+                    // `excited_state_hessian` (it needs derivative buffers the
+                    // shared `generated` state does not carry), like `--td-state`
+                    // does for the gradient.
+                    let hessian = crate::response::excited_hessian::excited_state_hessian(
+                        &calculator,
+                        &molecule,
+                        &options,
+                        &td,
+                        state_index,
+                        &crate::response::ResponseSolverConfig::default(),
+                    )?;
+                    print_excited_hessian(
+                        state_index, &td_result, &hessian, &molecule, options.electric_field,
+                    )?;
+                }
+                // ECD: the rotatory-strength moments must be contracted against
+                // the amplitudes of the state they were SOLVED from — an
+                // independent SCF would be numerically identical but its orbital
+                // PHASES are arbitrary, and a flipped MO phase flips the sign of
+                // every amplitude it touches. The `--td-state` route solves its TD
+                // inside `excited_state_gradient`, on its own SCF state, so the
+                // ECD is solved once more here on `generated` rather than borrowing
+                // amplitudes across two references.
+                let ecd_spectrum = if run_td_ecd {
+                    let ecd_options = crate::magnetic::ecd::EcdOptions::default();
+                    Some(if excited_gradient.is_some() {
+                        crate::magnetic::ecd::td_ecd_from_state(
+                            &mut generated,
+                            &options,
+                            &td,
+                            &ecd_options,
+                        )?
+                        .1
+                    } else {
+                        crate::magnetic::ecd::rotatory_strengths(
+                            &generated,
+                            &td_result,
+                            td.tolerance,
+                            &ecd_options,
+                        )?
+                    })
+                } else {
+                    None
+                };
+                if let Some(spectrum) = &ecd_spectrum {
+                    print_td_ecd(spectrum);
+                }
+                if let (Some(path), Some(spectrum)) = (&ecd_spectrum_file, &ecd_spectrum) {
+                    let low = spectrum
+                        .states
+                        .iter()
+                        .map(|s| s.omega_ev)
+                        .fold(f64::INFINITY, f64::min);
+                    let high = spectrum
+                        .states
+                        .iter()
+                        .map(|s| s.omega_ev)
+                        .fold(0.0_f64, f64::max);
+                    let width = cd_fwhm.unwrap_or(0.4);
+                    let range = cd_range.unwrap_or([(low - 8.0 * width).max(0.0), high + 8.0 * width]);
+                    let options = crate::magnetic::CdBroadening {
+                        start: range[0],
+                        stop: range[1],
+                        points: cd_points,
+                        fwhm: width,
+                        profile: cd_profile.unwrap_or(crate::magnetic::CdLineShape::Gaussian),
+                    };
+                    let length = crate::magnetic::broaden_ecd(
+                        spectrum,
+                        crate::magnetic::EcdGauge::Length,
+                        &options,
+                    )?;
+                    let velocity = crate::magnetic::broaden_ecd(
+                        spectrum,
+                        crate::magnetic::EcdGauge::Velocity,
+                        &options,
+                    )?;
+                    write_continuous_cd(path, &length, Some(&velocity))?;
+                    println!("continuous ECD spectrum written to {}", path.display());
+                }
+                if let Some(path) = &td_spectrum {
+                    let sticks: Vec<[f64; 3]> = td_result
+                        .states
+                        .iter()
+                        .map(|s| [s.omega_ev(), s.wavelength_nm(), s.oscillator_strength])
+                        .collect();
+                    write_td_spectrum(path, &sticks, td_broadening_ev, ecd_spectrum.as_ref())?;
+                    println!("broadened spectrum written to {}", path.display());
+                }
             }
         } else if td_gradient_state.is_some() {
             return Err(crate::GxtbError::InvalidInput(
@@ -8376,12 +8935,28 @@ fn run(args: Vec<String>) -> crate::Result<()> {
                         .to_string(),
                 ));
             }
-            let alpha = crate::static_polarizability_from_state(&mut generated, &options)?;
-            print_static_polarizability(&alpha);
+            if let Some(diffuse) = &diffuse {
+                print_diffuse_polarizability(
+                    &crate::response::diffuse::diffuse_polarizability_from_state(
+                        &mut generated,
+                        diffuse,
+                    )?,
+                );
+            } else {
+                let alpha = crate::static_polarizability_from_state(&mut generated, &options)?;
+                print_static_polarizability(&alpha);
+            }
         }
         if let Some(omegas) = &alpha_omegas {
-            report_dynamic_polarizability(&mut generated, &options, omegas, alpha_damping)?;
+            report_dynamic_polarizability(
+                &mut generated,
+                &options,
+                omegas,
+                alpha_damping,
+                time_odd_exchange,
+            )?;
         }
+        lanczos.report(&mut generated, &options, time_odd_exchange)?;
         if let Some((frequencies, beta_options)) = &beta_request {
             report_dynamic_beta(&mut generated, &options, frequencies, beta_options)?;
         }
@@ -8398,11 +8973,17 @@ fn run(args: Vec<String>) -> crate::Result<()> {
             // (Peierls) Hamiltonian, with the declared T^mag extension - the
             // same Hamiltonian `--bfield` converges, so the two reports are
             // statements about one model.
-            let chi = crate::magnetic::magnetizability(
+            let mut chi = crate::magnetic::magnetizability(
                 &generated,
                 &options,
                 crate::magnetic::MagneticModel::LondonPhasePlusTmag,
                 crate::magnetic::ExchangeAntisym::TracePairing,
+            )?;
+            crate::magnetic::add_restoring_magnetizability(
+                &calculator,
+                &molecule,
+                &options,
+                &mut chi,
             )?;
             let iso = (chi.chi[0][0] + chi.chi[1][1] + chi.chi[2][2]) / 3.0;
             println!(
@@ -8447,6 +9028,9 @@ fn run(args: Vec<String>) -> crate::Result<()> {
                      above is reported with converged = false"
                 );
             }
+        }
+        if run_magnetizability_gradient {
+            report_magnetizability_gradient(&calculator, &generated, &molecule)?;
         }
         if run_spin_susceptibility {
             report_spin_susceptibility(&mut generated, &options, &molecule)?;
@@ -8497,9 +9081,13 @@ fn run(args: Vec<String>) -> crate::Result<()> {
         if run_magnon {
             report_magnon(&mut generated, &molecule)?;
         }
-        if run_roks {
-            report_roks(&calculator, &molecule, &options, run_roks_hessian)?;
-        }
+        roks.report(
+            &calculator,
+            &molecule,
+            periodic_roks_input.as_ref(),
+            &options,
+            nn_model_loaded.as_ref(),
+        )?;
         gks.report(&calculator, &molecule, &options, soc_zeta_model.as_ref())?;
         if let Some(n_states) = mrsf_states {
             report_mrsf(
@@ -8599,7 +9187,7 @@ fn run(args: Vec<String>) -> crate::Result<()> {
             report_spin_couplings(&calculator, &mut generated, &options, &molecule)?;
         }
         if run_nmr_shielding {
-            let result = report_nmr_shieldings(&generated, &options, &molecule)?;
+            let result = report_nmr_shieldings(&calculator, &generated, &options, &molecule)?;
             if let Some(path) = &nmr_spectrum {
                 write_nmr_spectrum(
                     path,
@@ -8707,6 +9295,9 @@ fn run(args: Vec<String>) -> crate::Result<()> {
     // there because solvation free energies are quoted in kcal/mol everywhere
     // in the literature, and a reader comparing to one should not have to
     // convert by hand.
+    if result.energy.nn_density != 0.0 {
+        println!("nn_density = {:.12}", result.energy.nn_density);
+    }
     if result.energy.solvation != 0.0 {
         println!(
             "solvation = {:.12}   ({:.3} kcal/mol)",
@@ -8758,6 +9349,9 @@ fn run(args: Vec<String>) -> crate::Result<()> {
         // number (measured: 8.460008 vs 4.884388 a.u. on NaCl at a = 5.6 Å,
         // with the energy and the stress identical to every printed digit).
         // The line names the objects that DO exist rather than going silent.
+        None if molecule.cell().is_none() => {
+            println!("dipole_au = (not available: see the warning above)");
+        }
         None => {
             println!(
                 "dipole_au = (not a property of a cell: Sum q_A r_A is the position operator, \
@@ -8792,8 +9386,12 @@ fn run(args: Vec<String>) -> crate::Result<()> {
         const EH_PER_BOHR3_TO_GPA: f64 = 29_421.026_486;
         println!();
         println!(
-            "stress tensor / Eh*bohr^-3 (sigma_ab = (1/V) dE/deps_ab, analytic single-SCF; \
-             FD fallback for partial open-shell exchange)"
+            "stress tensor / Eh*bohr^-3 (sigma_ab = (1/V) dE/deps_ab, {})",
+            if nn_model_loaded.is_some() {
+                "of the NN-xTB energy, shifts included"
+            } else {
+                "analytic single-SCF; FD fallback for partial open-shell exchange"
+            }
         );
         for row in &stress {
             println!("  {:>18.10e} {:>18.10e} {:>18.10e}", row[0], row[1], row[2]);
@@ -9082,10 +9680,9 @@ fn print_td_result(result: &crate::TdResult) {
 
 fn print_excited_gradient(
     state_index: usize,
-    td_result: &crate::TdResult,
     gradient: &crate::ExcitedStateGradient,
 ) {
-    let omega = td_result.states[state_index].omega;
+    let omega = gradient.excitation_energy;
     println!(
         "excited-state analytic gradient (state {}, omega = {:.6} Eh, Z residual {:.1e}):",
         state_index + 1,
@@ -9268,9 +9865,11 @@ fn write_continuous_cd(
 /// `Δε(Ẽ) = (1/(2.296e-39 √π Δ)) Σ_n Ẽ_n R_n exp(−((Ẽ−Ẽ_n)/Δ)²)` on a cm⁻¹
 /// abscissa with a 1/e half-width, and silently printing this column under
 /// that name would be off by both a prefactor and an abscissa.
+/// `sticks` holds the energy (eV), the wavelength (nm) and the length-gauge
+/// oscillator strength of each state, lowest first.
 fn write_td_spectrum(
     path: &Path,
-    result: &crate::TdResult,
+    sticks: &[[f64; 3]],
     sigma_ev: f64,
     ecd: Option<&crate::magnetic::EcdSpectrum>,
 ) -> crate::Result<()> {
@@ -9278,7 +9877,7 @@ fn write_td_spectrum(
     let mut out = String::new();
     out.push_str(&format!(
         "# TD-g-xTB spectrum ({} states); Gaussian broadening sigma = {sigma} eV\n",
-        result.states.len()
+        sticks.len()
     ));
     if ecd.is_some() {
         out.push_str(
@@ -9291,13 +9890,10 @@ fn write_td_spectrum(
     } else {
         out.push_str("# sticks: state  E/eV  nm  f(length)\n");
     }
-    for (k, state) in result.states.iter().enumerate() {
+    for (k, [energy, wavelength, strength]) in sticks.iter().enumerate() {
         out.push_str(&format!(
-            "# stick {} {:.6} {:.2} {:.6}",
-            k + 1,
-            state.omega_ev(),
-            state.wavelength_nm(),
-            state.oscillator_strength
+            "# stick {} {energy:.6} {wavelength:.2} {strength:.6}",
+            k + 1
         ));
         match ecd.and_then(|spectrum| spectrum.states.get(k)) {
             Some(ecd_state) => out.push_str(&format!(
@@ -9307,8 +9903,8 @@ fn write_td_spectrum(
             None => out.push('\n'),
         }
     }
-    let e_min = result.states.first().map(|s| s.omega_ev()).unwrap_or(0.0);
-    let e_max = result.states.last().map(|s| s.omega_ev()).unwrap_or(1.0);
+    let e_min = sticks.first().map_or(0.0, |stick| stick[0]);
+    let e_max = sticks.last().map_or(1.0, |stick| stick[0]);
     let start = (e_min - 3.0 * sigma).max(0.0);
     let stop = e_max + 3.0 * sigma;
     let points = 400usize;
@@ -9326,10 +9922,9 @@ fn write_td_spectrum(
             let delta = energy - center;
             (-delta * delta / (2.0 * sigma * sigma)).exp()
         };
-        let intensity: f64 = result
-            .states
+        let intensity: f64 = sticks
             .iter()
-            .map(|state| state.oscillator_strength * weight(state.omega_ev()))
+            .map(|[center, _, strength]| strength * weight(*center))
             .sum();
         out.push_str(&format!("{energy:.4} {intensity:.6e}"));
         match ecd {
@@ -9535,6 +10130,46 @@ fn report_spin_squared(state: &ElectronicState) -> crate::Result<()> {
     }
     Ok(())
 }
+
+/// Properties that `--cpcmx-mode post-scf` reads from the conductor density.
+/// Energies, geometry derivatives, electric responses, `--magnetizability`
+/// and `--nmr-shielding` include the response of the free energy.
+const CONDUCTOR_PROPERTIES: &[&str] = &[
+    "--orbitals",
+    "--orbitals-save",
+    "--molden",
+    "--response-save",
+    "--td",
+    "--td-ecd",
+    "--td-ecd-giao",
+    "--td-state",
+    "--td-hessian",
+    "--opt-excited",
+    "--fc-spectrum",
+    "--mcd",
+    "--molecular-mcd-curie",
+    "--nexafs",
+    "--exafs",
+    "--xanes",
+    "--hyperfine",
+    "--magnetizability-gradient",
+    "--hypermagnetizability",
+    "--cotton-mouton",
+    "--g-tensor",
+    "--magnetoelectric",
+    "--optical-activity",
+    "--roa",
+    "--moke",
+    "--magnon",
+    "--spin-orbit",
+    "--spin-susceptibility",
+    "--pauli-susceptibility",
+    "--spin-couplings",
+    "--j-couplings",
+    "--multipole-gradient",
+    "--ionic-attachment-excitations",
+    "--ionic-parent-excitations",
+];
 
 fn molecular_multipole_lines(
     generated: &crate::GeneratedScfState,
@@ -9998,6 +10633,181 @@ fn report_periodic_beta(
         println!("{line}");
     }
     Ok(())
+}
+
+/// `--quantum-metric-save PATH`: one row per `k` point.
+fn write_quantum_metric(
+    path: &Path,
+    report: &crate::dfpt::quantum_metric::QuantumMetricReport,
+) -> crate::Result<()> {
+    let mut out = format!(
+        "# quantum metric and Berry curvature of the occupied bands (bohr^2, summed over the \
+         spins), k grid {:?}\n# k1 k2 k3 (fractional)  g_xx g_yy g_zz g_yz g_xz g_xy  curvature_x \
+         curvature_y curvature_z  direct_gap (Eh)\n",
+        report.replication
+    );
+    for point in &report.result.points {
+        let g = &point.metric;
+        let values = point
+            .k
+            .into_iter()
+            .chain([g[0][0], g[1][1], g[2][2], g[1][2], g[0][2], g[0][1]])
+            .chain(point.curvature)
+            .chain([point.gap]);
+        for value in values {
+            out.push_str(&format!("{value:.12e} "));
+        }
+        out.push('\n');
+    }
+    std::fs::write(path, out).map_err(|error| {
+        crate::GxtbError::InvalidInput(format!(
+            "failed to write the quantum metric {}: {error}",
+            path.display()
+        ))
+    })?;
+    println!("quantum metric per k point written to {}", path.display());
+    Ok(())
+}
+
+/// `--lanczos-spectrum PATH` and its controls.
+#[derive(Default)]
+struct LanczosRequest {
+    path: Option<PathBuf>,
+    range: Option<[f64; 3]>,
+    width: Option<f64>,
+    vectors: Option<usize>,
+    tolerance: Option<f64>,
+}
+
+impl LanczosRequest {
+    fn parse(&mut self, flag: &str, args: &[String], i: &mut usize) -> crate::Result<()> {
+        let mut next = || {
+            *i += 1;
+            args.get(*i)
+                .cloned()
+                .ok_or_else(|| crate::GxtbError::InvalidInput(format!("{flag} requires a value")))
+        };
+        let positive = |text: String| {
+            text.parse::<f64>()
+                .ok()
+                .filter(|value| value.is_finite() && *value > 0.0)
+                .ok_or_else(|| {
+                    crate::GxtbError::InvalidInput(format!(
+                        "{flag} needs a positive number, got '{text}'"
+                    ))
+                })
+        };
+        match flag {
+            "--lanczos-spectrum" => self.path = Some(PathBuf::from(next()?)),
+            "--lanczos-range" => {
+                let text = [next()?, next()?, next()?];
+                let values: Vec<f64> = text.iter().filter_map(|t| t.parse().ok()).collect();
+                self.range = match values[..] {
+                    [from, to, step]
+                        if from >= 0.0 && to >= from && to.is_finite() && step > 0.0 =>
+                    {
+                        Some([from, to, step])
+                    }
+                    _ => {
+                        return Err(crate::GxtbError::InvalidInput(format!(
+                            "--lanczos-range needs FROM TO STEP in Hartree with 0 <= FROM <= TO \
+                             and a positive STEP, got {text:?}"
+                        )));
+                    }
+                };
+            }
+            "--lanczos-width" => self.width = Some(positive(next()?)?),
+            "--lanczos-tolerance" => self.tolerance = Some(positive(next()?)?),
+            "--lanczos-vectors" => {
+                let text = next()?;
+                self.vectors = Some(text.parse().ok().filter(|&n| n > 0).ok_or_else(|| {
+                    crate::GxtbError::InvalidInput(format!(
+                        "{flag} needs a positive integer, got '{text}'"
+                    ))
+                })?);
+            }
+            _ => unreachable!("the caller names the flags of this group"),
+        }
+        Ok(())
+    }
+
+    fn validate(&self) -> crate::Result<()> {
+        if self.path.is_none()
+            && (self.range.is_some()
+                || self.width.is_some()
+                || self.vectors.is_some()
+                || self.tolerance.is_some())
+        {
+            return Err(crate::GxtbError::InvalidInput(
+                "the --lanczos-* controls need --lanczos-spectrum PATH".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn report(
+        &self,
+        generated: &mut crate::integrals::GeneratedScfState,
+        options: &crate::GeneratedScfOptions,
+        time_odd_exchange: bool,
+    ) -> crate::Result<()> {
+        use crate::response::lanczos_spectrum::{LanczosSpectrumOptions, lanczos_spectrum};
+        let Some(path) = &self.path else {
+            return Ok(());
+        };
+        let [from, to, step] = self.range.unwrap_or([0.0, 1.5, 0.005]);
+        let width = self.width.unwrap_or(0.01);
+        let count = ((to - from) / step + 1.0e-9).floor() as usize + 1;
+        let frequencies: Vec<(f64, f64)> = (0..count)
+            .map(|k| (from + k as f64 * step, width))
+            .collect();
+        let defaults = LanczosSpectrumOptions::default();
+        let spectrum = lanczos_spectrum(
+            generated,
+            options,
+            &frequencies,
+            &LanczosSpectrumOptions {
+                vectors: self.vectors.unwrap_or(defaults.vectors),
+                tolerance: self.tolerance.unwrap_or(defaults.tolerance),
+                time_odd_exchange,
+            },
+        )?;
+        let trace = |tensor: [[f64; 3]; 3]| (tensor[0][0] + tensor[1][1] + tensor[2][2]) / 3.0;
+        println!(
+            "Lanczos spectrum: {} vectors in a space of {}, relative residual {:.2e}, converged {}",
+            spectrum.vectors, spectrum.dimension, spectrum.residual, spectrum.converged
+        );
+        println!(
+            "  static polarizability {:.6} bohr^3; sum of the oscillator strengths {:.6} (of this \
+             basis; it is not the number of electrons)",
+            trace(spectrum.moment(-1)),
+            trace(spectrum.moment(0))
+        );
+        let mut out = format!(
+            "# coupled dipole response at omega + i*{width} Eh, orientational averages\n# omega \
+             (Eh)  omega (eV)  Re alpha (bohr^3)  Im alpha (bohr^3)  cross section (bohr^2)  \
+             relative residual\n"
+        );
+        for &(omega, width) in &frequencies {
+            let [real, imaginary] = spectrum.polarizability(omega, width)?;
+            out.push_str(&format!(
+                "{omega:.8e} {:.8e} {:.12e} {:.12e} {:.12e} {:.3e}\n",
+                omega * crate::response::HARTREE_TO_EV,
+                trace(real),
+                trace(imaginary),
+                spectrum.cross_section(omega, width)?,
+                spectrum.residual_at(omega, width)
+            ));
+        }
+        std::fs::write(path, out).map_err(|error| {
+            crate::GxtbError::InvalidInput(format!(
+                "failed to write the spectrum {}: {error}",
+                path.display()
+            ))
+        })?;
+        println!("  spectrum written to {}", path.display());
+        Ok(())
+    }
 }
 
 fn report_dielectric_tensor(
@@ -10781,6 +11591,7 @@ fn prepare_beta(
     process: Option<&str>,
     omegas: Option<&[f64]>,
     damping: Option<f64>,
+    time_odd_exchange: bool,
 ) -> crate::Result<
     Option<(
         crate::response::dynamic_beta::BetaFrequencies,
@@ -10790,6 +11601,7 @@ fn prepare_beta(
     use crate::response::dynamic_beta::{BetaFrequencies, DynamicBetaOptions};
     let options = DynamicBetaOptions {
         damping,
+        time_odd_exchange,
         ..DynamicBetaOptions::default()
     };
     options.validate()?;
@@ -10846,7 +11658,11 @@ fn prepare_beta(
                         .to_string(),
                 ));
             }
-            return Ok(damping.map(|_| (BetaFrequencies::static_limit(), options)));
+            // The static tensor goes through the static route, which takes
+            // open shells, solvents and NN models. A damped or time-odd
+            // request needs the dynamic driver, at the static arguments.
+            return Ok((damping.is_some() || time_odd_exchange)
+                .then(|| (BetaFrequencies::static_limit(), options)));
         }
         "shg" => BetaFrequencies::second_harmonic(one("shg")?),
         "eope" => BetaFrequencies::electro_optic(one("eope")?),
@@ -10899,8 +11715,21 @@ fn report_dynamic_beta(
         beta.frequencies.label(),
         beta.frequencies.process()
     );
-    if crate::solvation::cpcmx_post::requested(options) {
+    if beta_options.time_odd_exchange {
+        println!("  time-odd exchange included ((A-B) = Delta + K^-)");
+    }
+    if crate::solvation::cpcmx_post::requested(options)
+        && beta.frequencies.is_static()
+        && beta.damping.is_none()
+    {
         println!("  route = AnalyticPostScfTaylor, omega_sigma = {:.8} Eh", beta.omega_sigma);
+    } else if crate::solvation::cpcmx_post::requested(options) {
+        println!("  route = PostScfQuasiEnergy, omega_sigma = {:.8} Eh", beta.omega_sigma);
+        println!(
+            "  incident frequencies (Eh): {:?}, width per field = {:.8} Eh",
+            beta.frequencies.input,
+            beta.damping.unwrap_or(0.0)
+        );
     } else if let Some(width) = beta.damping {
         println!("  route = DampedDensityResponse, omega_sigma = {:.8} Eh", beta.omega_sigma);
         println!("  incident frequencies (Eh): {:?}, width per field = {width:.8} Eh", beta.frequencies.input);
@@ -11014,6 +11843,7 @@ fn prepare_gamma(
     process: Option<&str>,
     omega: Option<f64>,
     damping: Option<f64>,
+    time_odd_exchange: bool,
 ) -> crate::Result<(
     crate::response::dynamic_hyperpolarizability::GammaFrequencies,
     crate::response::dynamic_hyperpolarizability::DynamicGammaOptions,
@@ -11074,6 +11904,7 @@ fn prepare_gamma(
     frequencies.validate()?;
     let options = DynamicGammaOptions {
         damping,
+        time_odd_exchange,
         ..DynamicGammaOptions::default()
     };
     options.validate()?;
@@ -11104,8 +11935,21 @@ fn report_gamma(
         "{} / a.u. [experimental]: the second hyperpolarizability at these arguments",
         gamma.frequencies.label()
     );
-    if crate::solvation::cpcmx_post::requested(options) {
+    if gamma_options.time_odd_exchange {
+        println!("  time-odd exchange included ((A-B) = Delta + K^-)");
+    }
+    if crate::solvation::cpcmx_post::requested(options)
+        && gamma.frequencies.is_static()
+        && gamma.damping.is_none()
+    {
         println!("  route = AnalyticPostScfTaylor, omega_sigma = {:.8} Eh", gamma.omega_sigma);
+    } else if crate::solvation::cpcmx_post::requested(options) {
+        println!("  route = PostScfQuasiEnergy, omega_sigma = {:.8} Eh", gamma.omega_sigma);
+        println!(
+            "  incident frequencies (Eh): {:?}, width per field = {:.8} Eh",
+            gamma.frequencies.input,
+            gamma.damping.unwrap_or(0.0)
+        );
     } else if let Some(width) = gamma.damping {
         println!("  route = DampedDensityResponse, omega_sigma = {:.8} Eh", gamma.omega_sigma);
         println!("  incident frequencies (Eh): {:?}, width per field = {width:.8} Eh", gamma.frequencies.input);
@@ -11235,17 +12079,26 @@ fn report_dynamic_polarizability(
     options: &crate::GeneratedScfOptions,
     omegas: &[f64],
     damping: Option<f64>,
+    time_odd_exchange: bool,
 ) -> crate::Result<()> {
     use crate::response::dynamic_polarizability::{
-        DynamicPolarizabilityOptions, dynamic_polarizability, dynamic_polarizability_with_damping,
+        DynamicPolarizabilityOptions, dynamic_polarizability_with_damping,
+        dynamic_polarizability_with_options,
     };
     let config = crate::response::ResponseSolverConfig::default();
+    let dynamic = DynamicPolarizabilityOptions {
+        time_odd_exchange,
+        ..DynamicPolarizabilityOptions::default()
+    };
     let results = match damping {
         Some(width) => dynamic_polarizability_with_damping(
-            generated, options, &config, omegas, &DynamicPolarizabilityOptions::default(), width,
+            generated, options, &config, omegas, &dynamic, width,
         ),
-        None => dynamic_polarizability(generated, options, &config, omegas),
+        None => dynamic_polarizability_with_options(generated, options, &config, omegas, &dynamic),
     }?;
+    if time_odd_exchange {
+        println!("alpha(w): time-odd exchange included ((A-B) = Delta + K^-)");
+    }
     let ensemble = damping.is_some() || generated.electronic_state.electronic_kt.is_some_and(|kt| kt > 0.0);
     // `omega_1` is a property of the REFERENCE, not of a frequency, so it is
     // printed once: repeating it per omega would invite a reader to think the
@@ -11253,7 +12106,7 @@ fn report_dynamic_polarizability(
     let post_scf = crate::solvation::cpcmx_post::requested(options);
     if let Some(first) = results.first() && post_scf {
         println!(
-            "alpha(0): post-SCF CPCM-X static response, lowest conductor RPA excitation = {:.8} Eh",
+            "alpha(w): post-SCF CPCM-X, conductor response plus the restoring quasi-energy term; lowest conductor RPA excitation = {:.8} Eh",
             first.lowest_excitation
         );
     }
@@ -11724,6 +12577,45 @@ fn report_spin_susceptibility(
     Ok(())
 }
 
+/// `--magnetizability-gradient`: `dχ/dR` of the static magnetizability.
+fn report_magnetizability_gradient(
+    calculator: &GxtbCalculator,
+    generated: &crate::integrals::GeneratedScfState,
+    molecule: &Molecule,
+) -> crate::error::Result<()> {
+    let result = crate::magnetic::magnetizability_geometry_gradient(
+        calculator,
+        generated,
+        crate::magnetic::MagneticModel::LondonPhasePlusTmag,
+    )?;
+    println!("magnetizability derivative dchi/dR (a.u. per bohr) [experimental]:");
+    println!("  atom axis        xx            yy            zz            xy            xz            yz");
+    for (coordinate, tensor) in result.derivative.iter().enumerate() {
+        let atom = coordinate / 3;
+        print!(
+            "  {:>4}{:<3} {}",
+            atom + 1,
+            crate::molecule::element_symbol(molecule.atoms()[atom].atomic_number).unwrap_or("?"),
+            ["x", "y", "z"][coordinate % 3]
+        );
+        for (a, b) in [(0, 0), (1, 1), (2, 2), (0, 1), (0, 2), (1, 2)] {
+            print!(" {:+.6e}", tensor[a][b]);
+        }
+        println!();
+    }
+    println!(
+        "  sum over the atoms: {:.3e}; response residual {:.3e}",
+        result.translation_residual, result.max_cg_residual
+    );
+    for line in &result.warnings {
+        println!("{line}");
+    }
+    if !result.converged {
+        println!("WARNING [cpscf] the magnetizability derivative did not converge");
+    }
+    Ok(())
+}
+
 /// `--cotton-mouton`: the Cotton–Mouton hypermagnetizability `η(B,B,F,F)`
 /// (design §13, theory §33, the Cotton-Mouton hypermagnetizability), with the identities that certify it
 /// printed beside the numbers rather than asserted out of sight.
@@ -12038,86 +12930,6 @@ fn report_optical_activity(
     Ok(())
 }
 
-/// `--roks`: the ROKS reference (theory §31.2, §31.2a) and, on a molecule,
-/// its analytic nuclear gradient (MRSF the ROKS gradient); with `--roks-hessian` its
-/// analytic Hessian and harmonic frequencies (the reference part of the ROKS/MRSF Hessians) — the
-/// RO-g-xTB ground state.
-fn report_roks(
-    calculator: &crate::GxtbCalculator,
-    molecule: &crate::Molecule,
-    options: &crate::GeneratedScfOptions,
-    hessian: bool,
-) -> crate::Result<()> {
-    let tolerance = 1.0e-9;
-    let driver = crate::integrals::RoksDriver::Both;
-    let (reference, gradient) = if molecule.cell().is_some() {
-        let (_, reference) = crate::integrals::restricted_open_shell_reference(
-            calculator, molecule, options, tolerance, driver,
-        )?;
-        (reference, None)
-    } else {
-        let (reference, gradient) = crate::integrals::restricted_open_shell_gradient(
-            calculator, molecule, options, tolerance, driver,
-        )?;
-        (reference, Some(gradient))
-    };
-    println!();
-    println!(
-        "ROKS reference (theory §31.2{}): n_closed = {}, n_open = {}, E_el = {:.10} Eh (UHF \
-         E_el = {:.10} Eh, E_ROKS - E_UHF = {:+.3e} Eh), {} cycles, converged {}, max |g| = \
-         {:.3e}, multiplier asymmetry {:.3e}",
-        if reference.kt > 0.0 {
-            "a, restricted Mermin"
-        } else {
-            ""
-        },
-        reference.n_closed,
-        reference.n_open,
-        reference.free_energy_electronic,
-        reference.uhf_energy_electronic,
-        reference.free_energy_electronic - reference.uhf_energy_electronic,
-        reference.cycles,
-        reference.converged,
-        reference.gradient_max,
-        reference.multiplier_asymmetry
-    );
-    match gradient {
-        Some(gradient) => {
-            println!(
-                "ROKS total energy = {:.10} Eh; analytic gradient (Eh/bohr, W = C (eps + \
-                 eps^T)/2 C^T):",
-                gradient.energy_total
-            );
-            for (atom, g) in gradient.gradient.iter().enumerate() {
-                println!(
-                    "  {:4} {:>16.10} {:>16.10} {:>16.10}",
-                    atom + 1,
-                    g[0],
-                    g[1],
-                    g[2]
-                );
-            }
-        }
-        None => println!(
-            "note: the ROKS gradient is molecular (the ROKS gradient); the cell reference above \
-             is the Gamma-point one"
-        ),
-    }
-    if hessian {
-        let result = crate::response::mrsf::hessian::restricted_open_shell_hessian(
-            calculator, molecule, options, tolerance,
-        )?;
-        println!(
-            "ROKS analytic Hessian (theory §31.10) [experimental]: permutation asymmetry max \
-             |H_ab - H_ba| = {:.3e} Eh/bohr^2 (measured, never symmetrized); orbital-response \
-             residual {:.3e}",
-            result.asymmetry, result.max_residual
-        );
-        print_nuclear_hessian(&result.matrix, molecule)?;
-    }
-    Ok(())
-}
-
 /// The projected harmonic frequencies of an analytic nuclear Hessian (from
 /// its symmetric part; the asymmetry is printed by the caller) and the
 /// matrix itself as computed.
@@ -12324,6 +13136,9 @@ fn validate_full_phase_single_point_flags(
     }
     const ENERGY_CONTROLS: &[&str] = &[
         "--params",
+        "--keep-degenerate-state",
+        "--saddle-check",
+        "--descend-saddle",
         "--angstrom",
         "--bohr",
         "--charge",
@@ -12352,6 +13167,133 @@ fn validate_full_phase_single_point_flags(
         });
     }
     Ok(())
+}
+
+fn print_diffuse_polarizability(alpha: &crate::response::diffuse::DiffusePolarizability) {
+    println!("static dipole polarizability with diffuse functions / a.u. (rows = x, y, z):");
+    for row in &alpha.tensor {
+        println!("  {:>12.6} {:>12.6} {:>12.6}", row[0], row[1], row[2]);
+    }
+    println!("isotropic polarizability = {:.6} a.u.", alpha.isotropic());
+    println!(
+        "added functions: {} ({} dropped as linearly dependent); {} solver steps, largest \
+         relative residual {:.1e}",
+        alpha.added_functions, alpha.dropped_functions, alpha.iterations, alpha.max_residual
+    );
+    if !alpha.converged {
+        println!("WARNING: the response did not reach the requested tolerance");
+    }
+}
+
+fn read_excitation_shifts(
+    path: &Path,
+) -> crate::Result<crate::response::diffuse::ExcitationShifts> {
+    let text = std::fs::read_to_string(path).map_err(|error| {
+        crate::GxtbError::InvalidInput(format!(
+            "cannot read the excitation shifts in {}: {error}",
+            path.display()
+        ))
+    })?;
+    toml::from_str(&text).map_err(|error| {
+        crate::GxtbError::InvalidInput(format!(
+            "the excitation shifts in {} are not valid: {error}",
+            path.display()
+        ))
+    })
+}
+
+fn write_shift_derivatives(
+    path: &Path,
+    result: &crate::response::diffuse::DiffuseExcitations,
+) -> crate::Result<()> {
+    use crate::response::diffuse::{DiffuseShellLabel, ExcitationShifts};
+    #[derive(serde::Serialize)]
+    struct State<'a> {
+        omega: f64,
+        shift_derivatives: &'a ExcitationShifts,
+    }
+    #[derive(serde::Serialize)]
+    struct Document<'a> {
+        parent_shells: &'a [DiffuseShellLabel],
+        added_shells: &'a [DiffuseShellLabel],
+        states: Vec<State<'a>>,
+    }
+    let document = toml::to_string(&Document {
+        parent_shells: &result.parent_shells,
+        added_shells: &result.added_shells,
+        states: result
+            .states
+            .iter()
+            .map(|state| State {
+                omega: state.omega,
+                shift_derivatives: &state.shift_derivatives,
+            })
+            .collect(),
+    })
+    .map_err(|error| crate::GxtbError::InvalidInput(error.to_string()))?;
+    std::fs::write(path, document).map_err(|error| {
+        crate::GxtbError::InvalidInput(format!("cannot write {}: {error}", path.display()))
+    })
+}
+
+fn print_diffuse_excitations(
+    result: &crate::response::diffuse::DiffuseExcitations,
+    time_odd_exchange: bool,
+    shifted: bool,
+) {
+    let method = match result.method {
+        crate::TdMethod::Tda => "TDA",
+        crate::TdMethod::Rpa => "RPA",
+    };
+    let spin = match result.spin {
+        crate::TdSpin::Singlet => "singlet",
+        crate::TdSpin::Triplet => "triplet",
+    };
+    println!(
+        "{method} {spin} excitations with diffuse functions ({} states, {} solver steps, \
+         residual {:.1e}):",
+        result.states.len(),
+        result.iterations,
+        result.max_residual
+    );
+    println!(
+        "{:>6} {:>12} {:>9} {:>9} {:>10} {:>8}  dominant (d: added orbital)",
+        "state", "E/Eh", "E/eV", "nm", "f(len)", "added"
+    );
+    for (k, state) in result.states.iter().enumerate() {
+        let dominant: Vec<String> = state
+            .dominant
+            .iter()
+            .take(3)
+            .map(|t| {
+                let to = match t.to {
+                    crate::response::diffuse::DiffuseOrbital::Parent(index) => index.to_string(),
+                    crate::response::diffuse::DiffuseOrbital::Added(index) => format!("d{index}"),
+                };
+                format!("{}->{to} ({:+.2})", t.from, t.amplitude)
+            })
+            .collect();
+        println!(
+            "{:>6} {:>12.6} {:>9.3} {:>9.1} {:>10.5} {:>8.3}  {}",
+            k + 1,
+            state.omega,
+            state.omega_ev(),
+            state.wavelength_nm(),
+            state.oscillator_strength,
+            state.added_fraction,
+            dominant.join(", ")
+        );
+    }
+    println!(
+        "  added functions: {} ({} dropped as linearly dependent)",
+        result.added_functions, result.dropped_functions
+    );
+    if time_odd_exchange {
+        println!("  time-odd exchange included between the parent functions");
+    }
+    if shifted {
+        println!("  excitation shifts applied; the ground state does not change");
+    }
 }
 
 fn print_static_polarizability(alpha: &crate::response::Polarizability) {
@@ -12430,8 +13372,14 @@ fn report_giao_ecd(
 ) -> crate::Result<()> {
     let spectrum = crate::magnetic::td_ecd_giao_from_state_with_phase(state, request, phase)?;
     println!(
-        "\nLondon length-gauge ECD ({} {} RPA)\n# converged {} max_residual {:.12e} space_dim {}",
-        spectrum.phase_model, spectrum.reference, spectrum.converged, spectrum.max_residual, spectrum.excitation_space_dim,
+        "\nLondon length-gauge ECD ({} {} {})\n# converged {} max_residual {:.12e} space_dim {}",
+        spectrum.phase_model,
+        spectrum.reference,
+        match spectrum.method {
+            crate::TdMethod::Rpa => "RPA",
+            crate::TdMethod::Tda => "TDA",
+        },
+        spectrum.converged, spectrum.max_residual, spectrum.excitation_space_dim,
     );
     println!("# omega_Eh omega_eV oscillator_strength R_e2_bohr2 R_1e-40_esu2_cm2 dx dy dz gx gy gz");
     for line in &spectrum.states {
@@ -12441,6 +13389,13 @@ fn report_giao_ecd(
             "{:.15e} {:.15e} {:.15e} {:.15e} {:.15e} {dx:.15e} {dy:.15e} {dz:.15e} {gx:.15e} {gy:.15e} {gz:.15e}",
             line.omega, line.omega_ev, line.oscillator_strength,
             line.rotatory_length_giao, line.rotatory_length_giao_cgs,
+        );
+    }
+    // Degenerate levels of a crystal that a wave vector splits.
+    for line in spectrum.states.iter().filter(|line| line.rotatory_derivative != 0.0) {
+        println!(
+            "# line-shape derivative at {:.12e} Eh: {:.12e} (e bohr)^2 Eh",
+            line.omega, line.rotatory_derivative,
         );
     }
     for warning in &spectrum.warnings {
@@ -13244,14 +14199,22 @@ fn report_multipole_gradient(
 }
 
 fn report_nmr_shieldings(
+    calculator: &GxtbCalculator,
     generated: &crate::GeneratedScfState,
     options: &crate::GeneratedScfOptions,
     molecule: &Molecule,
 ) -> crate::Result<crate::magnetic::shielding::ShieldingResult> {
-    let result = crate::magnetic::nmr_shieldings(
+    let mut result = crate::magnetic::nmr_shieldings(
         generated,
         options,
         crate::magnetic::MagneticModel::LondonPhasePlusTmag,
+    )?;
+    crate::magnetic::add_restoring_shieldings(
+        calculator,
+        molecule,
+        options,
+        &crate::response::ResponseSolverConfig::default(),
+        &mut result,
     )?;
     println!(
         "NMR shielding sigma (ppm; sigma_ab = d2E/dB_a dm_b; gauge origin {:+.4} {:+.4} {:+.4} \
@@ -13450,9 +14413,10 @@ fn report_j_couplings(
 /// `--stab` / `--stab-follow`: wavefunction stability analysis (design §17).
 /// `--stab` reports the verdict per channel; `--stab-follow` additionally
 /// descends unstable INTERNAL channels into their basins (rotated guess +
-/// re-SCF, energy drop enforced) and reports the trajectory; external
-/// channels are reported, never followed. Following is opt-in: without
-/// `--stab-follow` the SCF path is untouched.
+/// re-SCF, energy drop enforced) and reports the trajectory; an external
+/// channel is followed into the spinor SCF only with
+/// `--stab-follow-external`. Following is opt-in: without either flag the SCF
+/// path is untouched.
 fn report_stability(
     generated: &mut crate::GeneratedScfState,
     options: &crate::GeneratedScfOptions,
@@ -13479,10 +14443,39 @@ fn report_stability(
                 drop = step.energy_after - step.energy_before,
             );
         }
+        if let Some(solution) = &report.generalized {
+            println!(
+                "  spinor solution reached from {} (λ = {:+.6e} Eh): E {:.8} -> {:.8} Eh \
+                 (Δ = {:+.3e}), <S²> = {:.4}, max|Im P| = {:.3e}, {} cycle(s), converged = {}",
+                solution.channel.id(),
+                solution.eigenvalue,
+                solution.energy_before,
+                solution.energy_after,
+                solution.energy_change(),
+                solution.spin_squared,
+                solution.imaginary_density_max_abs,
+                solution.spinor.cycles,
+                solution.spinor.converged,
+            );
+            println!("    atom      m_x        m_y        m_z     (μ_B)");
+            for (atom, moment) in solution.atomic_moments.iter().enumerate() {
+                println!(
+                    "    {:>4} {:>10.5} {:>10.5} {:>10.5}",
+                    atom + 1,
+                    moment[0],
+                    moment[1],
+                    moment[2]
+                );
+            }
+            println!(
+                "    This solution stands beside the collinear reference. The properties of \
+                 this run belong to the collinear one"
+            );
+        }
         if !report.converged {
             println!(
-                "WARNING [stability] a stability Davidson did not converge during the descent; \
-                 the verdict inherits that"
+                "WARNING [stability] a step of the descent did not converge; the verdict \
+                 inherits that"
             );
         }
     }
@@ -13520,14 +14513,16 @@ fn print_stability_analysis(analysis: &crate::response::stability::StabilityAnal
     for report in &analysis.reports {
         let dominant = match report.dominant.first() {
             Some(entry) => {
-                let spin = match entry.channel {
-                    crate::response::SpinChannel::Restricted => "MO",
-                    crate::response::SpinChannel::Alpha => "α MO",
-                    crate::response::SpinChannel::Beta => "β MO",
+                let flips = report.channel
+                    == crate::response::stability::StabilityChannel::ExternalGeneralized;
+                let (from, to) = match entry.channel {
+                    crate::response::SpinChannel::Restricted => ("MO", ""),
+                    crate::response::SpinChannel::Alpha => ("α MO", if flips { "β MO " } else { "" }),
+                    crate::response::SpinChannel::Beta => ("β MO", if flips { "α MO " } else { "" }),
                 };
                 format!(
-                    ", dominant {} {} -> {} ({:+.3})",
-                    spin, entry.from, entry.to, entry.amplitude
+                    ", dominant {from} {} -> {to}{} ({:+.3})",
+                    entry.from, entry.to, entry.amplitude
                 )
             }
             None => String::new(),
@@ -13852,11 +14847,6 @@ fn validate_exafs_geometry(
             molecule.len()
         )));
     }
-    if molecule.cell().is_some() && exafs.sigma_squared_angstrom2.is_none() {
-        // The identical refusal the library raises, raised here so that a
-        // periodic input never pays for an SCF and a Hessian first.
-        return Err(crate::xafs::periodic_debye_waller_refusal());
-    }
     let paths = crate::xafs::enumerate_single_scattering_paths(
         molecule,
         exafs.absorber,
@@ -13913,6 +14903,7 @@ fn prepare_exafs(
     window_taper: f64,
     temperature: f64,
     sigma_squared: Option<Vec<f64>>,
+    qgrid: Option<[usize; 3]>,
 ) -> crate::Result<(crate::xafs::ExafsOptions, crate::xafs::ScatteringData)> {
     let absorber = absorber.ok_or_else(|| {
         crate::GxtbError::InvalidInput(
@@ -13997,12 +14988,8 @@ fn prepare_exafs(
             "--exafs-temperature must be non-negative and finite, got {temperature} K"
         )));
     }
-    // The structural refusal BEFORE the file is opened: a periodic cell
-    // cannot get sigma^2 from this crate's vibrations at all, so telling the
-    // caller to go and find a scattering table first would be wasted advice.
-    if molecule.cell().is_some() && sigma_squared.is_none() {
-        return Err(crate::xafs::periodic_debye_waller_refusal());
-    }
+    // Before the file is opened: where the caller's sigma^2 comes from.
+    crate::xafs::check_phonon_grid(molecule.cell().is_some(), sigma_squared.is_some(), qgrid)?;
     let tables = crate::xafs::ScatteringData::from_path(scattering)?;
     let exafs = crate::xafs::ExafsOptions {
         absorber: absorber - 1,
@@ -14029,6 +15016,7 @@ fn report_exafs(
     options: &crate::GeneratedScfOptions,
     exafs: &crate::xafs::ExafsOptions,
     tables: &crate::xafs::ScatteringData,
+    qgrid: Option<[usize; 3]>,
     path: &Path,
 ) -> crate::Result<()> {
     println!();
@@ -14047,7 +15035,26 @@ fn report_exafs(
     // The Hessian is paid for only when sigma^2 has to be computed — and
     // only after `validate_exafs_geometry` has cleared this geometry.
     validate_exafs_geometry(molecule, exafs, tables)?;
-    let hessian = if exafs.sigma_squared_angstrom2.is_some() {
+    let phonons = match qgrid {
+        Some(grid) => {
+            println!(
+                "  sigma^2: from this crate's OWN phonons at {:.2} K on the {grid:?} q grid — the \
+                 mean-square RELATIVE displacement of each atom pair along its bond, summed over \
+                 the Brillouin zone. It is NOT a fitted parameter; converge it in the grid.",
+                exafs.temperature_kelvin
+            );
+            let (report, _) =
+                crate::phonon::band::phonon_grid_report(calculator, molecule, options, grid)?;
+            for line in &report.messages {
+                println!("{line}");
+            }
+            Some(report)
+        }
+        None => None,
+    };
+    let hessian = if phonons.is_some() {
+        None
+    } else if exafs.sigma_squared_angstrom2.is_some() {
         println!(
             "  sigma^2: SUPPLIED on the command line (--exafs-sigma2); no Hessian is \
              computed and none of these sigma^2 is this crate's own number."
@@ -14068,7 +15075,12 @@ fn report_exafs(
         );
         Some(report.cartesian)
     };
-    let spectrum = crate::xafs::exafs_spectrum(molecule, hessian.as_ref(), tables, exafs)?;
+    let vibrations = match (&phonons, &hessian) {
+        (Some(report), _) => Some(crate::xafs::Vibrations::Phonons(report)),
+        (None, Some(hessian)) => Some(crate::xafs::Vibrations::Hessian(hessian)),
+        (None, None) => None,
+    };
+    let spectrum = crate::xafs::exafs_spectrum_from(molecule, vibrations, tables, exafs)?;
     for line in &spectrum.messages {
         println!("{line}");
     }
@@ -14650,7 +15662,7 @@ fn report_hyperpolarizability(
     // The route is REPORTED, not implied: since analytic production β the analytic 2n+1 form is
     // the default wherever it applies, and the two routes have different error
     // budgets (machine precision on a converged response versus O(h^2)
-    // truncation), so a printed field step would be a lie on the analytic path.
+    // truncation), so a printed field step would be incorrect on the analytic path.
     println!(
         "beta: static first hyperpolarizability (a.u.), {}",
         match beta.route {

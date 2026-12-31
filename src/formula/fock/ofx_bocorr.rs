@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::jet::{LhsOps, Scalar};
+use rayon::prelude::*;
 
 /// `0.5 * c` hoisted out of the generic body below (design §1.2 `LhsOps`
 /// pitfall): inside a body carrying `where f64: LhsOps<T>` rustc resolves an
@@ -191,30 +192,32 @@ pub fn ofx_symv_work_vectors(pdual: &Matrix, s: &Matrix) -> Result<OfxSymvWorkVe
         });
     }
 
-    let mut pdual_diag = Vec::with_capacity(n);
-    let mut overlap_pdual_diag = Vec::with_capacity(n);
-    let mut overlap_pdual_overlap_diag = Vec::with_capacity(n);
-    for i in 0..n {
-        let mut sp_diag = 0.0;
-        let mut sps_diag = 0.0;
-        for j in 0..n {
-            let s_ij = s[(i, j)];
-            if s_ij == 0.0 {
-                continue;
-            }
-            sp_diag += s_ij * pdual[(j, i)];
-            for k in 0..n {
-                let p_jk = pdual[(j, k)];
-                if p_jk == 0.0 {
+    // One row of S per task: the rows are independent, each summed in index
+    // order.
+    let rows: Vec<(f64, f64)> = (0..n)
+        .into_par_iter()
+        .map(|i| {
+            let column: Vec<f64> = (0..n).map(|k| s[(k, i)]).collect();
+            let mut sp_diag = 0.0;
+            let mut sps_diag = 0.0;
+            for j in 0..n {
+                let s_ij = s[(i, j)];
+                if s_ij == 0.0 {
                     continue;
                 }
-                sps_diag += s_ij * p_jk * s[(k, i)];
+                sp_diag += s_ij * pdual[(j, i)];
+                for (&p_jk, &s_ki) in pdual.data()[j * n..(j + 1) * n].iter().zip(&column) {
+                    if p_jk == 0.0 {
+                        continue;
+                    }
+                    sps_diag += s_ij * p_jk * s_ki;
+                }
             }
-        }
-        pdual_diag.push(pdual[(i, i)]);
-        overlap_pdual_diag.push(sp_diag);
-        overlap_pdual_overlap_diag.push(sps_diag);
-    }
+            (sp_diag, sps_diag)
+        })
+        .collect();
+    let pdual_diag = (0..n).map(|i| pdual[(i, i)]).collect();
+    let (overlap_pdual_diag, overlap_pdual_overlap_diag) = rows.into_iter().unzip();
 
     Ok(OfxSymvWorkVectors {
         pdual_diag,

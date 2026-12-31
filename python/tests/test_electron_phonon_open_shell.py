@@ -100,11 +100,22 @@ def test_collinear_electron_phonon_spectral_channels(tmp_path):
         wrapped["spin_channels"], expected["spin_channels"], strict=True
     ):
         assert actual["spin"] == target["spin"]
+        # The Fermi level is an energy in eV, the density of states is per eV.
+        from gxtb_rs import _ase_units as _au
+
+        scale = {
+            "alpha2f": 1.0,
+            "fermi_level": _au._factor(*_au._ENERGY[:2]),
+            "fermi_dos": 1.0 / _au._factor(*_au._ENERGY[:2]),
+            "coupling_lambda": 1.0,
+        }
         for key in ("alpha2f", "fermi_level", "fermi_dos", "coupling_lambda"):
             actual_value, expected_value = actual[key], target[key]
             assert actual_value is not None and expected_value is not None
             np.testing.assert_allclose(
-                np.asarray(actual_value), np.asarray(expected_value), atol=4e-11
+                np.asarray(actual_value),
+                np.asarray(expected_value) * scale[key],
+                atol=4e-11 * scale[key],
             )
     np.testing.assert_allclose(wrapped["alpha2f"], expected["alpha2f"], atol=4e-11)
 

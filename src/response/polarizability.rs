@@ -107,7 +107,7 @@ pub fn static_polarizability(
     scf_options: &GeneratedScfOptions,
 ) -> Result<Polarizability> {
     require_molecular_polarizability(molecule, "the static polarizability")?;
-    let mut options = scf_options.clone();
+    let mut options = crate::nn::path::fitted(scf_options, molecule)?;
     options.include_derivative_buffers = false;
     let mut generated = calculator.generate_scf_state(molecule, options.clone())?;
     static_polarizability_from_state(&mut generated, &options)
@@ -134,6 +134,12 @@ pub fn static_polarizability_with_config(
         &generated.scc_potential.molecule,
         "the static polarizability",
     )?;
+    crate::response::degenerate_shell::warn_derivatives(&*generated, "static polarizability");
+    if crate::solvation::cpcmx_post::requested(options)
+        && (generated.magnetic_field.is_some() || options.magnetic_field.is_some())
+    {
+        return post_scf_polarizability_in_magnetic_field(generated, options, config);
+    }
     if crate::solvation::cpcmx_post::requested(options)
         && !has_iterated_basis(generated, options)
         && let Some(kt) = generated.electronic_state.electronic_kt.filter(|kt| *kt > 0.0)
@@ -163,6 +169,43 @@ pub fn static_polarizability_with_config(
         return thermal::polarizability(generated, options, config, kt);
     }
     Ok(static_polarizability_and_response_with_config(generated, options, config)?.0)
+}
+
+/// The static polarizability of post-SCF CPCM-X in a magnetic field: the
+/// conductor's plus the slope of the self-consistent model's in the strength
+/// of the restoring free energy.
+fn post_scf_polarizability_in_magnetic_field(
+    generated: &GeneratedScfState,
+    options: &GeneratedScfOptions,
+    config: &ResponseSolverConfig,
+) -> Result<Polarizability> {
+    use crate::solvation::cpcmx_post::electric::conductor_options;
+    use crate::solvation::restoring_strength;
+    let mut request = options.clone();
+    if request.magnetic_field.is_none() {
+        request.magnetic_field = generated.scc_options.magnetic_field.clone();
+    }
+    let in_field = crate::magnetic::field::static_polarizability_in_field;
+    let mut alpha = in_field(generated, &conductor_options(options), config)?;
+    let calculator =
+        crate::GxtbCalculator::new(generated.scc_potential.parameters.clone());
+    let molecule = &generated.scc_potential.molecule;
+    let slope = restoring_strength::slope(&request, |options| {
+        let state = calculator.generate_scf_state(molecule, options.clone())?;
+        let part = in_field(&state, options, config)?;
+        alpha.converged &= part.converged;
+        alpha.max_cg_residual = alpha.max_cg_residual.max(part.max_cg_residual);
+        alpha.iterations += part.iterations;
+        for line in part.warnings {
+            if !alpha.warnings.contains(&line) {
+                alpha.warnings.push(line);
+            }
+        }
+        Ok(part.tensor.into_iter().flatten().collect())
+    })?;
+    restoring_strength::add_to(alpha.tensor.iter_mut().flatten(), &slope.values);
+    alpha.warnings.push(restoring_strength::note("static polarizability", &slope));
+    Ok(alpha)
 }
 
 /// The raw first-order field response behind the polarizability, kept for
@@ -214,6 +257,7 @@ pub fn static_polarizability_and_response_with_config(
         &generated.scc_potential.molecule,
         "the static polarizability",
     )?;
+    crate::response::degenerate_shell::warn_derivatives(&*generated, "static polarizability");
     if !has_iterated_basis(generated, options) {
         return fixed_basis_polarizability_and_response(generated, options, solver_config);
     }
@@ -223,25 +267,116 @@ pub fn static_polarizability_and_response_with_config(
             "iterated-basis polarizability requires a converged electronic and basis-charge fixed point".into(),
         ));
     }
-    if crate::solvation::cpcmx_post::requested(&actual)
-        || crate::solvation::cpcmx_post::requested(options)
-    {
-        return Err(GxtbError::NotImplemented {
-            feature: "iterated q-vSZP basis response with the post-SCF CPCM-X electric restoration"
-                .into(),
-            stage: "post-SCF solvation response to the outer basis-charge fixed point".into(),
-        });
-    }
-    let (mut alpha, mut field) =
-        fixed_basis_polarizability_and_response(generated, &actual, solver_config)?;
-    super::basis_charge_response::add_static_field_feedback(
-        generated,
-        &actual,
-        solver_config,
-        &mut alpha,
-        &mut field,
-    )?;
+    // The post-SCF request may sit on either option set.
+    let request = [&actual, options]
+        .into_iter()
+        .find(|options| crate::solvation::cpcmx_post::requested(options));
+    let Some(request) = request else {
+        let (alpha, field, _) = iterated_basis_response(generated, &actual, solver_config)?;
+        return Ok((alpha, field));
+    };
+    let mut post = actual.clone();
+    post.solvation = request.solvation.clone();
+    let conductor = crate::solvation::cpcmx_post::electric::conductor_options(&post);
+    let (mut alpha, field, _) = iterated_basis_response(generated, &conductor, solver_config)?;
+    add_iterated_basis_restoration(generated, &post, &conductor, solver_config, &mut alpha)?;
     Ok((alpha, field))
+}
+
+/// The field response of an iterated q-vSZP state with the atomic charge
+/// response of its outer fixed point.
+fn iterated_basis_response(
+    generated: &mut GeneratedScfState,
+    options: &GeneratedScfOptions,
+    config: &ResponseSolverConfig,
+) -> Result<(Polarizability, FieldResponse, Vec<Vec<f64>>)> {
+    let (mut alpha, mut field) =
+        fixed_basis_polarizability_and_response(generated, options, config)?;
+    let charges = super::basis_charge_response::add_static_field_feedback(
+        generated, options, config, &mut alpha, &mut field,
+    )?;
+    Ok((alpha, field, charges))
+}
+
+/// The atomic charge response of an iterated q-vSZP state to each field axis.
+pub(crate) fn iterated_basis_field_charges(
+    generated: &mut GeneratedScfState,
+    options: &GeneratedScfOptions,
+    config: &ResponseSolverConfig,
+) -> Result<Vec<Vec<f64>>> {
+    let (alpha, _, charges) = iterated_basis_response(generated, options, config)?;
+    if !alpha.converged {
+        return Err(GxtbError::InvalidInput(
+            "the field response of the iterated q-vSZP basis did not converge".into(),
+        ));
+    }
+    Ok(charges)
+}
+
+/// The restoring part of the static polarizability on an iterated q-vSZP
+/// basis: central differences in the field of the analytic restoring dipole
+/// `−v·q^F`, with the leading step error removed. The outer basis-charge fixed
+/// point has no second-order field response to give it in closed form.
+fn add_iterated_basis_restoration(
+    generated: &GeneratedScfState,
+    options: &GeneratedScfOptions,
+    conductor: &GeneratedScfOptions,
+    config: &ResponseSolverConfig,
+    alpha: &mut Polarizability,
+) -> Result<()> {
+    const STEP: f64 = 5.0e-4;
+    let molecule = generated.scc_potential.molecule.clone();
+    let base = conductor.electric_field.unwrap_or([0.0; 3]);
+    let mut build = conductor.clone();
+    build.include_derivative_buffers = false;
+    build.initial_density = Some(generated.scf.density.clone());
+    build.initial_spin_density = generated
+        .unrestricted_scf
+        .as_ref()
+        .map(|u| (u.alpha_density.clone(), u.beta_density.clone()));
+    build.scc_charge_tolerance = build.scc_charge_tolerance.min(1.0e-10);
+    build.scf.energy_tolerance = build.scf.energy_tolerance.min(1.0e-11);
+    build.scf.density_tolerance = build.scf.density_tolerance.min(1.0e-10);
+    build.scf.residual_tolerance = build.scf.residual_tolerance.min(1.0e-10);
+    let dipole = |axis: usize, shift: f64| -> Result<[f64; 3]> {
+        let mut options_at = build.clone();
+        let mut field = base;
+        field[axis] += shift;
+        options_at.electric_field = Some(field);
+        let mut state = crate::integrals::generate_qvszp_scf_state(
+            &generated.scc_potential.parameters,
+            &molecule,
+            &options_at,
+        )?;
+        if !state.scf.converged || !state.scc_converged {
+            return Err(GxtbError::InvalidInput(
+                "the displaced field of the iterated-basis restoring polarizability did not converge"
+                    .into(),
+            ));
+        }
+        let mut post = options.clone();
+        post.electric_field = Some(field);
+        crate::solvation::cpcmx_post::electric::dipole_correction(&mut state, &post, config)
+    };
+    let mut columns = [[0.0; 3]; 3];
+    for (axis, column) in columns.iter_mut().enumerate() {
+        for (step, weight) in [(STEP, -1.0 / 3.0), (0.5 * STEP, 4.0 / 3.0)] {
+            let (plus, minus) = (dipole(axis, step)?, dipole(axis, -step)?);
+            for (value, (p, m)) in column.iter_mut().zip(plus.iter().zip(&minus)) {
+                *value += weight * (p - m) / (2.0 * step);
+            }
+        }
+    }
+    for i in 0..3 {
+        for j in 0..3 {
+            alpha.tensor[i][j] += 0.5 * (columns[i][j] + columns[j][i]);
+        }
+    }
+    alpha.warnings.push(format!(
+        "MODEL [CPCM-X post-SCF] The restoring part of the static polarizability on the iterated q-vSZP basis is a field difference of its analytic dipole (steps {STEP:.1e} and {:.1e} au). The amplitude export differentiates the conductor density.",
+        0.5 * STEP
+    ));
+    Ok(())
 }
 
 pub(crate) fn has_iterated_basis(
@@ -359,7 +494,10 @@ fn fixed_basis_polarizability_and_response(
         )?;
         // Unified solver, identity preconditioner (the retired unpreconditioned
         // `UcphfSystem::solve` loop, bit-identical).
-        let response_system = ResponseSystem::molecular_unrestricted(&system)?;
+        // The π-shell turn of a nearly linear radical is settled first
+        // (`soft_reference::settle_soft_turn`; nothing for other molecules).
+        let (response_system, turn) =
+            crate::response::soft_reference::unrestricted_field_system(generated, &system)?;
         let mut kernel = |da: &Matrix, db: &Matrix| {
             ucphf_analytic_kernel_apply(
                 state,
@@ -370,6 +508,19 @@ fn fixed_basis_polarizability_and_response(
                 da,
                 db,
             )
+        };
+        let response_system = {
+            let mut solver_kernel = |dp: &Density<f64>| -> Result<Density<f64>> {
+                let (da, db) = dp.pair()?;
+                let (ka, kb) = kernel(da, db)?;
+                Ok(Density::unrestricted(ka, kb))
+            };
+            crate::response::soft_reference::settle_soft_turn(
+                response_system,
+                turn,
+                &mut solver_kernel,
+                solver_config,
+            )?
         };
         for kappa in 0..3 {
             let rhs = SpinPair {

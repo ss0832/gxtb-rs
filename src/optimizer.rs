@@ -9,6 +9,8 @@ pub struct LbfgsOptions {
     pub max_iterations: usize,
     pub gradient_rms_tolerance: f64,
     pub step_tolerance: f64,
+    /// Length of the first trial along the negative gradient while no curvature
+    /// is known. A quasi-Newton step has its own length and starts at one.
     pub initial_step: f64,
     /// Optional upper bound on the Euclidean length of each trial displacement.
     /// The units are those of the optimization variables.
@@ -159,12 +161,14 @@ where
         }
 
         let mut direction = lbfgs_direction(&gradient, &s_history, &y_history, &rho_history);
-        if dot(&direction, &gradient) >= 0.0 {
+        let mut first_step = 1.0;
+        if s_history.is_empty() || dot(&direction, &gradient) >= 0.0 {
             direction = gradient.iter().map(|value| -value).collect();
+            first_step = options.initial_step;
         }
         let directional_derivative = dot(&gradient, &direction);
         let (next_x, next_energy, next_gradient, step_norm) =
-            line_search(&x, energy, &gradient, &direction, options, &mut evaluator)?;
+            line_search(&x, energy, &gradient, &direction, first_step, options, &mut evaluator)?;
 
         validate_gradient_len(
             initial.len(),
@@ -920,18 +924,22 @@ fn invert_3x3(m: &[[f64; 3]; 3]) -> Result<[[f64; 3]; 3]> {
     Ok(out)
 }
 
+/// Relative energy difference below which the line search goes by the gradient.
+const ENERGY_RESOLUTION: f64 = 1.0e-12;
+
 fn line_search<F>(
     x: &[f64],
     energy: f64,
     gradient: &[f64],
     direction: &[f64],
+    first_step: f64,
     options: &LbfgsOptions,
     evaluator: &mut F,
 ) -> Result<(Vec<f64>, f64, Vec<f64>, f64)>
 where
     F: FnMut(&[f64]) -> Result<(f64, Vec<f64>)>,
 {
-    let mut step = options.initial_step;
+    let mut step = first_step;
     if let Some(limit) = options.max_step_norm {
         let direction_norm = norm(direction);
         if direction_norm > 0.0 {
@@ -966,10 +974,15 @@ where
             candidate_gradient.len(),
             "line-search trial gradient",
         )?;
-        let sufficient_decrease = candidate_energy.is_finite()
-            && candidate_gradient.iter().all(|value| value.is_finite())
-            && candidate_energy <= energy + options.armijo_c1 * step * slope;
-        if sufficient_decrease {
+        let finite = candidate_energy.is_finite()
+            && candidate_gradient.iter().all(|value| value.is_finite());
+        let sufficient_decrease = candidate_energy <= energy + options.armijo_c1 * step * slope;
+        // Close to the minimum the decrease is smaller than the last digits of
+        // the energy; the gradient still tells.
+        let resolved_by_gradient = (candidate_energy - energy).abs()
+            <= ENERGY_RESOLUTION * energy.abs().max(1.0)
+            && norm(&candidate_gradient) < norm(gradient);
+        if finite && (sufficient_decrease || resolved_by_gradient) {
             return Ok((candidate, candidate_energy, candidate_gradient, step_norm));
         }
         step *= 0.5;
@@ -1171,7 +1184,7 @@ mod tests {
         };
         let mut evaluated = Vec::new();
         let (_, _, _, displacement) =
-            line_search(&[0.0], 0.0, &[-1.0], &[1.0e8], &options, &mut |x| {
+            line_search(&[0.0], 0.0, &[-1.0], &[1.0e8], 1.0, &options, &mut |x| {
                 evaluated.push(x[0]);
                 Ok((-x[0], vec![-1.0]))
             })
@@ -1189,7 +1202,7 @@ mod tests {
         ] {
             let mut attempts = 0;
             let (point, energy, _, _) =
-                line_search(&[1.0], 1.0, &[2.0], &[-2.0], &options, &mut |x| {
+                line_search(&[1.0], 1.0, &[2.0], &[-2.0], 1.0, &options, &mut |x| {
                     attempts += 1;
                     if x[0] < 0.0 {
                         Err(GxtbError::InvalidInput(message.into()))
@@ -1410,6 +1423,28 @@ mod tests {
             .map(|v| v.abs())
             .fold(0.0_f64, f64::max);
         assert!(max_stress < 1.0e-8, "residual stress {max_stress:.3e}");
+    }
+
+    /// A small first step must not shorten the quasi-Newton steps after it, and
+    /// energies rounded to twelve digits must not stop the search early.
+    #[test]
+    fn a_cautious_first_step_leaves_the_later_ones_alone() {
+        let curvature = [0.9, 0.05, 0.3, 0.012];
+        for initial_step in [1.0, 0.05, 1.0e-3] {
+            let options = LbfgsOptions {
+                initial_step,
+                gradient_rms_tolerance: 1.0e-9,
+                ..Default::default()
+            };
+            let result = lbfgs_minimize(&[1.0, -0.7, 0.4, 0.9], &options, |x| {
+                let energy: f64 = x.iter().zip(curvature).map(|(x, k)| 0.5 * k * x * x).sum();
+                let gradient = x.iter().zip(curvature).map(|(x, k)| k * x).collect();
+                Ok((-100.0 + (energy * 1.0e10).round() / 1.0e10, gradient))
+            })
+            .expect("quadratic");
+            assert!(result.converged, "first step {initial_step}");
+            assert!(result.iterations < 25, "{initial_step}: {} iterations", result.iterations);
+        }
     }
 
     #[test]

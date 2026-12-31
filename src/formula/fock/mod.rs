@@ -1244,9 +1244,57 @@ mod tests {
         // Y[2,0] = 0.5*lambda[O_p][O_s]*X[0,2]; Y[0,2] = 0.5*lambda[O_s][O_p]*X[2,0].
         assert!((y[(2, 0)] - 0.5 * 0.029655238426884136 * 0.5).abs() < 1.0e-15);
         assert!((y[(0, 2)] - 0.5 * 0.029655238426884136 * 0.9).abs() < 1.0e-15);
-        // Same-shell off-diagonal: RI[shell] * ((l(l+1)/2 + 2) X_vu - 2 X_uv).
+        // Same-shell off-diagonal: RI[shell] * ((2l-1 + 2) X_vu - 2 X_uv).
         assert!((y[(2, 1)] - ri[1] * 3.0 * 0.7).abs() < 1.0e-15);
         assert!((y[(1, 2)] - ri[1] * (-2.0) * 0.7).abs() < 1.0e-15);
+    }
+
+    /// The on-site exchange of one shell commutes with every orthogonal mixing
+    /// of its functions, for a density with a symmetric and an antisymmetric
+    /// part. `RI = lambda / (2(2l+1))` as the potential builds it.
+    #[test]
+    fn the_exchange_within_a_shell_is_invariant_under_rotations_for_p_d_and_f() {
+        for l in 1..=3_usize {
+            let n = 2 * l + 1;
+            let (shell, atom) = (vec![0_usize; n], vec![0_usize; n]);
+            let mut lambda = Matrix::zeros(1, 1);
+            lambda[(0, 0)] = 0.7;
+            let ri = [0.7 / (2.0 * n as f64)];
+            let image = |x: &Matrix| {
+                let mut y = Matrix::zeros(n, n);
+                onsite_fx_hadamard_add(&mut y, x, &lambda, &ri, &shell, &atom);
+                onsite_ri_hadamard_add(&mut y, x, &ri, &shell);
+                y
+            };
+            let mut x = Matrix::zeros(n, n);
+            for u in 0..n {
+                for v in 0..n {
+                    x[(u, v)] = ((3 * u + 7 * v + 1) as f64).sin();
+                }
+            }
+            // A product of plane rotations that mixes every pair.
+            let mut turned = x.clone();
+            let mut expected = image(&x);
+            for p in 0..n {
+                for q in p + 1..n {
+                    let (sine, cosine) = (0.3 + 0.17 * (p * n + q) as f64).sin_cos();
+                    for matrix in [&mut turned, &mut expected] {
+                        for k in 0..n {
+                            let (a, b) = (matrix[(p, k)], matrix[(q, k)]);
+                            matrix[(p, k)] = cosine * a - sine * b;
+                            matrix[(q, k)] = sine * a + cosine * b;
+                        }
+                        for k in 0..n {
+                            let (a, b) = (matrix[(k, p)], matrix[(k, q)]);
+                            matrix[(k, p)] = cosine * a - sine * b;
+                            matrix[(k, q)] = sine * a + cosine * b;
+                        }
+                    }
+                }
+            }
+            let difference = image(&turned).sub(&expected).unwrap().max_abs();
+            assert!(difference < 1.0e-13, "l = {l}: {difference:e}");
+        }
     }
 
     #[test]

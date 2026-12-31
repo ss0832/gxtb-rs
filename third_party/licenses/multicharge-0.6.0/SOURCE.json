@@ -1,0 +1,26 @@
+{
+  "audited_date": "2026-12-23",
+  "commit": "576f499b49eb57f8c2dc1ba6f7017800f1e332d9",
+  "commit_evidence": "public Git tag v0.6.0",
+  "copyright": "Copyright 2021-2026 Sebastian Ehlert",
+  "copyright_evidence": "fpm.toml",
+  "license": "Apache-2.0",
+  "notice_file": "none in the upstream repository",
+  "related_files_sha256": {
+    "src/multicharge/model/eeqbc.f90": "3fe32cae939fe6feb8c3fa44e457e11c44d77ae2e7ec4d4dc7a1430b2ab99dcc",
+    "src/multicharge/param.f90": "b789b7463be90cd84f3e5d55e795533a5e17e5ddbaefda6781bc1cbd59bebe09",
+    "src/multicharge/param/eeq2019.f90": "0c2c3cf1c57ec2175fed4a15980ced496d56bbb34ce7667110fea798fbfdcfeb",
+    "src/multicharge/param/eeqbc2025.f90": "b10fe96bf23ebe335a36b697ce1195d26e3e464dc844538e618e5e03208bf1e8"
+  },
+  "source_project": "multicharge",
+  "source_repository": "https://github.com/grimme-lab/multicharge",
+  "source_version": "0.6.0",
+  "verbatim_license_files": {
+    "LICENSE": {
+      "copy": "verbatim",
+      "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+      "source_path": "LICENSE"
+    }
+  },
+  "version_scope": "Version used for the comparison. The version originally consulted was not recorded."
+}

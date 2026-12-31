@@ -86,7 +86,7 @@ fn displaced(molecule: &Molecule, dof: usize, h: f64) -> Molecule {
 }
 
 #[test]
-#[ignore = "runtime: analytic quartic terms and nine re-converged periodic Hessians"]
+#[ignore = "runtime: analytic quartic terms and eleven re-converged periodic Hessians"]
 fn tilted_hydrogen_cell_quartic_matches_hessian_differences() {
     let cell = Lattice::new([[6.5, 0.3, 0.1], [0.4, 7.5, 0.2], [0.1, 0.8, 8.2]]).unwrap();
     let gas = Molecule::new(
@@ -126,8 +126,26 @@ fn tilted_hydrogen_cell_quartic_matches_hessian_differences() {
         result.cartesian
     };
     let center = hessian(0.0);
-    let steps = [0.016, 0.008, 0.004, 0.002];
-    let mut differences = [[0.0; 3]; 4];
+    // The second difference of the Hessian along coordinate 5 carries a
+    // truncation error `c h²` and a rounding/convergence error of order
+    // `δH / h²`. The pre-0.6.0 gate extrapolated its two FINEST steps and
+    // reached the `δH / h²` floor there: at `h = 0.002` the successive
+    // differences of `Φ_3455` turned round (ratio −1.5 instead of 4), which
+    // is the floor, not the analytic value, so the gate failed by 8.9e-5 on
+    // either quartic route. The step window is therefore CHOSEN from the
+    // data: the finest three consecutive ladder steps whose successive
+    // differences fall by the h² factor 4 (within 0.25) for every component
+    // — the window where truncation dominates the noise — and the reference
+    // is the two-level Richardson extrapolation over that window (h², h⁴
+    // eliminated).
+    //
+    // Measured (12/29, both quartic routes, values equal to 1e-14): the window
+    // [0.016, 0.008, 0.004] is chosen (ratios 3.9996, 4.0004, 4.0097; the
+    // finest window's are 3.56, 3.24, −1.51), and the analytic `Φ_5555`,
+    // `Φ_3355`, `Φ_3455` meet the extrapolation at 2.4e-6, 4.2e-7, 3.6e-7
+    // Eh/bohr⁴ (scale 9.96, relative 2.4e-7).
+    let steps = [0.032, 0.016, 0.008, 0.004, 0.002];
+    let mut differences = [[0.0; 3]; 5];
     for (step, row) in steps.into_iter().zip(&mut differences) {
         let plus = hessian(step);
         let minus = hessian(-step);
@@ -139,18 +157,35 @@ fn tilted_hydrogen_cell_quartic_matches_hessian_differences() {
         "Periodic H2 FC4 response residual {:.9e}",
         periodic.max_residual
     );
+    let ratio = |w: usize, i: usize| {
+        (differences[w][i] - differences[w + 1][i]) / (differences[w + 1][i] - differences[w + 2][i])
+    };
+    for w in 0..3 {
+        eprintln!(
+            "window {:?}: successive-difference ratios {:?}",
+            &steps[w..w + 3],
+            (0..indices.len()).map(|i| ratio(w, i)).collect::<Vec<_>>()
+        );
+    }
+    let window = (0..3)
+        .rev()
+        .find(|&w| (0..indices.len()).all(|i| (ratio(w, i) - 4.0).abs() <= 0.25))
+        .expect("no step window in the h² regime: the ladder is noise-dominated everywhere");
+    eprintln!("chosen window {:?}", &steps[window..window + 3]);
     let mut max_error = 0.0_f64;
     for (i, coordinates) in indices.into_iter().enumerate() {
-        let [coarse, middle, fine, finest] = differences.map(|row| row[i]);
-        let reference = (4.0 * finest - fine) / 3.0;
+        let [d1, d2, d3] = [0, 1, 2].map(|k| differences[window + k][i]);
+        let r1 = (4.0 * d2 - d1) / 3.0;
+        let r2 = (4.0 * d3 - d2) / 3.0;
+        let reference = (16.0 * r2 - r1) / 15.0;
         let value = periodic.values[i];
         let error = (value - reference).abs();
         max_error = max_error.max(error);
         eprintln!(
-            "{coordinates:?}: periodic {value:.17e}, isolated {:.17e}, differences \
-             [{coarse:.17e}, {middle:.17e}, {fine:.17e}, {finest:.17e}], \
-             Richardson {reference:.17e}, absolute error {error:.9e} Eh/bohr^4",
+            "{coordinates:?}: periodic {value:.17e}, isolated {:.17e}, differences {:?}, \
+             Richardson {reference:.17e} (one level {r2:.17e}), absolute error {error:.9e} Eh/bohr^4",
             isolated.values[i],
+            differences.map(|row| row[i]),
         );
     }
     assert!(

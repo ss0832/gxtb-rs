@@ -76,7 +76,7 @@ fn nacl() -> Molecule {
 /// length that is not the model's own minimum has librational branches that
 /// need not be stationary, and a periodic cell projects only the three
 /// TRANSLATIONS. The test therefore reports what was excluded rather than
-/// pretending the fixture is a relaxed crystal — and the exclusion path is
+/// stating that the fixture is a relaxed crystal — and the exclusion path is
 /// itself one of the two decisions this file exists to gate.
 #[test]
 fn the_phonon_thermodynamics_report_obeys_the_harmonic_monotonicities() {

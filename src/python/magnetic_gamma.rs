@@ -5,10 +5,20 @@ use numpy::{PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
-/// Orbital g-xTB SCC at Γ with paired orbitals or fixed collinear spin counts.
+use crate::response::diagnostic::FluxNumerators;
+
+/// The flux of an ordered lattice plane, or those of the three cell faces.
+#[derive(FromPyObject)]
+pub(super) enum Numerators {
+    Plane(i64),
+    Faces([i64; 3]),
+}
+
+/// Orbital g-xTB SCC of a crystal in a commensurate magnetic field, with
+/// paired orbitals or fixed collinear spin counts.
 #[pyfunction]
 #[pyo3(signature = (numbers, positions, cell, flux_numerator, flux_denominator, plane, *,
-    include_acp = false, charge = 0, uhf = 0, params = None, scf_max_cycles = None, scf_energy_tol = None,
+    mesh = [1, 1, 1], include_acp = false, include_multipoles = false, charge = 0, uhf = 0, params = None, scf_max_cycles = None, scf_energy_tol = None,
     scf_density_tol = None, scf_residual_tol = None, mixer = None, etemp = None))]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn periodic_magnetic_gamma_scf<'py>(
@@ -16,10 +26,12 @@ pub(super) fn periodic_magnetic_gamma_scf<'py>(
     numbers: PyReadonlyArray1<'py, i64>,
     positions: PyReadonlyArray2<'py, f64>,
     cell: PyReadonlyArray2<'py, f64>,
-    flux_numerator: i64,
+    flux_numerator: Numerators,
     flux_denominator: usize,
     plane: [usize; 2],
+    mesh: [usize; 3],
     include_acp: bool,
+    include_multipoles: bool,
     charge: i32,
     uhf: u8,
     params: Option<String>,
@@ -48,14 +60,17 @@ pub(super) fn periodic_magnetic_gamma_scf<'py>(
         etemp,
     )?;
     scf.include_acp = include_acp;
+    let request = crate::response::diagnostic::MagneticScfRequest {
+        numerators: match flux_numerator {
+            Numerators::Plane(value) => FluxNumerators::Plane(value),
+            Numerators::Faces(values) => FluxNumerators::Faces(values),
+        },
+        denominator: flux_denominator,
+        plane,
+        mesh,
+        include_multipoles,
+    };
     super::diagnostics_surface::finish_diagnostic(py, || {
-        crate::response::diagnostic::magnetic_gamma_scf(
-            &calculator,
-            &molecule,
-            scf,
-            flux_numerator,
-            flux_denominator,
-            plane,
-        )
+        crate::response::diagnostic::magnetic_gamma_scf(&calculator, &molecule, scf, &request)
     })
 }

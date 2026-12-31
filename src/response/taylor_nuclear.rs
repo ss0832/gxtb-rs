@@ -38,6 +38,12 @@
 //! read off the functional on the COMPLETE coefficients. One engine and one
 //! functional evaluation per order; the seed is built once and shared.
 //!
+//! The uniform electric field may move along the same line,
+//! `F(t) = F₀ + t·f`. Its operator `−F·μ[P; R]` is linear in the density and
+//! moves with the geometry, so it enters the Fock and the energy of the same
+//! Jet, and polarizing lines through both variables yields every mixed
+//! nuclear and field derivative.
+//!
 //! What is measured (the tests of this module, distorted water, tight SCF):
 //! order 1 against the production gradient and the geometry density response
 //! `dP/dR`, order 2 against the analytic Hessian, order 3 against the
@@ -53,7 +59,7 @@ use crate::jet::Jet;
 use crate::jet::builder::{CartesianOverlapSeed, Direction, JetDirections};
 use crate::matrix::Matrix;
 use crate::molecule::Molecule;
-use crate::response::kernel_jet::{FockTaylor, FrozenKernelJet, SpinFockTaylor};
+use crate::response::kernel_jet::{FockTaylor, FrozenKernelJet, SpinFockTaylor, field_along_line};
 use crate::response::strain_frozen::{FrozenContext, FrozenEnergy};
 
 /// The single-direction working Jet of the nuclear source (`Jet<1, 4, 5>`:
@@ -66,6 +72,8 @@ pub(crate) struct NuclearTaylorSource<'a> {
     molecule: &'a Molecule,
     options: &'a GeneratedScfOptions,
     pattern: Vec<[f64; 3]>,
+    /// `dF/dt` of the uniform field along the same line.
+    field: [f64; 3],
     order: usize,
     /// The Jet matrix builder seed, built once and cloned into every engine.
     seed: CartesianOverlapSeed,
@@ -79,9 +87,10 @@ impl<'a> NuclearTaylorSource<'a> {
         molecule: &'a Molecule,
         options: &'a GeneratedScfOptions,
         pattern: &[[f64; 3]],
+        field: [f64; 3],
         order: usize,
     ) -> Result<Self> {
-        if pattern.len() != molecule.len() || pattern.iter().flatten().any(|x| !x.is_finite()) {
+        if pattern.len() != molecule.len() || pattern.iter().flatten().chain(&field).any(|x| !x.is_finite()) {
             return Err(GxtbError::InvalidInput(
                 "nuclear Taylor response requires one finite displacement vector per atom".into(),
             ));
@@ -91,6 +100,7 @@ impl<'a> NuclearTaylorSource<'a> {
             molecule,
             options,
             pattern: pattern.to_vec(),
+            field,
             order,
             seed: CartesianOverlapSeed::build(calculator.parameters(), molecule, options)?,
             overlap: Vec::new(),
@@ -115,6 +125,7 @@ impl<'a> NuclearTaylorSource<'a> {
         options: &'a GeneratedScfOptions,
         generated: &GeneratedScfState,
         pattern: &[[f64; 3]],
+        field: [f64; 3],
         order: usize,
     ) -> Result<Self> {
         let density = generated
@@ -127,7 +138,7 @@ impl<'a> NuclearTaylorSource<'a> {
             .fock
             .as_ref()
             .ok_or_else(|| missing("converged Fock"))?;
-        let mut this = Self::prepare(calculator, molecule, options, pattern, order)?;
+        let mut this = Self::prepare(calculator, molecule, options, pattern, field, order)?;
         let taylor = this.fock_taylor_full(generated, std::slice::from_ref(density))?;
         let scale = fock.max_abs().max(f64::MIN_POSITIVE);
         let mut worst = 0.0_f64;
@@ -153,10 +164,11 @@ impl<'a> NuclearTaylorSource<'a> {
         options: &'a GeneratedScfOptions,
         generated: &GeneratedScfState,
         pattern: &[[f64; 3]],
+        field: [f64; 3],
         order: usize,
         density: &[Matrix; 2],
     ) -> Result<Self> {
-        let mut source = Self::prepare(calculator, molecule, options, pattern, order)?;
+        let mut source = Self::prepare(calculator, molecule, options, pattern, field, order)?;
         let rebuilt = source.spin_fock_taylor_full(generated, std::slice::from_ref(density))?;
         let state = &generated.electronic_state;
         let reference_focks = [
@@ -204,6 +216,7 @@ impl<'a> NuclearTaylorSource<'a> {
             density,
         )
         .with_seed(&self.seed)
+        .with_field_line(self.field)
     }
 
     fn fock_taylor_full(
@@ -262,7 +275,8 @@ impl<'a> NuclearTaylorSource<'a> {
         )?;
         let dirs =
             JetDirections::new(vec![Direction::Cartesian(self.pattern.clone())], self.order)?;
-        let geometry = context.seed().seed_route_a::<1, 4, 5>(&dirs)?;
+        let mut geometry = context.seed().seed_route_a::<1, 4, 5>(&dirs)?;
+        geometry.field = field_along_line(self.field);
         let alpha = density_polynomial(base.nrows(), densities.iter().map(|pair| &pair[0]));
         let beta = density_polynomial(base.nrows(), densities.iter().map(|pair| &pair[1]));
         let frozen = context.on_seed_with_spin_densities(&geometry, &alpha, &beta)?;
@@ -294,7 +308,8 @@ impl<'a> NuclearTaylorSource<'a> {
         )?;
         let dirs =
             JetDirections::new(vec![Direction::Cartesian(self.pattern.clone())], self.order)?;
-        let geometry = context.seed().seed_route_a::<1, 4, 5>(&dirs)?;
+        let mut geometry = context.seed().seed_route_a::<1, 4, 5>(&dirs)?;
+        geometry.field = field_along_line(self.field);
         let nao = base.nrows();
         for (k, m) in densities.iter().enumerate() {
             if m.nrows() != nao || m.ncols() != nao || k > self.order {

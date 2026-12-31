@@ -27,7 +27,45 @@ use crate::response::TdMethod;
 use crate::{GeneratedScfOptions, GxtbCalculator, GxtbError, Molecule, Result};
 use std::fmt::Write;
 
-const MAX_AOS: usize = 64;
+/// What a calculation keeps in memory beside the integrals themselves.
+#[derive(Clone, Copy)]
+enum Storage {
+    Spectrum,
+    GroundGradient,
+    ExcitedGradient,
+    Hessian,
+}
+
+impl Storage {
+    /// Estimated peak in bytes: packed integrals and their nuclear
+    /// derivatives, and square matrices over the particle–hole pairs.
+    fn bytes(self, aos: usize, pairs: usize, coordinates: usize, integrals: bool) -> Option<u64> {
+        let coordinates = coordinates as u64;
+        let copies = match self {
+            Self::Spectrum | Self::GroundGradient => 1,
+            Self::ExcitedGradient => 2,
+            // One first derivative per coordinate, and one mixed derivative
+            // for each worker.
+            Self::Hessian => coordinates
+                .checked_add(1)?
+                .checked_add(rayon::current_num_threads() as u64)?,
+        };
+        let squares = match self {
+            Self::GroundGradient => 0,
+            Self::Spectrum => 12,
+            Self::ExcitedGradient | Self::Hessian => 16,
+        };
+        let repulsion = if integrals {
+            gaussians::packed_bytes(aos)?.checked_mul(copies)?
+        } else {
+            0
+        };
+        (pairs as u64)
+            .checked_pow(2)?
+            .checked_mul(8 * squares)?
+            .checked_add(repulsion)
+    }
+}
 
 /// Gaussian basis and eigenproblem controls for the extended-space model.
 #[derive(Clone, Debug)]
@@ -39,6 +77,9 @@ pub struct ExtendedTdOptions {
     pub metric_cutoff: f64,
     pub states: usize,
     pub method: TdMethod,
+    /// Largest memory in bytes for the dense arrays. Defaults to the memory
+    /// that the operating system reports as available.
+    pub memory_limit_bytes: Option<u64>,
 }
 
 impl Default for ExtendedTdOptions {
@@ -52,6 +93,7 @@ impl Default for ExtendedTdOptions {
             metric_cutoff: basis.metric_cutoff,
             states: 8,
             method: TdMethod::Rpa,
+            memory_limit_bytes: basis.memory_limit_bytes,
         }
     }
 }
@@ -204,6 +246,7 @@ fn basis(
     molecule: &Molecule,
     state: &GeneratedScfState,
     options: &ExtendedTdOptions,
+    storage: Storage,
 ) -> Result<(Vec<CoulombShell>, usize, [usize; 2])> {
     let mut shells = coulomb_basis_from_potential(&state.scc_potential)?;
     let (core, ecp_electrons) = frozen_core_shells(calculator, molecule)?;
@@ -243,6 +286,18 @@ fn basis(
             max_l: options.max_l,
             metric_cutoff: options.metric_cutoff,
             ion_multiplicity: None,
+            memory_limit_bytes: options.memory_limit_bytes,
+        },
+        |aos| {
+            let channels = if molecule.spin_multiplicity() == 1 {
+                1
+            } else {
+                2
+            };
+            let pairs = counts[..channels].iter().try_fold(0_usize, |sum, &occ| {
+                sum.checked_add(occ.checked_mul(aos.checked_sub(frozen + occ)?)?)
+            })?;
+            storage.bytes(aos, pairs, 3 * molecule.len(), options.shells > 0)
         },
     )?;
     Ok((shells, frozen, counts))
@@ -290,9 +345,9 @@ fn extended_spectrum(
     }
     validate_reference(calculator, molecule, scf)?;
     let (parent, state) = calculator.calculate_with_generated_state(molecule, scf.clone())?;
-    let (basis, frozen, counts) = basis(calculator, molecule, &state, options)?;
+    let (basis, frozen, counts) = basis(calculator, molecule, &state, options, Storage::Spectrum)?;
     convergence(&state, counts.iter().sum())?;
-    let ao_count = check_ao_count(&basis)?;
+    let ao_count = ao_count(&basis);
     let [overlap, x, y, z] =
         gaussians::cross_moments(&basis, &basis, molecule.atoms()[0].position)?;
     let reference_ao = state.ao_count;
@@ -356,15 +411,53 @@ fn validate_reference(
     Ok(())
 }
 
-fn check_ao_count(basis: &[CoulombShell]) -> Result<usize> {
-    let ao_count = basis
-        .iter()
-        .map(|s| 2 * s.angular_momentum + 1)
-        .sum::<usize>();
-    if ao_count > MAX_AOS {
-        return Err(invalid(format!(
-            "the packed integral solver supports up to {MAX_AOS} total AOs"
-        )));
+fn ao_count(basis: &[CoulombShell]) -> usize {
+    basis.iter().map(|s| 2 * s.angular_momentum + 1).sum()
+}
+
+#[cfg(test)]
+mod storage_tests {
+    use super::{Storage, gaussians::packed_bytes};
+
+    const ALL: [Storage; 4] = [
+        Storage::Spectrum,
+        Storage::GroundGradient,
+        Storage::ExcitedGradient,
+        Storage::Hessian,
+    ];
+
+    #[test]
+    fn packed_size_counts_the_unique_integrals() {
+        for n in 0..7_usize {
+            let mut count = 0;
+            for i in 0..n {
+                for j in 0..=i {
+                    for k in 0..n {
+                        for l in 0..=k {
+                            count += u64::from((k, l) <= (i, j));
+                        }
+                    }
+                }
+            }
+            assert_eq!(packed_bytes(n), Some(8 * count), "{n}");
+        }
+        assert_eq!(packed_bytes(usize::MAX), None);
+        assert_eq!(packed_bytes(1 << 20), None);
     }
-    Ok(ao_count)
+
+    #[test]
+    fn estimates_grow_with_each_size_and_report_overflow() {
+        for storage in ALL {
+            let base = storage.bytes(40, 100, 9, true).unwrap();
+            assert!(storage.bytes(41, 100, 9, true).unwrap() > base);
+            assert!(storage.bytes(40, 101, 9, true).unwrap() >= base);
+            assert!(storage.bytes(40, 100, 12, true).unwrap() >= base);
+            assert!(storage.bytes(40, 100, 9, false).unwrap() < base);
+            assert_eq!(storage.bytes(usize::MAX, 1, 9, true), None);
+            assert_eq!(storage.bytes(1, usize::MAX, 9, true), None);
+        }
+        assert_eq!(Storage::GroundGradient.bytes(40, 100, 9, false), Some(0));
+        assert_eq!(Storage::Spectrum.bytes(0, 100, 9, true), Some(960_000));
+        assert_eq!(Storage::Hessian.bytes(1, 1, usize::MAX, true), None);
+    }
 }

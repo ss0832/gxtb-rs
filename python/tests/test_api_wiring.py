@@ -26,6 +26,7 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+import warnings
 
 import numpy as np
 import pytest
@@ -304,10 +305,11 @@ def test_cotton_mouton_and_mcd_compute_for_closed_shell_water(water):
     assert max(abs(band["faraday_b"]) for band in magnetic["states"]) > 1e-4
 
 
-def test_td_ecd_giao_requires_spin_conserving_rpa(water):
+def test_td_ecd_giao_covers_tda_and_open_shell_references(water):
     numbers, positions = water
-    with pytest.raises(NotImplementedError, match="molecular spin-conserving RPA"):
-        gxtb_native.td_ecd_giao(numbers, positions, n_states=3, method="tda")
+    tda = gxtb_native.td_ecd_giao(numbers, positions, n_states=3, method="tda")
+    assert tda["converged"] is True
+    assert len(tda["states"]) == 3
     open_shell = gxtb_native.td_ecd_giao(numbers, positions, n_states=3, charge=1, uhf=1)
     assert open_shell["converged"] is True
     assert open_shell["reference"] == "collinear spin-conserving"
@@ -538,6 +540,27 @@ def test_elastic_constants(helium_cell):
     assert result["base_stress"].shape == (3, 3)
 
 
+def test_elastic_constants_of_an_open_shell_cell_take_the_analytic_route():
+    """v0.6.0: the clamped-ion and the relaxed-ion tensor of an unrestricted
+    cell are analytic (values: test_open_shell_strain.py), and the one atom of
+    this cell has no internal strain, so the two are the same tensor."""
+    numbers = np.array([1], dtype=np.int64)
+    positions = np.array([[0.10, 0.05, 0.00]]) * CLI_BOHR_PER_ANGSTROM
+    cell = np.array([[3.4, 0.1, 0.0], [0.0, 3.5, 0.1], [0.1, 0.0, 3.6]]) * CLI_BOHR_PER_ANGSTROM
+    clamped = gxtb_native.elastic_constants(numbers, positions, cell, uhf=1)
+    assert clamped["route"] == "analytic-2n+1"
+    assert clamped["route_reason"] is None
+    assert np.isfinite(clamped["voigt"]).all()
+    assert clamped["interchange_asymmetry"] <= 1e-10 * np.abs(clamped["voigt"]).max()
+    relaxed = gxtb_native.elastic_constants(
+        numbers, positions, cell, uhf=1, relax_ions=True
+    )
+    assert relaxed["route"] == "analytic-2n+1"
+    assert relaxed["route_reason"] is None
+    assert relaxed["modes_kept"] == 0
+    assert np.abs(relaxed["voigt"] - clamped["voigt"]).max() <= 1e-12
+
+
 @needs_cli
 def test_elastic_c11_matches_the_cli(helium_cell, tmp_path):
     numbers, positions, cell = helium_cell
@@ -604,7 +627,7 @@ def test_third_order_elastic_analytic_route_refuses_a_step(helium_cell):
 def test_fourth_order_elastic_analytic_route_refuses_open_shell_strain(helium_cell):
     """The pure-strain analytic route requires the restricted strain response."""
     numbers, positions, cell = helium_cell
-    with pytest.raises(NotImplementedError, match="unrestricted strain response"):
+    with pytest.raises(NotImplementedError, match="open-shell strain response"):
         gxtb_native.fourth_order_elastic_constants(
             numbers, positions, cell, charge=1, uhf=1, route="analytic"
         )
@@ -841,7 +864,7 @@ def test_gruneisen(hydrogen_cell):
     assert len(modes) == 3 * len(numbers)
     for mode in modes:
         # Either a parameter or a stated reason for not producing one; never a
-        # fabricated number and never a silent omission.
+        # made-up number and never a silent omission.
         assert (mode["gruneisen"] is None) != (mode["skip_reason"] is None)
     table = result["thermal_expansion"]
     assert table is not None
@@ -984,6 +1007,11 @@ def test_equation_of_state_reports_both_forms_and_the_spread(helium_cell):
             numbers, scale * positions, scale * cell, etemp=0.0
         )["energy_per_cell"]
 
+    # The three parameters of either form meet the curvature at the minimum only
+    # in a scan close to it; over the default range they are 6 % off here.
+    scales = np.linspace(0.9825, 0.9925, 7)
+    close = gxtb_native.equation_of_state(numbers, positions, cell, scales=list(scales), etemp=0.0)
+    birch, vinet = close["birch_murnaghan"], close["vinet"]
     volume = birch["v0"]
     center = energy_at_volume(volume)
     for step in (1.0, 0.5):
@@ -991,8 +1019,8 @@ def test_equation_of_state_reports_both_forms_and_the_spread(helium_cell):
         below = energy_at_volume(volume - step) - center
         curvature = (above + below) / step**2
         reference = volume * curvature
-        assert birch["b0"] == pytest.approx(reference, rel=0.05)
-        assert vinet["b0"] == pytest.approx(reference, rel=0.05)
+        assert birch["b0"] == pytest.approx(reference, rel=0.01)
+        assert vinet["b0"] == pytest.approx(reference, rel=0.01)
 
 
 def test_static_dielectric_reports_the_lst_ratio_or_refuses(hydrogen_cell):
@@ -1248,3 +1276,107 @@ def test_the_molecular_analytic_tensors_are_not_the_periodic_ones():
     # torus partition, neither a keyword of the other.
     assert rows["dc"]["python_name"] != rows["periodic-dc"]["python_name"]
     assert rows["dc"]["ase_name"] != rows["periodic-dc"]["ase_name"]
+
+
+@pytest.mark.parametrize("uhf", [0, 1])
+@pytest.mark.parametrize("with_forces", [False, True])
+def test_the_free_energy_of_a_cell_holds_the_entropy(uhf, with_forces):
+    """In a large cell a molecule has its own free energy, and ``-TS`` with it."""
+    numbers = np.array([7, 1, 1])
+    positions = np.array([[0.0, 0.05, 0.02], [1.56, 0.1, 1.17], [-1.49, -0.05, 1.26]])
+    settings = dict(charge=1 - uhf, uhf=uhf, etemp=12000.0)
+    molecule = gxtb_native.single_point(numbers, positions, **settings)
+    cell = gxtb_native.periodic_single_point(
+        numbers, positions, np.diag([30.0, 31.0, 32.0]), forces=with_forces, **settings
+    )
+    assert molecule["electronic_entropy"] < -1.0e-3
+    # A charge interacts with its images, which moves the levels little.
+    assert cell["electronic_entropy"] == pytest.approx(molecule["electronic_entropy"], rel=1e-2)
+    assert cell["free_energy"] == pytest.approx(
+        cell["energy"] + cell["electronic_entropy"], abs=1e-12
+    )
+    assert cell["free_energy_per_cell"] == pytest.approx(cell["free_energy"], abs=1e-12)
+
+
+def test_the_force_of_a_warm_cell_is_the_derivative_of_the_free_energy():
+    numbers = np.array([7, 1, 1])
+    positions = np.array([[0.0, 0.05, 0.02], [1.56, 0.1, 1.17], [-1.49, -0.05, 1.26]])
+    cell = np.array([[5.4, 0.0, 0.0], [0.3, 7.1, 0.0], [-0.2, 0.25, 6.9]])
+    settings = dict(uhf=1, etemp=12000.0, scf_energy_tol=1e-11, scf_density_tol=1e-9)
+    direction = np.array([[0.3, -0.4, 0.2], [-0.5, 0.1, 0.35], [0.25, 0.3, -0.45]])
+
+    def value(key, step):
+        moved = positions + step * direction
+        return gxtb_native.periodic_single_point(numbers, moved, cell, **settings)[key]
+
+    forces = gxtb_native.periodic_single_point(numbers, positions, cell, forces=True, **settings)
+    slope = -np.sum(np.asarray(forces["forces"]) * direction)
+    step = 5e-3
+    difference = {
+        key: (value(key, step) - value(key, -step)) / (2 * step) for key in ("free_energy", "energy")
+    }
+    assert difference["free_energy"] == pytest.approx(slope, abs=2e-6)
+    assert abs(difference["energy"] - slope) > 1e-4
+
+
+def test_analytic_mixed_derivatives_match_the_quartic_entry_and_refuse_bad_text(dihydrogen):
+    """v0.6.0 `analytic_mixed_derivatives`: a Cartesian quadruple on H2 is the
+    value `analytic_quartic_force_constants` returns for the same quadruple
+    (the two entries reach the same engine through different parsers), and
+    malformed slot text is refused before any SCF."""
+    numbers, positions = dihydrogen
+    mixed = gxtb_native.analytic_mixed_derivatives(numbers, positions, "c2,c2,c5,c5")
+    direct = gxtb_native.analytic_quartic_force_constants(
+        numbers, positions, [[2, 2, 5, 5]]
+    )
+    assert mixed["tuples"] == [["c2", "c2", "c5", "c5"]]
+    assert mixed["values"][0] == pytest.approx(direct["values"][0], rel=1e-10, abs=1e-12)
+    assert abs(mixed["values"][0]) > 1e-3
+    for bad, message in [
+        ("c2,c2", "3 or 4"),
+        ("c2,c2,c6", "outside 0..6"),
+        ("c2,c2,e6", "outside 0..6"),
+        ("c2,c2,x0", "unknown kind"),
+        ("p0,c2,c2", "no pattern table"),
+        ("c2,c2,c2;c2,c2,c2,c2", "mix orders"),
+    ]:
+        with pytest.raises(ValueError, match=message):
+            gxtb_native.analytic_mixed_derivatives(numbers, positions, bad)
+
+
+def test_analytic_mixed_derivatives_on_an_open_shell_cell():
+    """Up to two strain slots per tuple are carried on an unrestricted cell, a
+    warning names the strains no difference has been compared with, and a
+    third strain slot is refused by name at both orders."""
+    numbers = np.array([1], dtype=np.int64)
+    positions = np.array([[0.10, 0.05, 0.00]]) * CLI_BOHR_PER_ANGSTROM
+    cell = np.array([[3.4, 0.1, 0.0], [0.0, 3.5, 0.1], [0.1, 0.0, 3.6]]) * CLI_BOHR_PER_ANGSTROM
+    result = gxtb_native.analytic_mixed_derivatives(
+        numbers, positions, "c0,c0,e0", cell=cell, uhf=1
+    )
+    assert result["tuples"] == [["c0", "c0", "e0"]]
+    assert np.isfinite(result["values"]).all()
+    assert result["provenance"] == "Analytic"
+    warned = "have not been compared with finite differences"
+    assert not any(warned in line for line in result["warnings"])
+
+    def mixed(tuples):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            out = gxtb_native.analytic_mixed_derivatives(
+                numbers, positions, tuples, cell=cell, uhf=1
+            )
+        assert np.isfinite(out["values"]).all()
+        return [line for line in out["warnings"] if warned in line]
+
+    assert mixed("c0,e0,e1;c0,e3,e5;c0,c1,e0") == []
+    (line,) = mixed("c0,c0,e0;c0,c1,e4;c0,c1,e2")
+    assert "RESULT MAY BE WRONG" in line and "e2; e4" in line
+    assert mixed("c0,c1,e1,e0;c0,c1,c2,e0") == []
+    (line,) = mixed("c0,c1,e1,e0;c0,c1,e0,e4;c0,c1,c2,e3")
+    assert "e0,e4; e3" in line
+    for tuples in ["e0,e1,e2", "c0,e0,e1,e2", "e0,e0,e0,e0"]:
+        with pytest.raises(NotImplementedError, match="STRAIN slot"):
+            gxtb_native.analytic_mixed_derivatives(
+                numbers, positions, tuples, cell=cell, uhf=1
+            )

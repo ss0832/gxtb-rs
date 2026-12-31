@@ -16,7 +16,7 @@ pub(super) fn finish_diagnostic(
     py: Python<'_>,
     compute: impl FnOnce() -> crate::Result<crate::response::diagnostic::DiagnosticResult> + Send,
 ) -> PyResult<Py<PyAny>> {
-    let (value, warnings) = py.allow_threads(|| capture_solver_warnings(compute));
+    let (value, warnings) = py.detach(|| capture_solver_warnings(compute));
     set_solve_report(py, None, None, None, &warnings)?;
     let value = value.map_err(to_py_err)?;
     let value = toml::Value::try_from(value).map_err(|e| PyValueError::new_err(e.to_string()))?;

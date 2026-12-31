@@ -228,9 +228,10 @@ def test_chiral_giao_cli_matches_pyo3(
         {"etemp": 300.0},
     ],
 )
-def test_giao_rejects_states_outside_the_response_model(conditions):
-    with pytest.raises(NotImplementedError, match="London-orbital ECD"):
-        gxtb_native.td_ecd_giao(NUMBERS, GEOMETRY, params=PARAMS, **conditions)
+def test_giao_covers_tda_field_and_finite_temperature(conditions):
+    result = gxtb_native.td_ecd_giao(NUMBERS, GEOMETRY, params=PARAMS, **conditions)
+    assert result["converged"] is True
+    assert result["states"]
 
 
 def test_giao_reports_the_c2_peroxide_cation_rpa_instability():

@@ -8,7 +8,7 @@
 //! The fixture is the one the stress-difference route's own gates use
 //! (`src/elastic/third_order.rs::tests::nacl`, the ideal rock-salt Γ cell at
 //! `a = 5.6 Å`), so the two routes are compared on the same crystal at the
-//! same physics and a disagreement cannot be blamed on the input.
+//! same physics and a disagreement cannot be attributed to the input.
 //!
 //! # What is gated
 //!
@@ -337,24 +337,21 @@ fn the_analytic_fourth_order_refuses_a_molecule_before_any_scf() {
         other => panic!("expected InvalidInput for a molecule, got {other:?}"),
     }
 }
-/// Gate 4a': a MIXED strain quadruple — a strain leg beside a nuclear or field
-/// leg — is still refused at analytic fourth-order elastic constants, before any SCF, and names the
-/// AMPLITUDE REGISTRY as the reason rather than a missing Jet.
-///
-/// This is the half of the old gate 4a that is still true, kept as its own
-/// gate rather than deleted: the mixed pair's frozen objects would have to
-/// cross `Slot::Strain` (a CONV-VOIGT amplitude) and
-/// `PerturbationId::Strain { a, b }` (the raw tensor component), which differ
-/// by a factor of two on every shear.
+/// Gate 4a': a MIXED strain quadruple — a strain leg beside a nuclear leg —
+/// is CARRIED since v0.6.0 (its mixed pairs are built on the frozen-kernel Jet
+/// in the CONV-VOIGT registry; `tests/analytic_mixed_strain_quartic.rs` gates
+/// the values). What stays refused before any SCF is the same quadruple on a
+/// molecule: a strain slot names a lattice deformation, and there is none.
 #[test]
-fn a_mixed_strain_quadruple_is_still_refused_at_rf_s4() {
+fn a_mixed_strain_quadruple_on_a_molecule_is_refused_before_the_scf() {
     use gxtb_rs::response::quartic_force::{
         AnalyticQuarticOptions, Slot, analytic_fourth_derivatives_along,
     };
     let pattern = vec![vec![[1.0, 0.0, 0.0], [0.0, 0.0, 0.0]]];
+    let molecule = Molecule::new(nacl().atoms().to_vec(), 0).expect("NaCl pair");
     let error = analytic_fourth_derivatives_along(
         &calculator(),
-        &nacl(),
+        &molecule,
         &GeneratedScfOptions::default(),
         &AnalyticQuarticOptions::default(),
         &pattern,
@@ -365,21 +362,13 @@ fn a_mixed_strain_quadruple_is_still_refused_at_rf_s4() {
             Slot::Pattern(0),
         ]],
     )
-    .expect_err("a mixed strain quadruple has no frozen pair");
+    .expect_err("a strain slot needs a cell");
     match error {
-        GxtbError::NotImplemented { feature, stage } => {
-            assert!(
-                stage.starts_with("analytic fourth-order elastic constants"),
-                "the mixed refusal must keep its stage, got {stage:?}"
-            );
-            for needle in ["MIXED strain slot", "CONV-VOIGT", "C_44"] {
-                assert!(
-                    feature.contains(needle),
-                    "the mixed refusal must name {needle:?}; got {feature}"
-                );
-            }
-        }
-        other => panic!("expected a typed NotImplemented, got {other:?}"),
+        GxtbError::InvalidInput(message) => assert!(
+            message.contains("periodic input"),
+            "the refusal must name the cell: {message}"
+        ),
+        other => panic!("expected InvalidInput for a molecule, got {other:?}"),
     }
 }
 

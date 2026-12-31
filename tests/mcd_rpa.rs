@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // This file is part of gxtb-rs.
-//! Complete restricted RPA Faraday bands checked against complex finite-field SCF and RPA.
+//! Complete restricted RPA and TDA Faraday bands checked against complex
+//! finite-field SCF and the corresponding finite-field excitation matrices.
 
 use faer::{Mat, c64};
 use gxtb_rs::magnetic::faraday_terms_from_state;
@@ -28,7 +29,12 @@ fn from_faer(input: &Mat<c64>) -> ComplexMatrix {
     output
 }
 
-fn finite_lines(state: &GeneratedScfState, axis: usize, field: f64) -> (Vec<f64>, Vec<f64>) {
+fn finite_lines(
+    state: &GeneratedScfState,
+    axis: usize,
+    field: f64,
+    method: TdMethod,
+) -> (Vec<f64>, Vec<f64>) {
     let mut b = [0.0; 3];
     b[axis] = field;
     let mut config = MagneticFieldOptions::default();
@@ -109,6 +115,35 @@ fn finite_lines(state: &GeneratedScfState, axis: usize, field: f64) -> (Vec<f64>
         hermiticity < 1e-7,
         "finite-B RPA Hessian defect {hermiticity:.6e}"
     );
+    let dipoles = ao_dipole_matrices(potential)
+        .unwrap()
+        .map(|ao| mos.vectors.adjoint() * london.apply(&ao).to_faer() * &mos.vectors);
+    let circular = |moments: &dyn Fn(usize, usize) -> c64| -> Vec<f64> {
+        (0..n)
+            .map(|root| {
+                let x = moments((axis + 1) % 3, root);
+                let iy = imaginary_unit * moments((axis + 2) % 3, root);
+                ((x + iy).norm_sqr() - (x - iy).norm_sqr()) * 0.5
+            })
+            .collect()
+    };
+    if method == TdMethod::Tda {
+        // The resonant block alone.
+        let block = Mat::from_fn(n, n, |row, col| hessian[(row, col)]);
+        let roots = generalized_hermitian_eigen(&block, &Mat::identity(n, n)).unwrap();
+        let strengths = circular(&|polarization, root| {
+            pairs
+                .iter()
+                .enumerate()
+                .map(|(p, &(a, i))| {
+                    dipoles[polarization][(i, a)]
+                        * roots.vectors[(p, root)]
+                        * std::f64::consts::SQRT_2
+                })
+                .sum::<c64>()
+        });
+        return (roots.values, strengths);
+    }
     let identity = Mat::<c64>::identity(2 * n, 2 * n);
     let stable = generalized_hermitian_eigen(&hessian, &identity).unwrap();
     assert!(stable.values[0] > 0.0, "finite-B RPA stability");
@@ -129,9 +164,6 @@ fn finite_lines(state: &GeneratedScfState, axis: usize, field: f64) -> (Vec<f64>
     let response = j_root * &result.vectors;
     let energy = result.values[n..].to_vec();
     assert!(energy[0] > 0.0 && result.values[n - 1] < 0.0);
-    let dipoles = ao_dipole_matrices(potential)
-        .unwrap()
-        .map(|ao| mos.vectors.adjoint() * london.apply(&ao).to_faer() * &mos.vectors);
     let moments = |polarization: usize, root: usize| {
         let operator = &dipoles[polarization];
         let q = n + root;
@@ -146,13 +178,7 @@ fn finite_lines(state: &GeneratedScfState, axis: usize, field: f64) -> (Vec<f64>
             })
             .sum::<c64>()
     };
-    let strengths = (0..n)
-        .map(|root| {
-            let x = moments((axis + 1) % 3, root);
-            let iy = imaginary_unit * moments((axis + 2) % 3, root);
-            ((x + iy).norm_sqr() - (x - iy).norm_sqr()) * 0.5
-        })
-        .collect();
+    let strengths = circular(&moments);
     (energy, strengths)
 }
 
@@ -174,7 +200,7 @@ fn centred(molecule: Molecule) -> Molecule {
     Molecule::new(atoms, 0).unwrap()
 }
 
-fn assert_spectrum(molecule: Molecule, label: &str) {
+fn assert_spectrum(molecule: Molecule, label: &str, method: TdMethod) {
     let molecule = centred(molecule);
     let calculator = GxtbCalculator::new(ParameterStore::from_path("data/parameters").unwrap());
     let mut options = GeneratedScfOptions::default();
@@ -187,7 +213,8 @@ fn assert_spectrum(molecule: Molecule, label: &str) {
         .unwrap();
     let td = TdOptions {
         n_states: 5,
-        method: TdMethod::Rpa,
+        method,
+        include_antisym_exchange: method == TdMethod::Tda,
         tolerance: 1e-11,
         ..Default::default()
     };
@@ -214,7 +241,7 @@ fn assert_spectrum(molecule: Molecule, label: &str) {
         );
         assert!((original.faraday_b - translated.faraday_b).abs() < 1e-9);
     }
-    let (base, _) = finite_lines(&state, 0, 0.0);
+    let (base, _) = finite_lines(&state, 0, 0.0, method);
     let mut start = 0;
     let bands: Vec<_> = analytic
         .states
@@ -241,8 +268,8 @@ fn assert_spectrum(molecule: Molecule, label: &str) {
     let estimates = steps.map(|h| {
         let mut values = vec![0.0; expected.len()];
         for axis in 0..3 {
-            let (up, up_strength) = finite_lines(&state, axis, h);
-            let (down, down_strength) = finite_lines(&state, axis, -h);
+            let (up, up_strength) = finite_lines(&state, axis, h, method);
+            let (down, down_strength) = finite_lines(&state, axis, -h, method);
             for (line, band) in bands.iter().enumerate() {
                 let omega = analytic.states[line].omega;
                 for root in band.clone() {
@@ -271,7 +298,7 @@ fn assert_spectrum(molecule: Molecule, label: &str) {
             .map(|i| (expected[i] - (4.0 * estimates[3][i] - estimates[2][i]) / 3.0).abs())
             .fold(0.0_f64, f64::max);
         println!(
-            "{label} RPA {coefficient} scale {scale:.9e}, raw errors {raw:?}, Richardson {error:.9e}"
+            "{label} {method:?} {coefficient} scale {scale:.9e}, raw errors {raw:?}, Richardson {error:.9e}"
         );
         if (label, coefficient) == ("CO", "A") || (label, coefficient) == ("H2O", "B") {
             assert!(scale > 1e-5);
@@ -281,9 +308,8 @@ fn assert_spectrum(molecule: Molecule, label: &str) {
     }
 }
 
-#[test]
-fn carbon_monoxide_rpa_has_a_faraday_a_term() {
-    let molecule = Molecule::new(
+fn carbon_monoxide() -> Molecule {
+    Molecule::new(
         vec![
             Atom {
                 atomic_number: 6,
@@ -296,12 +322,29 @@ fn carbon_monoxide_rpa_has_a_faraday_a_term() {
         ],
         0,
     )
-    .unwrap();
-    assert_spectrum(molecule, "CO");
+    .unwrap()
+}
+
+fn water() -> Molecule {
+    Molecule::from_xyz_file("data/water.xyz", CoordinateUnit::Angstrom).unwrap()
+}
+
+#[test]
+fn carbon_monoxide_rpa_has_a_faraday_a_term() {
+    assert_spectrum(carbon_monoxide(), "CO", TdMethod::Rpa);
 }
 
 #[test]
 fn water_rpa_has_a_faraday_b_term() {
-    let molecule = Molecule::from_xyz_file("data/water.xyz", CoordinateUnit::Angstrom).unwrap();
-    assert_spectrum(molecule, "H2O");
+    assert_spectrum(water(), "H2O", TdMethod::Rpa);
+}
+
+#[test]
+fn carbon_monoxide_tda_with_antisymmetric_exchange() {
+    assert_spectrum(carbon_monoxide(), "CO", TdMethod::Tda);
+}
+
+#[test]
+fn water_tda_with_antisymmetric_exchange() {
+    assert_spectrum(water(), "H2O", TdMethod::Tda);
 }

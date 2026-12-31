@@ -1,20 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // This file is part of gxtb-rs.
-//! Python entry point for molecular noncollinear spinor g-xTB.
+//! Python entry point for noncollinear spinor g-xTB of molecules and cells.
 
 use std::collections::BTreeMap;
 
 use super::{
-    capture_solver_warnings, lattice_from_array_with_periodicity, matrix_to_array, molecular_setup,
-    periodic_setup, set_solve_report, to_py_err, zeta_model_from_python,
+    apply_cpcmx, capture_solver_warnings, lattice_from_array_with_periodicity, matrix_to_array,
+    molecular_setup, periodic_setup, resolve_params, restricted_open::set_harmonic_items,
+    set_solve_report, to_py_err, zeta_model_from_python,
 };
 use crate::spin::generalized_ks::{
     GksDerivativeOrder, MolecularGksResult, molecular_gks, molecular_gks_hessian,
     molecular_gks_hessian_with_soc, molecular_gks_with_soc, periodic_gks,
-    periodic_gks_orbital_magnetization,
+    periodic_gks_orbital_magnetization, periodic_gks_with_stress,
 };
 use crate::spin::noncollinear::SpinRotation;
-use numpy::{PyArray2, PyReadonlyArray1, PyReadonlyArray2};
+use numpy::{PyArray1, PyArray2, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::{
     exceptions::PyValueError,
     prelude::*,
@@ -31,9 +32,16 @@ fn spin_rotations_from_python(rows: Option<Vec<[f64; 4]>>) -> PyResult<Option<Ve
     .map_err(to_py_err)
 }
 
-/// Molecular noncollinear spinor g-xTB in atomic units.
+/// Noncollinear spinor g-xTB of a molecule or a cell, in atomic units.
+///
+/// `stress` adds `(1/V) dA/d(strain)` of a cell. `follow_instabilities`
+/// diagonalizes the second variation of the converged state and follows a
+/// negative direction to a lower stationary point (`lowest_curvature`,
+/// `instabilities_followed`). A Hessian brings the harmonic frequencies and,
+/// for a molecule, the static polarizability, the atomic polar tensors and the
+/// IR intensities. `masses` (amu) act on the modes only.
 #[pyfunction]
-#[pyo3(signature=(numbers,positions,cell=None,*,pbc=None,kpoints=None,order=0,spin_rotations=None,spin_weights=false,soc_zeta=None,soc_provenance=None,soc_model=None,charge=0,uhf=0,params=None,efield=None,scf_max_cycles=None,scf_energy_tol=None,scf_density_tol=None,scf_residual_tol=None,mixer=None,etemp=None,solvent=None,solvent_params=None))]
+#[pyo3(signature=(numbers,positions,cell=None,*,pbc=None,kpoints=None,order=0,spin_rotations=None,spin_weights=false,soc_zeta=None,soc_provenance=None,soc_model=None,charge=0,uhf=0,params=None,efield=None,scf_max_cycles=None,scf_energy_tol=None,scf_density_tol=None,scf_residual_tol=None,mixer=None,etemp=None,solvent=None,solvent_params=None,stress=false,follow_instabilities=false,cpcmx=None,cpcmx_mode=None,masses=None, keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn gks<'py>(
     py: Python<'py>,
@@ -60,13 +68,21 @@ pub(super) fn gks<'py>(
     etemp: Option<f64>,
     solvent: Option<String>,
     solvent_params: Option<String>,
+    stress: bool,
+    follow_instabilities: bool,
+    cpcmx: Option<String>,
+    cpcmx_mode: Option<String>,
+    masses: Option<Vec<f64>>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     if order > 2 {
         return Err(PyValueError::new_err(
             "GKS order must be 0 (energy), 1 (gradient), or 2 (Hessian)",
         ));
     }
-    if cell.is_none() && (pbc.is_some() || kpoints.is_some()) {
+    if cell.is_none() && (pbc.is_some() || kpoints.is_some() || stress) {
         return Err(PyValueError::new_err("periodic GKS controls require cell="));
     }
     let soc = if soc_zeta.is_some() || soc_provenance.is_some() || soc_model.is_some() {
@@ -85,7 +101,7 @@ pub(super) fn gks<'py>(
         &positions,
         charge,
         uhf,
-        params,
+        params.clone(),
         efield,
         scf_max_cycles,
         scf_energy_tol,
@@ -95,7 +111,19 @@ pub(super) fn gks<'py>(
         etemp,
         solvent,
         solvent_params,
+        keep_degenerate_state,
+        saddle_check.clone(),
+        descend_saddle,
     )?;
+    if cpcmx.is_some() || cpcmx_mode.is_some() {
+        apply_cpcmx(
+            &mut options,
+            &resolve_params(params)?,
+            cpcmx.as_deref(),
+            cpcmx_mode.as_deref(),
+        )?;
+    }
+    options.scf.follow_spinor_instabilities = follow_instabilities;
     let out = PyDict::new(py);
     if let Some(cell) = cell.as_ref() {
         let periodicity =
@@ -107,8 +135,13 @@ pub(super) fn gks<'py>(
             GksDerivativeOrder::Gradient,
             GksDerivativeOrder::Hessian,
         ][order as usize];
+        let evaluate = if stress {
+            periodic_gks_with_stress
+        } else {
+            periodic_gks
+        };
         let (report, warnings) = capture_solver_warnings(|| {
-            periodic_gks(
+            evaluate(
                 &calculator,
                 &molecule,
                 options,
@@ -143,8 +176,13 @@ pub(super) fn gks<'py>(
         )?;
         out.set_item("band_energies", &bands.energies)?;
         out.set_item("band_occupations", &bands.occupations)?;
+        if let Some(stress) = &report.stress {
+            out.set_item("stress", rows(py, stress)?)?;
+            out.set_item("stress_units", "Eh/bohr^3")?;
+        }
         if let Some(hessian) = &report.hessian {
             out.set_item("hessian", matrix_to_array(py, hessian))?;
+            set_harmonic_items(py, &out, &molecule, hessian, None, None, masses.as_deref())?;
             out.set_item("hessian_units", "Eh/bohr^2")?;
             out.set_item("spin_rotation_nullity", report.spin_rotation_nullity)?;
             out.set_item("hessian_asymmetry", report.supercell_hessian_asymmetry)?;
@@ -195,6 +233,15 @@ pub(super) fn gks<'py>(
         });
         let hessian = hessian.map_err(to_py_err)?;
         out.set_item("hessian", matrix_to_array(py, &hessian.matrix))?;
+        set_harmonic_items(
+            py,
+            &out,
+            &molecule,
+            &hessian.matrix,
+            hessian.electric.as_ref(),
+            efield,
+            masses.as_deref(),
+        )?;
         out.set_item("hessian_units", "Eh/bohr^2")?;
         out.set_item("hessian_asymmetry", hessian.asymmetry)?;
         out.set_item("spin_rotation_nullity", hessian.spin_rotation_nullity)?;
@@ -211,6 +258,7 @@ pub(super) fn gks<'py>(
             "smallest_orbital_curvature",
             hessian.smallest_orbital_curvature,
         )?;
+        out.set_item("hessian_provenance", format!("{:?}", hessian.provenance))?;
         (hessian.reference, Some(hessian.response_residual), warnings)
     } else {
         let (reference, warnings) = capture_solver_warnings(|| match &soc {
@@ -393,6 +441,13 @@ fn set_reference(
     out.set_item("energy_units", "Eh")?;
     out.set_item("provenance", "analytic")?;
     out.set_item("scf_cycles", result.spinor.cycles)?;
+    if let Some(dipole) = result.dipole {
+        out.set_item("dipole", PyArray1::from_vec(py, dipole.to_vec()))?;
+    }
+    if let Some(stability) = &result.spinor.stability {
+        out.set_item("lowest_curvature", stability.lowest_curvature)?;
+        out.set_item("instabilities_followed", stability.descents)?;
+    }
     if let Some(thermal) = &result.spinor.thermal {
         out.set_item("electronic_kt", thermal.kt)?;
         out.set_item("chemical_potential", thermal.chemical_potential)?;

@@ -44,7 +44,7 @@ if [ "$errors" != "0" ] || [ "$build_status" != "0" ]; then
   printf '%s\n' "$build_log" | grep -E '^error' -A 6 | head -50
   exit 1
 fi
-# Warnings were counted but never gated, so a warning-clean tree could rot
+# Warnings were counted but never gated, so a warning-clean tree could go out of date
 # silently between audits. The project's standing bar is ZERO.
 #
 # NOTE on what this can and cannot see: an up-to-date incremental build emits
@@ -169,7 +169,7 @@ if cargo nextest --version >/dev/null 2>&1; then
   # failure looks like. The floor sits far below the real count (~900) so it
   # never trips on a legitimate reduction.
   if [ -z "$tests_run" ] || [ "$tests_run" -lt 500 ]; then
-    echo "SUSPICIOUS: only ${tests_run:-0} tests ran — test-phase compile failure?"
+    echo "CHECK: only ${tests_run:-0} tests ran — test-phase compile failure?"
     printf '%s\n' "$log" | grep -E '^error' -A 6 | head -50
     exit 1
   fi
@@ -188,7 +188,7 @@ else
   # exact hole reported "ALL GREEN" over a broken build once; hence the floor
   # and the exit code check.
   if [ "$ok" -lt 5 ]; then
-    echo "SUSPICIOUS: only $ok suites ran — test-phase compile failure?"
+    echo "CHECK: only $ok suites ran — test-phase compile failure?"
     printf '%s\n' "$log" | grep -E '^error' -A 6 | head -50
     exit 1
   fi
@@ -202,7 +202,7 @@ fi
 # The three-surface Python/ASE suite (design §11c (surface completion) / compliance
 # a review finding + an audit). `python/tests` was outside every standard gate:
 # it was run by hand during the surface-wiring backlog and by nothing afterwards, so a Python or ASE
-# surface could rot between deliveries while `cargo test` stayed green.
+# surface could go out of date between deliveries while `cargo test` stayed green.
 #
 # It needs a built extension, which needs maturin and a venv, which is a
 # machine-local thing this repository must not hard-code. So the stage is

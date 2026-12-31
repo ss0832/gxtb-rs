@@ -22,11 +22,16 @@
 //! ever defaulted into existence.
 
 use gxtb_rs::hessian::rigid_body::{RigidBodyTreatment, harmonic_modes};
+use gxtb_rs::matrix::Matrix;
 use gxtb_rs::molecule::{Atom, Molecule};
 use gxtb_rs::periodic::Lattice;
+use gxtb_rs::phonon::band::{PhononGridDiagnostics, PhononGridReport};
+use gxtb_rs::phonon::dynmat::{dynamical_matrix, force_constants_from_supercell_hessian, modes};
+use gxtb_rs::phonon::supercell::{Supercell, build_supercell};
 use gxtb_rs::xafs::{
-    DebyeWallerSource, ExafsOptions, ScatteringData, enumerate_single_scattering_paths,
-    exafs_spectrum, path_debye_waller, xanes_refusal,
+    DebyeWallerSource, ExafsOptions, ScatteringData, crystal_path_debye_waller,
+    enumerate_single_scattering_paths, exafs_spectrum, individual_scattering_paths,
+    path_debye_waller, xanes_refusal,
 };
 use gxtb_rs::{GeneratedScfOptions, GxtbCalculator, ParameterStore};
 
@@ -329,19 +334,209 @@ fn the_periodic_path_enumeration_is_the_lattice_image_sum() {
         );
     }
 
-    // And the vibrational sigma^2 REFUSES on a cell, by stage.
+    // One cell's Gamma-point Hessian cannot give the crystal's sigma^2.
     let dummy = gxtb_rs::matrix::Matrix::zeros(3, 3);
     let error = path_debye_waller(&cell, &dummy, &paths, 300.0, 50.0)
-        .expect_err("a periodic Debye-Waller factor");
-    match &error {
-        gxtb_rs::GxtbError::NotImplemented { stage, feature } => {
-            assert!(
-                stage.contains("periodic EXAFS Debye-Waller factors"),
-                "{stage}"
+        .expect_err("a periodic Debye-Waller factor from one cell");
+    assert!(
+        matches!(&error, gxtb_rs::GxtbError::InvalidInput(message) if message.contains("q grid")),
+        "{error}"
+    );
+}
+
+/// The Hessian of isotropic springs `½k|u_i − u_j|²` on a supercell:
+/// `(k, atom, neighbour, image)` per primitive cell.
+fn spring_hessian(supercell: &Supercell, springs: &[(f64, usize, usize, [i64; 3])]) -> Matrix {
+    let n = 3 * supercell.molecule.len();
+    let mut hessian = Matrix::zeros(n, n);
+    for (base, cell) in supercell.cells.iter().enumerate() {
+        for &(k, a, b, image) in springs {
+            let other = supercell.linear(std::array::from_fn(|x| cell[x] as i64 + image[x]));
+            let (i, j) = (
+                base * supercell.primitive_atoms + a,
+                other * supercell.primitive_atoms + b,
             );
-            assert!(feature.contains("Brillouin zone"), "{feature}");
+            for axis in 0..3 {
+                hessian[(3 * i + axis, 3 * i + axis)] += k;
+                hessian[(3 * j + axis, 3 * j + axis)] += k;
+                hessian[(3 * i + axis, 3 * j + axis)] -= k;
+                hessian[(3 * j + axis, 3 * i + axis)] -= k;
+            }
         }
-        other => panic!("expected a typed NotImplemented, got {other:?}"),
+    }
+    hessian
+}
+
+/// The commensurate-grid report of a supercell Hessian.
+fn phonons(primitive: &Molecule, supercell: &Supercell, hessian: &Matrix) -> PhononGridReport {
+    let fc = force_constants_from_supercell_hessian(hessian, supercell).expect("force constants");
+    let [n1, n2, n3] = supercell.replication;
+    let mut report = PhononGridReport {
+        replication: supercell.replication,
+        q_points: Vec::new(),
+        frequencies_cm: Vec::new(),
+        eigenvectors: Vec::new(),
+        diagnostics: PhononGridDiagnostics {
+            translation_invariance: None,
+            asr_removed: 0.0,
+            acoustic_residual_before: 0.0,
+            acoustic_residual_after: 0.0,
+        },
+        table: String::new(),
+        vectors_table: String::new(),
+        messages: Vec::new(),
+        warnings: Vec::new(),
+        converged: true,
+    };
+    for index in 0..n1 * n2 * n3 {
+        let q = [
+            (index / (n2 * n3)) as f64 / n1 as f64,
+            (index / n3 % n2) as f64 / n2 as f64,
+            (index % n3) as f64 / n3 as f64,
+        ];
+        let solved = modes(&dynamical_matrix(&fc, primitive, q).expect("D(q)")).expect("modes");
+        report.q_points.push(q);
+        report
+            .frequencies_cm
+            .push(solved.iter().map(|mode| mode.frequency_cm).collect());
+        report
+            .eigenvectors
+            .push(solved.into_iter().map(|mode| mode.eigenvector).collect());
+    }
+    report
+}
+
+/// GATE 2b: the crystal's `σ²` against a closed form. In a simple cubic
+/// lattice of isotropic springs `k` the classical `⟨(u_0 − u_1)²⟩` of a
+/// component is `k_BT/k` times the effective resistance of one bond of the
+/// `N`-site torus, which Foster's theorem fixes at `(N − 1)/3N`.
+#[test]
+fn a_cubic_lattice_of_springs_has_the_resistance_of_its_torus() {
+    let a = 3.0 * gxtb_rs::molecule::BOHR_PER_ANGSTROM;
+    let primitive = Molecule::new(
+        vec![Atom {
+            atomic_number: 18,
+            position: [0.0, 0.0, 0.0],
+        }],
+        0,
+    )
+    .expect("one atom")
+    .with_cell(Lattice::new([[a, 0.0, 0.0], [0.0, a, 0.0], [0.0, 0.0, a]]).expect("cubic"));
+    let spring = 0.02;
+    let springs = [[1, 0, 0], [0, 1, 0], [0, 0, 1]].map(|image| (spring, 0, 0, image));
+    let paths = individual_scattering_paths(&primitive, 0, 3.01).expect("first shell");
+    assert_eq!(paths.len(), 6);
+    let temperature = 1.0e6;
+    for n in [3, 4] {
+        let supercell = build_supercell(&primitive, [n; 3]).expect("torus");
+        let report = phonons(&primitive, &supercell, &spring_hessian(&supercell, &springs));
+        let found = crystal_path_debye_waller(&primitive, &report, &paths, temperature, 0.0)
+            .expect("sigma^2");
+        assert_eq!(found.modes_used, 3 * n.pow(3) - 3);
+        let sites = n.pow(3) as f64;
+        let exact = gxtb_rs::scf::KT_PER_KELVIN * temperature / spring * (sites - 1.0)
+            / (3.0 * sites)
+            * ANGSTROM_PER_BOHR
+            * ANGSTROM_PER_BOHR;
+        for value in &found.sigma_squared_angstrom2 {
+            assert!((value / exact - 1.0).abs() < 1.0e-6, "{value:e} vs {exact:e}");
+        }
+    }
+    let supercell = build_supercell(&primitive, [2, 3, 3]).expect("torus");
+    let report = phonons(&primitive, &supercell, &spring_hessian(&supercell, &springs));
+    let second = individual_scattering_paths(&primitive, 0, 6.01).expect("2a shell");
+    let error = crystal_path_debye_waller(&primitive, &report, &second, 300.0, 0.0)
+        .expect_err("an image that is the absorber itself on the torus");
+    assert!(error.to_string().contains("larger grid"), "{error}");
+}
+
+/// GATE 2c: a diatomic crystal without inversion symmetry. The Brillouin-zone
+/// sum on the commensurate grid is the Γ-point sum of the supercell, whose
+/// displacements are read with no phase factor at all.
+#[test]
+fn the_brillouin_zone_sum_is_the_gamma_sum_of_the_supercell() {
+    let primitive = Molecule::new(
+        vec![
+            Atom {
+                atomic_number: 3,
+                position: [0.0, 0.0, 0.0],
+            },
+            Atom {
+                atomic_number: 9,
+                position: [2.6, 1.1, 0.7],
+            },
+        ],
+        0,
+    )
+    .expect("two atoms")
+    .with_cell(Lattice::new([[6.1, 0.0, 0.0], [0.4, 6.6, 0.0], [-0.3, 0.5, 7.0]]).expect("cell"));
+    let springs = [
+        (0.031, 0, 1, [0, 0, 0]),
+        (0.012, 1, 0, [1, 0, 0]),
+        (0.017, 0, 1, [0, -1, 0]),
+        (0.008, 0, 0, [0, 0, 1]),
+        (0.005, 1, 1, [0, 1, 1]),
+        (0.011, 1, 0, [1, 1, 0]),
+    ];
+    let supercell = build_supercell(&primitive, [3, 3, 2]).expect("supercell");
+    let hessian = spring_hessian(&supercell, &springs);
+    let report = phonons(&primitive, &supercell, &hessian);
+    let gamma =
+        harmonic_modes(&hessian, &supercell.molecule, RigidBodyTreatment::Project).expect("modes");
+    let masses: Vec<f64> = supercell
+        .molecule
+        .atoms()
+        .iter()
+        .map(|atom| gxtb_rs::hessian::atomic_mass(atom.atomic_number).expect("mass"))
+        .collect();
+    for absorber in 0..2 {
+        let paths = individual_scattering_paths(&primitive, absorber, 4.5).expect("paths");
+        let paths: Vec<_> = paths
+            .into_iter()
+            .filter(|path| {
+                path.scatterer != absorber
+                    || supercell.linear(path.image.map(i64::from)) != 0
+            })
+            .collect();
+        assert!(paths.iter().any(|path| path.image[0] == -1));
+        for temperature in [0.0, 300.0] {
+            let found = crystal_path_debye_waller(&primitive, &report, &paths, temperature, 0.0)
+                .expect("sigma^2");
+            for (path, value) in paths.iter().zip(&found.sigma_squared_angstrom2) {
+                let b = 2 * supercell.linear(path.image.map(i64::from)) + path.scatterer;
+                let shift = primitive.cell().expect("cell").translation(path.image);
+                let delta: [f64; 3] = std::array::from_fn(|x| {
+                    primitive.atoms()[path.scatterer].position[x] + shift[x]
+                        - primitive.atoms()[absorber].position[x]
+                });
+                let norm = delta.iter().map(|x| x * x).sum::<f64>().sqrt();
+                let mut exact = 0.0;
+                for (mode, vector) in gamma.eigenvectors.iter().enumerate() {
+                    if gamma.rigid_body[mode] {
+                        continue;
+                    }
+                    let omega =
+                        gamma.frequencies_cm[mode] / gxtb_rs::anharmonic::vpt2::HARTREE_TO_CM;
+                    let projection: f64 = (0..3)
+                        .map(|x| {
+                            delta[x] / norm
+                                * (vector[3 * absorber + x] / masses[absorber].sqrt()
+                                    - vector[3 * b + x] / masses[b].sqrt())
+                        })
+                        .sum();
+                    let kt = gxtb_rs::scf::KT_PER_KELVIN * temperature;
+                    let coth = if kt > 0.0 { 1.0 / (omega / (2.0 * kt)).tanh() } else { 1.0 };
+                    exact += coth * projection * projection
+                        / (2.0 * omega * gxtb_rs::anharmonic::vpt2::AMU_TO_ELECTRON_MASS);
+                }
+                exact *= ANGSTROM_PER_BOHR * ANGSTROM_PER_BOHR;
+                assert!(
+                    (value - exact).abs() < 1.0e-10 * exact,
+                    "absorber {absorber}, image {:?}: {value:e} vs {exact:e}",
+                    path.image
+                );
+            }
+        }
     }
 }
 

@@ -8,13 +8,14 @@
 //!   the `--elastic` default: the `2n+1` second derivative
 //!   `V₀C_IJ = E^{(εε)}_frozen + Tr[F^{(ε_I)}P^{(ε_J)}] − Tr[S^{(ε_I)}W^{(ε_J)}]`
 //!   over the six Voigt strain CPHF solves, with NO finite difference anywhere
-//!   in the value. It serves closed-shell cells under the default physics;
-//!   every other configuration is a typed refusal naming its stage
+//!   in the value. It serves closed-shell and unrestricted open-shell cells
+//!   under the default physics, clamped-ion and relaxed-ion; every other
+//!   configuration is a typed refusal naming its stage
 //!   ([`analytic_route_blocker`]).
 //! * [`elastic_constants`] is the CROSS GATE (design §15(a), `--elastic-fd`):
 //!   central finite differences of the ANALYTIC periodic stress under the six
 //!   Voigt strain probes (v0.4.0). It covers the configurations the
-//!   analytic route refuses — open shell included — and it is what the
+//!   analytic route refuses, and it is what the
 //!   analytic tensor is measured against. Note that it differences the RAW
 //!   stress `σ = W/V(ε)`, which at a cell carrying stress is NOT `∂²E/∂ε²`;
 //!   the gate in `tests/internal_strain.rs` therefore transforms it per probe
@@ -515,33 +516,24 @@ pub fn analytic_route_blocker(
     molecule: &Molecule,
     scf_options: &GeneratedScfOptions,
 ) -> Option<String> {
-    // DO NOT relax the open-shell clause when the FIRST-order per-spin
-    // `F^{(ε)}_σ` lands.
-    //
-    // An elastic tensor needs the strain slot at SECOND order; first-order legs
-    // alone give a `U^ε` and nothing more. Opening this door on the first-order
-    // leg would let `--elastic` return a `C` that is plausible, wrong, and past
-    // every symmetry gate — the same structural rule this crate already applies
-    // one order up, where a complete third-order strain slot is required before
-    // `C⁽⁴⁾` is admitted. The clause comes out when `F^{(εε)}_σ` exists too,
-    // not before, and what licenses it is the magnetization RATE gate set out
-    // in `response::strain_response`'s derivation ledger.
-    //
-    // An ALLOW-LIST of reference classes, not a multiplicity test: a
-    // `force_unrestricted` singlet runs unrestricted too, and this predicate is
-    // the ROUTE CHOICE of `--elastic` and `--christoffel` — answering `None`
-    // for it sent the run to the analytic tensor, whose strain response then
-    // refused the state after the SCF, instead of to the finite-difference
-    // route that serves it.
-    let class = scf_options.reference_class_for(molecule);
-    if !matches!(class, crate::integrals::ReferenceClass::Restricted) {
-        return Some(format!(
-            "the cell is open shell ({} reference), and the unrestricted strain response \
-             (per-spin F^(eps) with the magnetization channel) is not wired — periodic open-shell response \
-             (design §9.1)",
-            class.label()
-        ));
+    // The restricted and the unrestricted reference both carry the clamped-ion
+    // and the relaxed-ion tensor. The match is exhaustive on purpose: a
+    // reference class added later has to state its route here to compile.
+    match scf_options.reference_class_for(molecule) {
+        crate::integrals::ReferenceClass::Restricted
+        | crate::integrals::ReferenceClass::Unrestricted { .. } => {
+            strain_configuration_blocker(scf_options)
+        }
     }
+}
+
+/// The clauses of [`analytic_route_blocker`] that do NOT depend on the
+/// reference class: the configurations whose strain carriers (`F^{(ε)}`,
+/// the frozen functional's strain tangent) are not derived, for either the
+/// restricted or the unrestricted reference. The analytic third and fourth
+/// derivatives with STRAIN slots read this screen after their own
+/// reference-class allow-list.
+pub(crate) fn strain_configuration_blocker(scf_options: &GeneratedScfOptions) -> Option<String> {
     if scf_options.electric_field.is_some() {
         return Some(
             "an external field under PBC is a d/dk perturbation whose strain response is not \
@@ -643,6 +635,16 @@ pub fn analytic_elastic_constants(
         });
     }
     let solver = &options.solver;
+    if matches!(
+        scf_options.reference_class_for(molecule),
+        crate::integrals::ReferenceClass::Unrestricted { .. }
+    ) {
+        return if options.relax_ions {
+            analytic_relaxed_ion_open_shell(calculator, molecule, scf_options, options, solver)
+        } else {
+            analytic_clamped_ion_open_shell(calculator, molecule, scf_options, solver)
+        };
+    }
     if !options.relax_ions {
         let report = crate::response::strain_frozen::analytic_clamped_ion_elastic_report(
             calculator,
@@ -730,6 +732,168 @@ pub(crate) struct ElasticTensorEvaluation {
     pub warnings: Vec<String>,
 }
 
+/// The clamped-ion analytic tensor of an UNRESTRICTED cell (v0.6.0 plan A2),
+/// in the same report shape as the restricted one.
+fn analytic_clamped_ion_open_shell(
+    calculator: &GxtbCalculator,
+    molecule: &Molecule,
+    scf_options: &GeneratedScfOptions,
+    solver: &crate::response::solver_config::ResponseSolverConfig,
+) -> Result<AnalyticElasticConstants> {
+    let blocks = crate::response::strain_response_uhf::clamped_ion_elastic_blocks_unrestricted(
+        calculator,
+        molecule,
+        scf_options,
+        solver,
+    )?;
+    let clamped = analytic_clamped_from_blocks(&blocks);
+    let voigt = clamped.voigt;
+    let bulk_modulus = (voigt[0][0]
+        + voigt[1][1]
+        + voigt[2][2]
+        + 2.0 * (voigt[0][1] + voigt[0][2] + voigt[1][2]))
+        / 9.0;
+    Ok(AnalyticElasticConstants {
+        clamped: voigt,
+        constants: ElasticConstants {
+            voigt,
+            bulk_modulus,
+            base_stress: clamped.base_stress,
+            relaxed_ions: false,
+            strain_step: 0.0,
+        },
+        frozen: blocks.frozen,
+        response: blocks.response,
+        interchange_asymmetry: clamped.asymmetry,
+        relaxation: None,
+        converged: blocks.status.converged,
+        warnings: clamped.warnings,
+        provenance: blocks.status.provenance(),
+    })
+}
+
+/// The open-shell RELAXED-ion tensor (v0.6.0 plan A2): the reference cell is
+/// relaxed as on the closed-shell route, then ONE open-shell state gives the
+/// clamped blocks and the open-shell `Λ`
+/// (`strain_response_uhf::relaxed_ion_elastic_blocks_unrestricted`), the
+/// open-shell analytic Γ Hessian gives `Φ`, and
+/// `C^rel = C − (1/V) ΛᵀΦ⁺Λ` in the pre-strain affine frame (theory §9).
+fn analytic_relaxed_ion_open_shell(
+    calculator: &GxtbCalculator,
+    molecule: &Molecule,
+    scf_options: &GeneratedScfOptions,
+    options: &ElasticOptions,
+    solver: &crate::response::solver_config::ResponseSolverConfig,
+) -> Result<AnalyticElasticConstants> {
+    let reference = relax_positions(
+        calculator,
+        molecule,
+        scf_options,
+        options,
+        "the reference cell of the analytic open-shell relaxed-ion tensor",
+    )?;
+    let blocks = crate::response::strain_response_uhf::relaxed_ion_elastic_blocks_unrestricted(
+        calculator,
+        &reference,
+        scf_options,
+        solver,
+    )?;
+    let internal = blocks.internal_strain(
+        crate::response::strain_frame::MixedDerivativeFrame::PreStrainAffine,
+    )?;
+    let residual_force = blocks
+        .forces
+        .iter()
+        .flatten()
+        .fold(0.0_f64, |worst, value| worst.max(value.abs()));
+    if residual_force > 1.0e-4 {
+        return Err(GxtbError::InvalidInput(format!(
+            "relaxed-ion elastic constants need a geometry at INTERNAL equilibrium; the largest \
+             residual force after the relaxation is {residual_force:.3e} Eh/bohr"
+        )));
+    }
+    let clamped = analytic_clamped_from_blocks(&blocks);
+    let hessian = crate::hessian::analytic_hessian_report(calculator, &reference, scf_options)?;
+    let internal_strain::StrainRelaxation { correction, acoustic_residual, modes_kept } =
+        internal_strain::strain_relaxation(
+            &hessian.cartesian,
+            reference.len(),
+            &internal.lambda,
+            blocks.volume,
+            crate::response::strain_frame::StrainBasis::Engineering,
+        )?;
+    let voigt: [[f64; 6]; 6] =
+        std::array::from_fn(|i| std::array::from_fn(|j| clamped.voigt[i][j] - correction[i][j]));
+    let bulk_modulus =
+        (voigt[0][0] + voigt[1][1] + voigt[2][2] + 2.0 * (voigt[0][1] + voigt[0][2] + voigt[1][2]))
+            / 9.0;
+    let converged = blocks.status.converged && hessian.converged;
+    let mut warnings = clamped.warnings;
+    warnings.extend(hessian.warnings.iter().cloned());
+    let provenance = match (blocks.status.provenance(), hessian.provenance) {
+        (Provenance::Analytic, other) => other,
+        (other, _) => other,
+    };
+    Ok(AnalyticElasticConstants {
+        clamped: clamped.voigt,
+        constants: ElasticConstants {
+            voigt,
+            bulk_modulus,
+            base_stress: clamped.base_stress,
+            relaxed_ions: true,
+            strain_step: 0.0,
+        },
+        frozen: blocks.frozen,
+        response: blocks.response,
+        interchange_asymmetry: clamped.asymmetry,
+        relaxation: Some(AnalyticIonRelaxation {
+            internal_strain: internal,
+            correction,
+            acoustic_residual,
+            modes_kept,
+        }),
+        converged,
+        warnings,
+        provenance,
+    })
+}
+
+struct ClampedFromBlocks {
+    voigt: [[f64; 6]; 6],
+    base_stress: [[f64; 3]; 3],
+    asymmetry: f64,
+    warnings: Vec<String>,
+}
+
+fn analytic_clamped_from_blocks(
+    blocks: &crate::response::strain_response_uhf::UnrestrictedElasticBlocks,
+) -> ClampedFromBlocks {
+    let volume = blocks.volume;
+    let voigt: [[f64; 6]; 6] = std::array::from_fn(|i| {
+        std::array::from_fn(|j| (blocks.frozen[i][j] + blocks.response[i][j]) / volume)
+    });
+    let mut asymmetry = 0.0_f64;
+    for i in 0..6 {
+        for j in 0..6 {
+            asymmetry = asymmetry.max((voigt[i][j] - voigt[j][i]).abs());
+        }
+    }
+    let mut base_stress = [[0.0; 3]; 3];
+    for (index, &(a, b)) in crate::response::strain_frame::VOIGT_PAIRS.iter().enumerate() {
+        base_stress[a][b] = blocks.first[index] / volume;
+        base_stress[b][a] = blocks.first[index] / volume;
+    }
+    let mut warnings = Vec::new();
+    if !blocks.status.converged {
+        warnings.push(format!(
+            "WARNING [cpscf] open-shell strain response: a leg solve did not converge (max \
+             relative residual {:.3e})",
+            blocks.status.max_residual
+        ));
+    }
+    ClampedFromBlocks { voigt, base_stress, asymmetry, warnings }
+}
+
 pub(crate) fn evaluate_elastic_tensor(
     calculator: &GxtbCalculator,
     molecule: &Molecule,
@@ -778,8 +942,6 @@ pub(crate) fn relax_positions(
     let lbfgs = LbfgsOptions {
         max_iterations: options.relax_max_iterations,
         gradient_rms_tolerance: options.relax_gradient_rms_tolerance,
-        // The cell-opt production values: displacements at a 1e-3 strain are
-        // sub-1e-2 bohr, so the conservative first step costs nothing.
         initial_step: 0.05,
         max_line_search: 32,
         ..LbfgsOptions::default()
@@ -790,7 +952,7 @@ pub(crate) fn relax_positions(
             &state,
             &format!("elastic position relaxation at {label}"),
         )?;
-        Ok((point.energy.total(), point.gradient.clone()))
+        Ok((point.energy.free_energy(), point.gradient.clone()))
     })?;
     if !result.converged {
         return Err(GxtbError::InvalidInput(format!(
@@ -1037,15 +1199,16 @@ mod tests {
         );
 
         let crystal = triclinic_fixture();
-        assert_eq!(
-            analytic_route_blocker(&crystal, &GeneratedScfOptions::default()),
-            None,
-            "the default closed-shell cell must take the analytic route"
-        );
-
         let open_shell = Molecule::with_charge_and_multiplicity(crystal.atoms().to_vec(), 0, 3)
             .expect("triplet")
             .with_cell(crystal.cell().expect("cell").clone());
+        for cell in [&crystal, &open_shell] {
+            assert_eq!(
+                analytic_route_blocker(cell, &GeneratedScfOptions::default()),
+                None,
+                "the default closed-shell and open-shell cells take the analytic route"
+            );
+        }
         let field = GeneratedScfOptions {
             electric_field: Some([0.0, 0.0, 1.0e-3]),
             ..GeneratedScfOptions::default()
@@ -1057,12 +1220,7 @@ mod tests {
         let mut smeared = GeneratedScfOptions::default();
         smeared.scf.electronic_kt = Some(1.0e-3);
         let cases: [(&str, &Molecule, &GeneratedScfOptions, &str); 4] = [
-            (
-                "open shell",
-                &open_shell,
-                &GeneratedScfOptions::default(),
-                "periodic open-shell response",
-            ),
+            ("open shell, finite etemp", &open_shell, &smeared, "metallic DFPT"),
             (
                 "external field",
                 &crystal,

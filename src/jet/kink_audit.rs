@@ -37,7 +37,7 @@
 //! * a call site with no allow-list entry fails the test and names its
 //!   `file:line`;
 //! * an allow-list entry whose site has disappeared (or whose count changed)
-//!   fails too — the table cannot rot into a rubber stamp;
+//!   fails too — the table cannot turn into a check that always passes;
 //! * the table must be non-empty, and every listed file that currently has no
 //!   site at all is named explicitly in [`CLEAN_FILES`], so "zero" is a claim
 //!   the test checks rather than an accident of the scanner.
@@ -291,6 +291,15 @@ const ALLOW_LIST: &[Allowed] = &[
                  property of the MODEL term, not of the guard — no finite second derivative \
                  exists there to return — and a second-order gate must keep an edge margin \
                  from `carbon = 0` (a review)",
+    },
+    Allowed {
+        file: "solvation/smd_complete.rs",
+        token: ".value()",
+        code: "if width <= 0.0 && on_step(r.value(), end) {",
+        count: 1,
+        reason: "not a kink inside the evaluated domain: the zero-width O-P switch is a step, \
+                 constant on either side, and a pair on the step is refused instead of \
+                 differentiated",
     },
     Allowed {
         file: "solvation/smd_complete.rs",
@@ -1373,7 +1382,7 @@ fn kink_call_sites_match_the_allow_list() {
     );
 
     // 2. Every allow-listed site must still exist (non-vacuity: the table
-    //    cannot rot into a rubber stamp).
+    //    cannot turn into a check that always passes).
     let mut stale = Vec::new();
     for entry in ALLOW_LIST {
         assert!(

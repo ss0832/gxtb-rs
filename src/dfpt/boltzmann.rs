@@ -692,7 +692,16 @@ pub fn boltzmann_transport(
     }
     let kt = request.temperature_kelvin * crate::scf::KT_PER_KELVIN;
     let volume = cell_volume(channels[0].images.reciprocal)?;
-    let divisions = request.mesh[0] * request.mesh[1] * request.mesh[2];
+    let divisions = request
+        .mesh
+        .iter()
+        .try_fold(1usize, |total, &n| total.checked_mul(n))
+        .ok_or_else(|| {
+            GxtbError::InvalidInput(format!(
+                "a mesh of {:?} divisions has more points than can be counted",
+                request.mesh
+            ))
+        })?;
     let weight = 1.0 / divisions as f64;
 
     let tolerance = request
@@ -704,7 +713,7 @@ pub fn boltzmann_transport(
              {tolerance}"
         )));
     }
-    let mut samples: Vec<Sample> = Vec::with_capacity(divisions * channels.len() * 4);
+    let mut samples: Vec<Sample> = Vec::new();
     let mut neutral = 0.0_f64;
     let mut worst_imaginary = 0.0f64;
     for channel in channels {

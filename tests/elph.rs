@@ -28,7 +28,7 @@
 //!    fixed throughout, because moving both at once would mix two
 //!    convergences into one curve.
 //! 3. **Refusals that must stay refusals** — an acoustic or imaginary branch,
-//!    a `μ*` that kills the Allen-Dynes denominator, an insulating ground
+//!    a `μ*` that removes the Allen-Dynes denominator, an insulating ground
 //!    state, and the typed deferral of the imaginary-axis Eliashberg solver.
 
 use faer::c64;

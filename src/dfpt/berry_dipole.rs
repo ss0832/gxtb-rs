@@ -15,7 +15,7 @@
 //! that is dimensionless in three dimensions. It is EVEN
 //! under time reversal (`f` even, `v` odd, `Ω` odd) and ODD under inversion,
 //! so a centrosymmetric crystal has `D ≡ 0` and a non-centrosymmetric one
-//! carries it without any magnetism. A mirror plane kills the pseudoscalar
+//! carries it without any magnetism. A mirror plane removes the pseudoscalar
 //! `Tr D`, and in the polar groups `C_nv` (`n ≥ 3`) the only survivor is the
 //! antisymmetric pair `D_xy = −D_yx` dual to the polar axis — the two
 //! selection rules the gates use.
@@ -537,7 +537,7 @@ pub fn berry_curvature_dipole(
     }
     let kt = request.temperature_kelvin * crate::scf::KT_PER_KELVIN;
     let mesh = request.mesh;
-    let divisions = mesh[0] * mesh[1] * mesh[2];
+    let divisions = crate::periodic::kpoints::grid_points(mesh)?;
     let weight = 1.0 / divisions as f64;
     let shift = if request.shifted { 0.5 } else { 0.0 };
     let reciprocal = channels[0].images.reciprocal;
@@ -583,7 +583,7 @@ pub fn berry_curvature_dipole(
     let mut neutral = 0.0_f64;
     for channel in channels {
         neutral += channel.electrons_per_cell;
-        let mut points: Vec<Point> = Vec::with_capacity(divisions);
+        let mut points: Vec<Point> = crate::periodic::kpoints::reserve_points(divisions)?;
         for p in 0..divisions {
             let derivative = KDerivative::at(channel.images, fractional(p))?;
             let bands = derivative.bands();

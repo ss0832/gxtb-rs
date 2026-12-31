@@ -4,7 +4,7 @@
 
 Both `test_result_attributes.py` and `test_result_stubs.py` need the same
 answer -- "which string keys can `gxtb_rs.<f>(...)` put in its dict" -- and
-neither may hand-list them, because a hand list is exactly what rots. This
+neither may hand-list them, because a hand list is exactly what goes out of date. This
 module is the one parser.
 
 It is deliberately TEXTUAL. Importing the compiled extension tells you nothing
@@ -77,7 +77,8 @@ SOURCES = {
     "hessian_report": (("hessian_report", "out"), ("set_solve_report",)),
     "frequencies_report": (("frequencies_report", "out"), ("set_solve_report",)),
     "vibrational_spectra": (("vibrational_spectra", "out"), ("set_solve_report",)),
-    "excitations": (("excitations", "out"), ("set_solve_report",)),
+    "excitations": (
+        ("excitations", "out"), ("diffuse_excitations_dict", "set_solve_report")),
     "nmr_spectrum": (("nmr_spectrum", "out"), ()),
     "ecd_spectrum": (("ecd_spectrum", "out"), ("continuous_cd_dict",)),
     "hypermagnetizability": (("hypermagnetizability", "out"), ("set_solve_report",)),
@@ -144,6 +145,8 @@ SOURCES = {
     "equation_of_state": (("equation_of_state", "out"), ("set_report_log",)),
     "quartic_force_constants": (
         ("quartic_force_constants", "out"), ("set_report_and_solve",)),
+    "lanczos_spectrum": (("lanczos_spectrum", "out"), ("set_solve_report",)),
+    "quantum_metric": (("quantum_metric", "out"), ("set_report_log",)),
     "static_dielectric": (("static_dielectric", "out"), ("set_report_and_solve",)),
     "electronic_structure": (("electronic_structure", "out"), ()),
     "molecular_multipole": (("molecular_multipole", "out"), ()),
@@ -152,8 +155,9 @@ SOURCES = {
     "frontier_gap_gradient": (("frontier_gap_gradient", "out"), ()),
     "hyperfine": (("hyperfine", "out"), ()),
     "magnetizability": (("magnetizability", "out"), ("set_solve_report",)),
-    "bands": (("run_bands_dos", "out"), ("set_report_log",)),
-    "dos": (("run_bands_dos", "out"), ("set_report_log",)),
+    "magnetizability_gradient": (("magnetizability_gradient", "out"), ("set_solve_report",)),
+    "bands": (("run_bands_dos", "out"), ("band_channel_dict", "set_report_log")),
+    "dos": (("run_bands_dos", "out"), ("band_channel_dict", "set_report_log")),
     "response_derivatives": (
         ("response_derivatives", "out"), ("set_report_and_solve",)),
     "divide_conquer": (
@@ -178,8 +182,8 @@ SOURCES = {
     "magnetic_anisotropy": (("magnetic_anisotropy", "out"), ("set_solve_report",)),
     "stability": (("stability", "out"), ("set_solve_report",)),
     # MRSF-g-xTB (theory §31): the ROKS reference and the MRSF states.
-    "roks": (("roks", "out"), ()),
-    "gks": (("gks", "out"), ("set_reference", "set_spin_analysis", "set_solve_report")),
+    "roks": (("roks", "out"), ("set_roks_reference", "set_harmonic_items", "set_solve_report")),
+    "gks": (("gks", "out"), ("set_reference", "set_spin_analysis", "set_harmonic_items", "set_solve_report")),
     "mrsf": (("mrsf", "out"), ()),
     "fermi_contact_couplings": (
         ("fermi_contact_couplings", "out"), ("set_solve_report",)),
@@ -196,6 +200,8 @@ SOURCES = {
     "hyper_raman": (("hyper_raman", "out"), ("set_report_and_solve",)),
     "analytic_quartic_force_constants": (
         ("analytic_quartic_force_constants", "out"), ("set_report_and_solve",)),
+    "analytic_mixed_derivatives": (
+        ("analytic_mixed_derivatives", "out"), ("set_report_and_solve",)),
     "analytic_cubic_force_constants": (
         ("analytic_cubic_force_constants", "out"), ("set_report_and_solve",)),
     "analytic_cubic_force_constants_along": (
@@ -220,6 +226,8 @@ SOURCES = {
     "ionic_energy_hessian": (("ionic_energy_hessian", "out"), ("set_solve_report",)),
     "ionic_parent_excitations": (("ionic_parent_excitations", "out"), ("set_solve_report",)),
     "ionic_spin_orbit_excitations": (("ionic_spin_orbit_excitations", "out"), ("set_solve_report",)),
+    "ionic_two_component_excitations": (
+        ("ionic_two_component_excitations", "out"), ("set_solve_report",)),
     "ionic_mcd_curie": (("ionic_mcd_curie", "out"), ("set_solve_report",)),
     "extended_excitations": (("extended_excitations", "out"), ("set_solve_report",)),
     "extended_energy_gradient": (("extended_energy_gradient", "out"), ("set_solve_report",)),
@@ -252,6 +260,10 @@ NON_DICT_ENTRY_POINTS = frozenset(
         "cli_main",
         "_profile_snapshot",
         "_profile_reset",
+        # The hook of a forked process, registered with `os` and not exported.
+        "_renew_pool_after_fork",
+        # The name of the instruction set.
+        "simd_instruction_set",
         "write_molden",
         "save_orbitals",
         # argv in, exit code out; present in every standard installation.

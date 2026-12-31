@@ -1104,7 +1104,7 @@ mod tests {
     /// e = −2e-3, so sort-order pairing hands the x reference the y strained
     /// frequency at −e and produces a grossly wrong slope; eigenvector
     /// tracking (the branches are exactly x̂- and ŷ-polarized) keeps them
-    /// straight. The crossing premise is ASSERTED, so the fixture cannot rot
+    /// straight. The crossing premise is ASSERTED, so the fixture cannot go out of date
     /// into a vacuous one.
     #[test]
     fn overlap_tracking_survives_a_branch_crossing_where_sort_order_scrambles() {
@@ -1149,7 +1149,7 @@ mod tests {
         let omega_y0 = omega(ky0);
         assert!(
             omega_x0 < omega_y0 && omega(springs(-e)[0]) > omega(springs(-e)[1]),
-            "fixture rot: the branches no longer cross inside the strain window"
+            "fixture out of date: the branches no longer cross inside the strain window"
         );
 
         // What naive sort-order matching WOULD produce for the x branch
@@ -1465,7 +1465,7 @@ pub const REPORT_TEMPERATURES_K: [f64; 5] = [100.0, 200.0, 298.15, 400.0, 500.0]
 /// report says so rather than silently omitting it. Three analytic supercell
 /// Hessians at uniform dilation −e/0/+e, with eigenvector-overlap mode
 /// tracking; modes the tracker cannot follow are reported with a
-/// [`SkipReason`] instead of a fabricated γ.
+/// [`SkipReason`] instead of a made-up γ.
 pub fn gruneisen_report(
     calculator: &crate::calculator::GxtbCalculator,
     primitive: &Molecule,

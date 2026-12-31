@@ -19,11 +19,8 @@
 //! | `V·M = m` for an isolated flux triangle | §8.4 large-box fixture | the position operator `X`/`τ` convention or the normalization is wrong |
 //! | the Hofstadter Richardson ladder, ratio ∈ [3.5, 4.5] | theory §16.4 (16.23)–(16.24), the design notes the rational-flux arbitration | `E(φ)` is not analytic/even, the gap closed, or the `k` mesh is unconverged |
 //!
-//! What is NOT gated here, and why no number below may be read as certifying
-//! it: the GZ-X **k-space** `χ` of theory (16.17)–(16.18) is not implemented,
-//! so the Hofstadter values are the REFERENCE half of the §8.6 step-1 gate with
-//! nothing yet to arbitrate. `magnetic::periodic::periodic_susceptibility`
-//! keeps its typed periodic susceptibility refusal, unchanged by this file.
+//! The periodic susceptibility and the direct shielding of a g-xTB crystal
+//! are gated in `tests/pbc_uniform_field.rs`.
 
 use gxtb_rs::calculator::GxtbCalculator;
 use gxtb_rs::error::GxtbError;
@@ -33,6 +30,7 @@ use gxtb_rs::magnetic::periodic::{
     OrbitalMagnetizationRoute, direct_nmr_shieldings, orbital_magnetization,
     periodic_susceptibility,
 };
+use gxtb_rs::magnetic::shielding::nmr_shieldings;
 use gxtb_rs::magnetic::susceptibility::{ExchangeAntisym, magnetizability};
 use gxtb_rs::magnetic::synthetic_tb::{
     TrigonometricGauge, band_energies, checkerboard_lattice, chern_number_tb, cluster_density,
@@ -64,7 +62,7 @@ const HALDANE_PHASE: f64 = 1.2;
 /// design §8.4: `∂M/∂μ = C/(2πc)`, with `C` from an INDEPENDENT lattice
 /// (Fukui–Hatsugai–Suzuki) computation that shares only the eigenvectors.
 ///
-/// The closed-form content the two routes cannot fake between them is the
+/// The closed-form content the two routes cannot reproduce between them by accident is the
 /// MAGNITUDE: `|C| = 1` strictly inside the Haldane topological region and
 /// `C = 0` outside it, which is a statement about the model, not about the
 /// code. The relative sign of `∂M/∂μ` and `C` is what the identity pins.
@@ -209,7 +207,7 @@ fn time_reversal_symmetry_zeroes_the_orbital_magnetization() {
 /// The fixture is TWO decoupled Haldane copies so the occupied manifold is
 /// two-dimensional and the gauge group is a genuine non-abelian `U(2)` rather
 /// than a phase. The rotation is applied to `C_occ` AND to `∂_k C_occ` before
-/// the projector, so the gate sees the `C_occ ∂_kU` piece that `Q_k` must kill
+/// the projector, so the gate sees the `C_occ ∂_kU` piece that `Q_k` must remove
 /// and the off-diagonal `C_occᴴ H C_occ` that an `ε_n`-weighted transcription
 /// would lose.
 #[test]
@@ -636,18 +634,14 @@ fn the_first_order_star_term_reproduces_the_orbital_magnetization_and_streda() {
     }
 }
 
-/// design §8.4–§8.6 item (b): every PRODUCTION entry point that would have to
-/// answer a periodic magnetism question refuses with a typed, stage-named
-/// deferral — and nothing in this file changes that.
-///
-/// The synthetic certificate above does not validate GZ-X susceptibility for
-/// an interacting periodic state. The projected and exact orbital moment
-/// routes have different Gaussian-basis requirements.
+/// design §8.4–§8.6 item (b): the entry points shared with molecules answer a
+/// periodic state per primitive cell, and a second moment that the model does
+/// not define is refused.
 #[test]
-fn the_production_pbc_magnetism_entry_points_refuse_with_their_stages() {
+fn the_shared_magnetism_entry_points_serve_a_periodic_state() {
     let calculator =
         GxtbCalculator::new(ParameterStore::from_path("data/parameters").expect("parameters"));
-    let cell = Lattice::new([[20.0, 0.0, 0.0], [0.0, 20.0, 0.0], [0.0, 0.0, 20.0]]).expect("cell");
+    let cell = Lattice::new([[9.0, 0.0, 0.0], [0.0, 9.0, 0.0], [0.0, 0.0, 9.0]]).expect("cell");
     let molecule = Molecule::from_xyz_file("data/water.xyz", CoordinateUnit::Angstrom)
         .expect("water")
         .with_cell(cell);
@@ -656,59 +650,35 @@ fn the_production_pbc_magnetism_entry_points_refuse_with_their_stages() {
         .generate_scf_state(&molecule, options.clone())
         .expect("periodic SCF state");
 
-    // --magnetizability on a periodic input (design §8.6, GZ-X).
-    let error = magnetizability(
-        &state,
-        &options,
-        MagneticModel::LondonPhasePlusTmag,
-        ExchangeAntisym::production(),
-    )
-    .unwrap_err();
-    let GxtbError::NotImplemented { stage, feature } = &error else {
-        panic!("--magnetizability on a cell must be a typed deferral, got {error:?}");
-    };
-    println!("[§8.6 step 1] --magnetizability on a cell: stage {stage}");
+    let model = MagneticModel::LondonPhasePlusTmag;
+    let chi = magnetizability(&state, &options, model, ExchangeAntisym::production())
+        .expect("periodic susceptibility");
+    let direct = periodic_susceptibility(&state).expect("periodic susceptibility");
+    assert!(chi.converged);
+    assert_eq!(chi.chi, direct.chi);
     assert!(
-        stage.contains("8.4") || stage.contains("8.6"),
-        "the stage must name design §8.4/8.6; got {stage}"
-    );
-    assert!(
-        feature.contains("magnetic translation group"),
-        "the refusal must say WHY there is no phased H(k): {feature}"
+        chi.warnings
+            .iter()
+            .any(|line| line.contains("per primitive cell"))
     );
 
-    // The direct PBC NMR request and the GZ-X chi.
-    for (label, error, wanted) in [
-        (
-            "direct NMR",
-            direct_nmr_shieldings(&state).unwrap_err(),
-            "§8.5",
-        ),
-        (
-            "GZ-X periodic chi",
-            periodic_susceptibility(&state).unwrap_err(),
-            "§8.6",
-        ),
-        (
-            "modern-theory M with the exact second moment",
-            orbital_magnetization(
-                &state,
-                OrbitalMagnetizationRoute::ModernTheory,
-                SecondMoment::Exact,
-            )
-            .unwrap_err(),
-            "§8.4",
-        ),
-    ] {
-        let GxtbError::NotImplemented { stage, .. } = &error else {
-            panic!("{label} must be a typed deferral, got {error:?}");
-        };
-        println!("[§8.6 step 1] {label}: stage {stage}");
-        assert!(
-            stage.contains(wanted),
-            "{label}: the stage must name the design notes {wanted}; got {stage}"
-        );
+    let shieldings = nmr_shieldings(&state, &options, model).expect("periodic shielding");
+    let direct = direct_nmr_shieldings(&state).expect("periodic shielding");
+    assert_eq!(shieldings.atoms.len(), molecule.len());
+    for (atom, sigma) in shieldings.atoms.iter().zip(&direct.sigma_ppm) {
+        assert_eq!(&atom.sigma_ppm, sigma);
     }
+
+    let error = orbital_magnetization(
+        &state,
+        OrbitalMagnetizationRoute::ModernTheory,
+        SecondMoment::Exact,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(error, GxtbError::InvalidInput(ref message) if message.contains("AO space")),
+        "{error:?}"
+    );
 
     let projected = orbital_magnetization(
         &state,

@@ -196,7 +196,7 @@ impl BerryPolarization {
     /// The only physically meaningful thing to do with two polarizations:
     /// subtracting the totals is wrong whenever the two landed on different
     /// branches, and the error is exactly one quantum — a number that looks
-    /// like a catastrophe rather than a bookkeeping choice.
+    /// like a failure rather than a bookkeeping choice.
     pub fn difference(&self, other: &Self) -> [f64; 3] {
         use crate::periodic::lattice::{closest_displacement, det, reciprocal};
         let delta = std::array::from_fn(|axis| other.total[axis] - self.total[axis]);

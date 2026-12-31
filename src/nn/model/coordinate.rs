@@ -62,9 +62,9 @@ fn silu_second(x: J) -> J {
     let a = x.taylor_coefficients();
     let value = a[0];
     let s = if value >= 0.0 {
-        1.0 / (1.0 + (-value).exp())
+        1.0 / (1.0 + crate::nn::simd::exp(-value))
     } else {
-        let e = value.exp();
+        let e = crate::nn::simd::exp(value);
         e / (1.0 + e)
     };
     let first = s * (1.0 + value * (1.0 - s));
@@ -1208,9 +1208,9 @@ fn radial_distance_taylor(
                 let mut a = [value, c[1], c[2]];
                 if i + 1 < map.layers.len() {
                     let sigmoid = if value >= 0.0 {
-                        1.0 / (1.0 + (-value).exp())
+                        1.0 / (1.0 + crate::nn::simd::exp(-value))
                     } else {
-                        let e = value.exp();
+                        let e = crate::nn::simd::exp(value);
                         e / (1.0 + e)
                     };
                     let first = sigmoid * (1.0 + value * (1.0 - sigmoid));

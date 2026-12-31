@@ -6,7 +6,8 @@
 //! Every quantitative gate here is a MEASUREMENT with a printed worst value:
 //! the vacuum sweeps show the stack interaction decaying at the rate the
 //! theory predicts and sitting under the rigorous bound at every vacuum, the
-//! polar-slab sweep recovers the Yeh–Berkowitz coefficient the gate quotes,
+//! plain stack of a polar slab lacks the term the slab contains (its other
+//! gates are in `pbc_polar_slab.rs`),
 //! the `T T T`-with-huge-vacuum vs `T T F` comparison pits two code paths
 //! against one physics, and each sweep first proves it is not vacuous (the
 //! smallest-vacuum residual sits orders above the SCF floor).
@@ -14,7 +15,8 @@
 use gxtb_rs::molecule::{Atom, CoordinateUnit, Molecule, Periodicity};
 use gxtb_rs::periodic::{
     KGridKind, Lattice, StackElectrostatics, kpoint_grid, lattice_translations_within,
-    parse_k_path, sample_k_path, stack_electrostatics, supercell,
+    parse_k_path, sample_k_path, stack_electrostatics,
+    stack_electrostatics_for_state, supercell,
 };
 use gxtb_rs::{
     GeneratedScfOptions, GxtbCalculator, GxtbError, ParameterStore, periodic_numerical_forces,
@@ -92,7 +94,7 @@ fn water_monolayer(height: f64, mask: Periodicity) -> Molecule {
 }
 
 /// The original water geometry (dipole along z) in the same in-plane cell:
-/// a POLAR monolayer, the case the depolarization gate exists for.
+/// a POLAR monolayer.
 fn polar_monolayer(height: f64) -> Molecule {
     Molecule::new(
         vec![
@@ -556,35 +558,40 @@ fn chain_vacuum_convergence_follows_the_bound() {
 }
 
 // ---------------------------------------------------------------------------
-// Polar slab: refused by default, and the refused term is the measured one.
+// Polar slab: the term its sum contains is the one the plain stack lacks.
 // ---------------------------------------------------------------------------
 
+/// The plain stack over the same cell is the bulk declaration. Fit its energy
+/// against the slab's, `E_stack(L) − E_slab = c/L + d/L²`, and compare `c` with
+/// the reported slab dipole term. Charges alone and with the atomic dipoles,
+/// whose long-range amplitudes are not one.
 #[test]
-fn polar_slab_is_refused_and_its_missing_term_is_measured() {
+fn polar_slab_contains_the_measured_term_of_the_stack() {
     let calculator = calculator();
-    // Default gate: NotImplemented with the Ewald structure-factor route stage.
-    match calculator.generate_scf_state(&polar_monolayer(40.0), energy_options()) {
-        Err(GxtbError::NotImplemented { feature, stage }) => {
-            assert!(
-                stage.starts_with("the Ewald structure-factor route"),
-                "stage {stage}"
-            );
-            assert!(feature.contains("POLAR"), "{feature}");
-            eprintln!("polar slab refusal: {feature} [stage {stage}]");
-        }
-        other => panic!("a polar slab must be refused as NotImplemented, got {other:?}"),
-    }
-    // Measure E(L) = E∞ + c/L + d/L² and compare `c` with −2π M_z²/A, TWICE:
-    // once on the pure-monopole model (AES off), where that identity is
-    // exact, and once with AES on, where it is not (see below).
-    let sweep = |options: &GeneratedScfOptions| -> (f64, f64, f64) {
+    for include_aes in [false, true] {
+        let mut options = energy_options();
+        options.include_aes = include_aes;
         let mut rows = Vec::new();
-        let mut m_perp = 0.0;
-        for &height in &[40.0, 60.0, 80.0, 120.0] {
+        let mut reported = 0.0;
+        for &height in &[60.0, 90.0, 140.0, 200.0] {
             let slab = polar_monolayer(height);
-            let (energy, state) = scf_energy(&calculator, &slab, options);
-            m_perp = estimate(&slab, &state).transverse_dipole[2];
-            rows.push((height, energy));
+            let (energy, state) = scf_energy(&calculator, &slab, &options);
+            let cell = slab.cell().expect("cell");
+            let positions: Vec<[f64; 3]> = slab.atoms().iter().map(|a| a.position).collect();
+            reported = stack_electrostatics_for_state(
+                cell,
+                &positions,
+                &state.atomic_charges,
+                state.electronic_state.aes_atomic_multipoles.as_ref(),
+            )
+            .expect("estimate")
+            .depolarization_energy
+                * height;
+            let stack = Molecule::new(slab.atoms().to_vec(), 0)
+                .expect("water")
+                .with_cell(slab_cell(height, Periodicity::BULK));
+            let (plain, _) = scf_energy(&calculator, &stack, &options);
+            rows.push((height, plain - energy));
         }
         let mut normal = [[0.0f64; 3]; 3];
         let mut rhs = [0.0f64; 3];
@@ -597,76 +604,15 @@ fn polar_slab_is_refused_and_its_missing_term_is_measured() {
                 }
             }
         }
-        let coefficients = solve3(normal, rhs);
-        let yb = 2.0 * std::f64::consts::PI * m_perp * m_perp / (IN_PLANE * IN_PLANE);
-        (coefficients[1], yb, m_perp)
-    };
-
-    // (a) PURE MONOPOLES (AES off): the Yeh–Berkowitz identity holds. The 3D
-    // tin-foil sum sits BELOW the isolated slab by 2πM²/V, so E(L) rises with
-    // L and c = −2πM_z²/A. Measured: ratio −0.9923.
-    let mut no_aes = measuring_options();
-    no_aes.include_aes = false;
-    let (c_mono, yb_mono, m_mono) = sweep(&no_aes);
-    eprintln!(
-        "polar slab, AES OFF (pure Mulliken monopoles): c = {c_mono:.6e} Eh*bohr vs \
-         -2piM^2/A = {:.6e} (M_z = {m_mono:.6e}) -> ratio {:.4}",
-        -yb_mono,
-        c_mono / yb_mono
-    );
-    assert!(
-        c_mono.abs() > 1e-3,
-        "c = {c_mono:.3e} is not resolved above the SCF floor"
-    );
-    assert!(
-        (c_mono / yb_mono + 1.0).abs() < 0.02,
-        "the monopole Yeh-Berkowitz identity must hold: c = {c_mono:.6e} vs -2piM^2/A = {:.6e} \
-         (ratio {:.4})",
-        -yb_mono,
-        c_mono / yb_mono
-    );
-
-    // (b) WITH AES the same sweep gives a coefficient SMALLER in magnitude
-    // than the total cell dipole M = Σ q r + Σ μ predicts: the crate's
-    // periodic AES atomic-dipole channel does not carry the whole tin-foil
-    // surface term that `stack_electrostatics` folds into `M`. Measured
-    //: ratio −0.8373, i.e. the quoted term is 1.19x the measured
-    // one. That direction is CONSERVATIVE for a refusal gate — it over-quotes
-    // and refuses slightly too eagerly, never under-refuses — and it is
-    // asserted in that direction here instead of being widened away. The
-    // standing gap is recorded in `periodic::reduced`'s module docs.
-    let (c_aes, yb_aes, m_aes) = sweep(&measuring_options());
-    let ratio = c_aes / yb_aes;
-    eprintln!(
-        "polar slab, AES ON: c = {c_aes:.6e} Eh*bohr vs -2piM^2/A = {:.6e} (M_z = {m_aes:.6e}, \
-         monopole-only M_z = {m_mono:.6e}) -> ratio {ratio:.4}; the estimate OVER-quotes the \
-         measured term by {:.3}x",
-        -yb_aes,
-        1.0 / ratio.abs()
-    );
-    assert!(
-        c_aes.abs() > 1e-3,
-        "c = {c_aes:.3e} is not resolved above the SCF floor"
-    );
-    assert!(
-        c_aes < 0.0,
-        "the 3D tin-foil sum must sit BELOW the isolated slab (c < 0)"
-    );
-    // The quoted term must never UNDER-state the measured one: that is the
-    // direction in which the gate would let a wrong energy through.
-    assert!(
-        yb_aes >= c_aes.abs(),
-        "the quoted depolarization {yb_aes:.6e} is BELOW the measured 1/L term {:.6e} — the gate \
-         would under-refuse a polar slab",
-        c_aes.abs()
-    );
-    // ... and it must still be the SAME term, not a different one.
-    assert!(
-        ratio.abs() > 0.75,
-        "the measured 1/L coefficient {c_aes:.6e} has drifted away from the quoted \
-         -2piM^2/A = {:.6e} (ratio {ratio:.4}) — re-derive the AES surface term",
-        -yb_aes
-    );
+        let [constant, slope, _] = solve3(normal, rhs);
+        eprintln!(
+            "polar slab, AES {include_aes}: 1/L coefficient of the stack {slope:.6e}, reported \
+             term {reported:.6e} Eh*bohr, constant {constant:.2e} Eh"
+        );
+        assert!(reported > 1.0e-2, "the fixture must be polar: {reported:e}");
+        assert!((slope / reported + 1.0).abs() < 2.0e-3, "{slope:e} {reported:e}");
+        assert!(constant.abs() < 1.0e-7, "{constant:e}");
+    }
 }
 
 fn solve3(mut a: [[f64; 3]; 3], mut b: [f64; 3]) -> [f64; 3] {
@@ -738,6 +684,10 @@ fn cli_pbc_flag_end_to_end() {
     assert!(stdout.contains("stack.replica_bound"), "stdout:\n{stdout}");
     assert!(
         stdout.contains("stack.depolarization_energy"),
+        "stdout:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("stack.vacuum_potential_step"),
         "stdout:\n{stdout}"
     );
 

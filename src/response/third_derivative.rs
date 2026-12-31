@@ -153,6 +153,69 @@ pub(super) fn add_cpcmx_restoring_density_response(
     }
 }
 
+/// The density head of an NN model along two to four spin-free density
+/// directions, on a restricted Fock matrix.
+///
+/// # Errors
+/// An open-shell state, whose directions carry a spin density
+/// ([`add_density_head_spin_response`]).
+pub(super) fn add_density_head_response(
+    state: &ElectronicState,
+    potential: &GeneratedSccPotential,
+    directions: &[&Matrix],
+    fock: &mut Matrix,
+) -> Result<()> {
+    if state.alpha_density.is_some() {
+        potential.refuse_density_head("a spin-free density response of an open shell")?;
+    }
+    let Some(base) = state.density.as_ref() else {
+        return potential.refuse_density_head("a density response without a density");
+    };
+    let directions: Vec<_> = directions.iter().map(|&d| (d, None)).collect();
+    if let Some((common, _)) = crate::hessian::cpscf_kernel_misc::density_head_multilinear(
+        potential,
+        base,
+        None,
+        &directions,
+    )? {
+        fock.add_assign(&common)?;
+    }
+    Ok(())
+}
+
+/// [`add_density_head_response`] with both spins resolved.
+pub(super) fn add_density_head_spin_response(
+    potential: &GeneratedSccPotential,
+    base: SpinDensities<'_>,
+    directions: &[SpinDensities<'_>],
+    alpha: &mut Matrix,
+    beta: &mut Matrix,
+) -> Result<()> {
+    if potential.density_head.is_none() {
+        return Ok(());
+    }
+    let split = |d: &SpinDensities<'_>| -> Result<(Matrix, Matrix)> {
+        let mut difference = d.alpha.clone();
+        difference.add_scaled_assign(d.beta, -1.0)?;
+        Ok((d.total()?, difference))
+    };
+    let (base_total, base_spin) = split(&base)?;
+    let directions = directions.iter().map(split).collect::<Result<Vec<_>>>()?;
+    let directions: Vec<_> = directions.iter().map(|(t, s)| (t, Some(s))).collect();
+    if let Some((common, spin)) = crate::hessian::cpscf_kernel_misc::density_head_multilinear(
+        potential,
+        &base_total,
+        Some(&base_spin),
+        &directions,
+    )? {
+        for (fock, sign) in [(alpha, 1.0), (beta, -1.0)] {
+            fock.add_assign(&common)?;
+            fock.add_scaled_assign(&spin, sign)?;
+        }
+    }
+    Ok(())
+}
+
 /// The grouped `d²v[dq,dq]` shell vectors for a transition-charge response
 /// `dq` (module docs). Shared by the AO `g[D,D]` build and the kernel-geometry
 /// gradient.
@@ -325,6 +388,7 @@ pub(crate) fn restricted_g_matrix(
     let vectors = charge_d2v_vectors(state, potential, options, &dq)?;
     let mut g = Matrix::zeros(nao, nao);
     add_cpcmx_restoring_density_response(state, potential, &[&dq, &dq], &mut g)?;
+    add_density_head_response(state, potential, &[d_sym, d_sym], &mut g)?;
 
     if let Some(d2v) = vectors.charge_orders.as_ref() {
         let mut fock = Matrix::zeros(nao, nao);
@@ -441,6 +505,7 @@ pub(crate) fn triplet_g_matrix(
     options: &GeneratedScfOptions,
     d_sym: &Matrix,
 ) -> Result<Matrix> {
+    potential.refuse_density_head("the triplet second-order kernel")?;
     let nao = d_sym.nrows();
     let mut g = Matrix::zeros(nao, nao);
     // FOUR registry ids, ONE code path (the unified `kfock` build), exactly as
@@ -513,6 +578,7 @@ pub(crate) fn triplet_g_bilinear(
             ),
         });
     }
+    potential.refuse_density_head("the triplet second-order kernel")?;
     let mut g = Matrix::zeros(nao, nao);
     // FOUR registry ids, ONE code path, as in the diagonal sibling.
     // GCHANNEL: exchange.unified
@@ -588,6 +654,7 @@ pub(crate) fn triplet_g_mixed(
             ),
         });
     }
+    potential.refuse_density_head("the triplet second-order kernel")?;
     let mut g = Matrix::zeros(nao, nao);
     // FOUR registry ids, ONE code path, as in the diagonal sibling.
     // GCHANNEL: exchange.unified
@@ -849,6 +916,7 @@ pub(crate) fn restricted_g_bilinear_sectors(
     let vectors = charge_d2v_bilinear(state, potential, options, &dq_x, &dq_y)?;
     let mut g = Matrix::zeros(nao, nao);
     add_cpcmx_restoring_density_response(state, potential, &[&dq_x, &dq_y], &mut g)?;
+    add_density_head_response(state, potential, &[x_sym, y_sym], &mut g)?;
 
     if let Some(d2v) = vectors.charge_orders.as_ref() {
         let mut fock = Matrix::zeros(nao, nao);
@@ -997,7 +1065,7 @@ pub(crate) fn d4_d2v_shell_bilinear(
 }
 
 /// The image set and pair cutoff of the D4 SCF charge channel on
-/// `molecule`: under PBC the 60-bohr lattice translations of the periodic
+/// `molecule`: under PBC the lattice translations of the periodic
 /// SCF potential (`d4srev_pairwise_scf_energy_potential_images`) and of its
 /// second-order kernel (`hessian::cpscf_kernel_misc`), so the third (here)
 /// and fourth (`response::fourth_kernel`) charge derivatives differentiate
@@ -1321,7 +1389,7 @@ pub(crate) struct SpinDensities<'a> {
 
 impl SpinDensities<'_> {
     /// `X^α + X^β` — the TOTAL direction every charge-family channel sees.
-    fn total(&self) -> Result<Matrix> {
+    pub(super) fn total(&self) -> Result<Matrix> {
         let mut total = self.alpha.clone();
         total.add_assign(self.beta)?;
         Ok(total)
@@ -1477,6 +1545,13 @@ pub(crate) fn unrestricted_g_matrix(
     add_cpcmx_restoring_density_response(state, potential, &[&dq, &dq], &mut common)?;
     let mut alpha = common.clone();
     let mut beta = common;
+    add_density_head_spin_response(
+        potential,
+        base,
+        &[direction, direction],
+        &mut alpha,
+        &mut beta,
+    )?;
 
     // (2) The per-spin unified exchange swap (docs above). Four registry ids,
     //     one `kfock` code path, exactly as in the restricted build.
@@ -1621,6 +1696,7 @@ pub(crate) fn unrestricted_g_bilinear_sectors(
     add_cpcmx_restoring_density_response(state, potential, &[&dq_x, &dq_y], &mut common)?;
     let mut alpha = common.clone();
     let mut beta = common;
+    add_density_head_spin_response(potential, base, &[x, y], &mut alpha, &mut beta)?;
 
     // (2) The per-spin unified exchange swap, polarized.
     // GCHANNEL: exchange.unified

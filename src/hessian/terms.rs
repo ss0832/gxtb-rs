@@ -185,10 +185,209 @@ impl SiteCurvature<'_> {
     }
 }
 
+/// The second derivatives of an energy `E(R, x)` in positions and per-site
+/// descriptors `x(R)`, collected first and carried through `∂x/∂R` once:
+///
+/// ```text
+///   ∂²E = E_RR + CᵀX + XᵀC + CᵀKC + Σ_s E_x,s ∂²x_s,
+///   C = ∂x/∂R,   X = E_xR,   K = E_xx.
+/// ```
+///
+/// Adding a pair costs a few blocks whatever the number of atoms.
+#[derive(Clone, Debug)]
+pub(crate) struct SiteChain {
+    /// `E_RR`, `3N × 3N`.
+    pub positions: Matrix,
+    /// `X`, sites × `3N`.
+    pub mixed: Matrix,
+    /// `K`, sites × sites.
+    pub sites: Matrix,
+    /// `E_x`.
+    pub first: Vec<f64>,
+}
+
+impl SiteChain {
+    pub(crate) fn new(atoms: usize, sites: usize) -> Self {
+        Self {
+            positions: Matrix::zeros(3 * atoms, 3 * atoms),
+            mixed: Matrix::zeros(sites, 3 * atoms),
+            sites: Matrix::zeros(sites, sites),
+            first: vec![0.0; sites],
+        }
+    }
+
+    pub(crate) fn add(&mut self, other: &Self) {
+        for (total, part) in [
+            (&mut self.positions, &other.positions),
+            (&mut self.mixed, &other.mixed),
+            (&mut self.sites, &other.sites),
+        ] {
+            for (total, part) in total.data_mut().iter_mut().zip(part.data()) {
+                *total += part;
+            }
+        }
+        for (total, part) in self.first.iter_mut().zip(&other.first) {
+            *total += part;
+        }
+    }
+
+    /// One pair (or one image of it) with the vector `r_i − r_j`: `gradient`
+    /// and `second` in `(r, q_i, q_j, CN_i, CN_j)`, scaled by `weight`. The
+    /// charges are the sites `0..N`, the coordination numbers `N..2N`. A pair
+    /// of images of one atom has no derivative in the distance.
+    pub(crate) fn add_pair(
+        &mut self,
+        [i, j]: [usize; 2],
+        vector: [f64; 3],
+        weight: f64,
+        gradient: &[f64; 5],
+        second: &[[f64; 5]; 5],
+    ) {
+        let atoms = self.first.len() / 2;
+        let sites = [i, j, atoms + i, atoms + j];
+        for (k, &site) in sites.iter().enumerate() {
+            self.first[site] += weight * gradient[k + 1];
+            for (l, &other) in sites.iter().enumerate() {
+                self.sites[(site, other)] += weight * second[k + 1][l + 1];
+            }
+        }
+        if i == j {
+            return;
+        }
+        let block = super::analytic::pair_hessian_block(
+            vector,
+            weight * gradient[0],
+            weight * second[0][0],
+        );
+        super::analytic::add_pair_hessian(&mut self.positions, i, j, block);
+        let inverse = weight / vector.iter().map(|x| x * x).sum::<f64>().sqrt();
+        for (k, &site) in sites.iter().enumerate() {
+            for axis in 0..3 {
+                let value = second[0][k + 1] * vector[axis] * inverse;
+                self.mixed[(site, 3 * i + axis)] += value;
+                self.mixed[(site, 3 * j + axis)] -= value;
+            }
+        }
+    }
+
+    /// Everything but `Σ_s E_x,s ∂²x_s`, with `slopes[s] = ∂x_s/∂R`, and `E_x`.
+    pub(crate) fn finish<F: AsRef<[f64]>>(self, slopes: &[F]) -> Result<(Matrix, Vec<f64>)> {
+        let coordinates = self.positions.nrows();
+        let mut data = Vec::with_capacity(slopes.len() * coordinates);
+        for row in slopes {
+            data.extend_from_slice(row.as_ref());
+        }
+        let slopes = Matrix::from_vec(self.first.len(), coordinates, data)?;
+        let mut half = self.sites.mul(&slopes)?;
+        for (value, mixed) in half.data_mut().iter_mut().zip(self.mixed.data()) {
+            *value = 0.5 * *value + mixed;
+        }
+        let chain = slopes.transpose_mul(&half)?;
+        let mut hessian = self.positions;
+        for row in 0..coordinates {
+            for column in 0..coordinates {
+                hessian[(row, column)] += chain[(row, column)] + chain[(column, row)];
+            }
+        }
+        Ok((hessian, self.first))
+    }
+
+    /// The whole Hessian of a sum of pairs ([`Self::add_pair`]).
+    pub(crate) fn finish_pairs(
+        self,
+        dq_dr: &[Vec<f64>],
+        charge: &mut SiteCurvature<'_>,
+        dcn_dr: &[Vec<f64>],
+        d2cn_dr: &[Matrix],
+    ) -> Result<Matrix> {
+        let slopes: Vec<&[f64]> = dq_dr.iter().chain(dcn_dr).map(Vec::as_slice).collect();
+        let (mut hessian, first) = self.finish(&slopes)?;
+        let (charges, coordination) = first.split_at(dq_dr.len());
+        for (site, &value) in charges.iter().enumerate() {
+            charge.add(&mut hessian, site, value)?;
+        }
+        for (site, &value) in coordination.iter().enumerate() {
+            add_chain_rule_second(&mut hessian, value, &d2cn_dr[site], site)?;
+        }
+        Ok(hessian)
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::add_scalar_chain_rule_hessian;
+    use super::{SiteChain, SiteCurvature, add_scalar_chain_rule_hessian};
     use crate::matrix::Matrix;
+
+    /// The collected chain rule against the pair-by-pair one: two images of
+    /// one pair, both orders of the atoms, a pair of images of one atom, and
+    /// numbers without symmetry between the channels; the curvature of the
+    /// charges added and deferred.
+    #[test]
+    fn collected_pairs_match_the_pair_by_pair_chain_rule() {
+        let number = |k: usize| ((k * k + 7 * k + 3) % 101) as f64 / 50.0 - 1.0;
+        let positions = [[0.1, 0.2, -0.3], [1.9, -0.4, 0.8], [0.5, 2.2, 1.1]];
+        let row = |seed: usize| -> Vec<f64> { (0..9).map(|k| number(seed + k)).collect() };
+        let symmetric = |seed: usize| {
+            let mut m = Matrix::from_vec(9, 9, (0..81).map(|k| number(seed + k)).collect()).unwrap();
+            m.symmetrize();
+            m
+        };
+        let dq: Vec<_> = (0..3).map(|a| row(11 * a)).collect();
+        let dcn: Vec<_> = (0..3).map(|a| row(200 + 13 * a)).collect();
+        let d2q: Vec<_> = (0..3).map(|a| symmetric(300 + 90 * a)).collect();
+        let d2cn: Vec<_> = (0..3).map(|a| symmetric(700 + 90 * a)).collect();
+        let mut chain = SiteChain::new(3, 6);
+        let mut expected = Matrix::zeros(9, 9);
+        for (n, (i, j, t, weight)) in [
+            (0, 1, [0.0; 3], 1.0),
+            (0, 1, [3.0, -1.0, 0.5], 1.0),
+            (2, 1, [0.0, 4.0, 0.0], 1.0),
+            (1, 1, [3.0, -1.0, 0.5], 0.5),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let gradient: [f64; 5] = std::array::from_fn(|k| number(1000 + 40 * n + k));
+            let second: [[f64; 5]; 5] =
+                std::array::from_fn(|k| std::array::from_fn(|l| number(2000 + 90 * n + k * l + k + l)));
+            let vector = std::array::from_fn(|a| positions[i][a] - positions[j][a] + t[a]);
+            chain.add_pair([i, j], vector, weight, &gradient, &second);
+            crate::hessian::frozen::accumulate_pair_rqcn_hessian_image(
+                &mut expected,
+                &positions,
+                i,
+                j,
+                t,
+                gradient.map(|v| weight * v),
+                second.map(|row| row.map(|v| weight * v)),
+                &dq,
+                &d2q,
+                &dcn,
+                &d2cn,
+            )
+            .unwrap();
+        }
+        let close = |new: &Matrix, what: &str| {
+            for (new, old) in new.data().iter().zip(expected.data()) {
+                assert!((new - old).abs() < 1.0e-12, "{what}: {new} against {old}");
+            }
+        };
+        let dense = chain
+            .clone()
+            .finish_pairs(&dq, &mut SiteCurvature::Dense(&d2q), &dcn, &d2cn)
+            .unwrap();
+        close(&dense, "added");
+        let mut coefficients = vec![0.0; 3];
+        let mut deferred = chain
+            .finish_pairs(&dq, &mut SiteCurvature::Deferred(&mut coefficients), &dcn, &d2cn)
+            .unwrap();
+        for (second, factor) in d2q.iter().zip(&coefficients) {
+            for (total, value) in deferred.data_mut().iter_mut().zip(second.data()) {
+                *total += factor * value;
+            }
+        }
+        close(&deferred, "deferred");
+    }
 
     #[test]
     fn scalar_chain_rule_hessian_matches_finite_difference() {

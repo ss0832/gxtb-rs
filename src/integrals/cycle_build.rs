@@ -513,14 +513,16 @@ pub(crate) fn build_generated_cycle(
         None
     };
     let d4_parameters = if options.include_d4 {
-        Some(
-            options
-                .dispersion
-                .as_ref()
-                .and_then(DispersionSpec::as_d4srev)
-                .map(|bundle| bundle.parameters)
-                .unwrap_or(view.d4srev_parameters()?),
-        )
+        let parameters = options
+            .dispersion
+            .as_ref()
+            .and_then(DispersionSpec::as_d4srev)
+            .map(|bundle| bundle.parameters)
+            .unwrap_or(view.d4srev_parameters()?);
+        Some(crate::formula::D4SRevParameters {
+            periodic: molecule.cell().is_some(),
+            ..parameters
+        })
     } else {
         None
     };
@@ -668,6 +670,9 @@ pub(crate) fn build_generated_cycle(
         charge_trace: Vec::new(),
         charge_evaluation: 0,
         aes_moment_block_cache,
+        aes_lattice: std::sync::OnceLock::new(),
+        torus: None,
+        d4_pair_images: std::sync::OnceLock::new(),
         electric_field: options.electric_field,
         // Built ONCE per geometry: the Born radii, the surface quadrature and
         // the interaction operator depend only on the nuclear positions, so
@@ -698,6 +703,10 @@ pub(crate) fn build_generated_cycle(
             }
             None => None,
         },
+        density_head: options
+            .nn_shifts
+            .as_ref()
+            .and_then(|shifts| shifts.density().cloned()),
     };
     // design §12 (the scaling survey) (memory): the potential's MFX overlap is read by the SPLIT
     // exchange path alone, so a potential that runs the unified stage (the
@@ -857,18 +866,33 @@ pub(crate) fn build_generated_cycle(
     }
     // Set by the k-point branch below; `None` on every other SCF route.
     let mut kpoint_bands: Option<KscfBands> = None;
+    // PBC Phase 5b: the k-split BvK supercell SCF of either spin class.
+    let kpoint_spec = match options.kpoint_grid {
+        Some(factors) => {
+            let cell = molecule.cell().ok_or_else(|| {
+                GxtbError::InvalidInput(
+                    "kpoint_grid requires a periodic molecule (cell)".to_string(),
+                )
+            })?;
+            let spec = KpointSpec::from_supercell_with_symmetry(
+                cell,
+                factors,
+                overlap.nrows(),
+                options.reduce_kpoints_by_time_reversal,
+            )?;
+            spec.validate_ao_layout(&ao_shell, &shell_atoms, molecule.len())?;
+            Some(spec)
+        }
+        None => None,
+    };
+    let mut kpoint_bands_beta: Option<KscfBands> = None;
+    let mut mesh_energy_weighted: Option<Matrix> = None;
     let uhf_counts = resolved_unrestricted_counts(electrons, molecule, options)?;
     let (scf, unrestricted_scf, alpha_density, beta_density, alpha_fock, beta_fock) = if let Some(
         (alpha_electrons, beta_electrons),
     ) =
         uhf_counts
     {
-        if options.kpoint_grid.is_some() {
-            return Err(GxtbError::InvalidInput(
-                "k-point SCF (kpoint_grid) supports closed-shell systems only (PBC Phase 5b)"
-                    .to_string(),
-            ));
-        }
         let (initial_alpha_density, initial_beta_density) =
             if let Some(seed_path) = crate::diagnostics::env_value("DIAG_UHF_SEED_FROM") {
                 // Seed the unrestricted SCF from a supplied spin-resolved density
@@ -904,9 +928,22 @@ pub(crate) fn build_generated_cycle(
         } else {
             potential.initial_scc_variables_from_atomic_charges(atom_charges_for_basis)?
         };
-        let unrestricted = {
+        let mesh = kpoint_spec.as_ref();
+        // The mixing drivers of a mesh form their products per k point, as
+        // the restricted k-point driver does; the direct minimizers do not.
+        let mixes = options
+            .scf
+            .mixer
+            .and_then(super::direct_minimization::direct_plan)
+            .is_none();
+        if let (Some(spec), true) = (mesh, mixes) {
+            potential.torus = Some(std::sync::Arc::new(
+                crate::periodic::torus::TorusAlgebra::new(spec.factors, scf_input.overlap.nrows())?,
+            ));
+        }
+        let unrestricted = (|| -> Result<UnrestrictedScfResult> {
             let _scope = profiler::profile_scope("generated_scf.unrestricted_scf");
-            if crate::diagnostics::flag("DIAG_GENERIC_UHF_SCF") {
+            Ok(if crate::diagnostics::flag("DIAG_GENERIC_UHF_SCF") {
                 run_unrestricted_scf_with_potential(&scf_input, &mut potential, &options.scf)?
             } else if options.use_scc_variable_mixer
                 || crate::diagnostics::flag("DIAG_UHF_SCC_VARIABLE_MIXER")
@@ -923,6 +960,7 @@ pub(crate) fn build_generated_cycle(
                             &scf_input,
                             &mut potential,
                             &super::direct_minimization::scc_variable_warmup_options(&options.scf),
+                            mesh,
                         )?;
                         let seeded = UnrestrictedScfInput {
                             initial_alpha_density: Some(warm.alpha_density.clone()),
@@ -939,6 +977,7 @@ pub(crate) fn build_generated_cycle(
                                     &options.scf,
                                     variables,
                                     super::direct_minimization::scc_variable_warmup_plan(plan),
+                                    mesh,
                                 )?;
                         result.cycles += warm.cycles;
                         let mut history = warm.history;
@@ -950,6 +989,7 @@ pub(crate) fn build_generated_cycle(
                         &scf_input,
                         &mut potential,
                         &options.scf,
+                        mesh,
                     )?,
                 }
             } else {
@@ -958,9 +998,25 @@ pub(crate) fn build_generated_cycle(
                     &mut potential,
                     &options.scf,
                     initial_variables,
+                    mesh,
                 )?
-            }
-        };
+            })
+        })();
+        potential.torus = None;
+        let unrestricted = unrestricted?;
+        if let Some(spec) = mesh {
+            let metric = super::kscf::PreparedKpointMetric::new(&scf_input.overlap, spec)?;
+            let kt = options.resolved_electronic_kt();
+            let channel = |fock: &Matrix, electrons: usize| -> Result<KscfBands> {
+                Ok(metric.density_step(fock, electrons, 1, kt)?.1)
+            };
+            kpoint_bands = Some(channel(&unrestricted.alpha_fock, alpha_electrons)?);
+            kpoint_bands_beta = Some(channel(&unrestricted.beta_fock, beta_electrons)?);
+            mesh_energy_weighted = Some(mesh_energy_weighted_density(&scf_input.overlap, spec, [
+                (&unrestricted.alpha_fock, &unrestricted.alpha_density),
+                (&unrestricted.beta_fock, &unrestricted.beta_density),
+            ])?);
+        }
         h_core = scf_input.h_core;
         overlap = scf_input.overlap;
         if !unrestricted.converged && !options.permit_unconverged_scf {
@@ -1000,28 +1056,13 @@ pub(crate) fn build_generated_cycle(
                 } else {
                     potential.initial_scc_variables_from_atomic_charges(atom_charges_for_basis)?
                 };
-                if let Some(factors) = options.kpoint_grid {
-                    // PBC Phase 5b: k-split BvK supercell SCF. The band
-                    // structure is recomputed on demand until the API
-                    // phase surfaces it (kscf::KscfBands).
-                    let cell = molecule.cell().ok_or_else(|| {
-                        GxtbError::InvalidInput(
-                            "kpoint_grid requires a periodic molecule (cell)".to_string(),
-                        )
-                    })?;
-                    let spec = KpointSpec::from_supercell_with_symmetry(
-                        cell,
-                        factors,
-                        scf_input.overlap.nrows(),
-                        options.reduce_kpoints_by_time_reversal,
-                    )?;
-                    spec.validate_ao_layout(&ao_shell, &shell_atoms, molecule.len())?;
+                if let Some(spec) = &kpoint_spec {
                     let (result, bands) = run_generated_kpoint_scf(
                         &scf_input,
                         &mut potential,
                         &options.scf,
                         initial_variables,
-                        &spec,
+                        spec,
                     )?;
                     // RETAINED: dropping these left the k identity of every
                     // eigenvalue unrecoverable downstream, since the flat
@@ -1361,9 +1402,10 @@ pub(crate) fn build_generated_cycle(
     electronic_state.fock = Some(scf.fock.clone());
     // Under DC there is no global eigenproblem to recover W from, so the solver
     // hands it over explicitly and the Pulay leg reads it instead of rebuilding.
+    // An open-shell mesh hands its own over too.
     electronic_state.nn_shifts = options.nn_shifts.clone();
     electronic_state.energy_weighted_density_override =
-        scf.dc.as_ref().map(|dc| dc.energy_weighted_density.clone());
+        scf.dc.as_ref().map(|dc| dc.energy_weighted_density.clone()).or(mesh_energy_weighted);
     electronic_state.alpha_fock = alpha_fock;
     electronic_state.beta_fock = beta_fock;
     electronic_state.electron_count = Some(electrons);
@@ -1467,6 +1509,21 @@ pub(crate) fn build_generated_cycle(
     if let Some((gamma2, gamma2_derivatives)) = charge_gamma2 {
         electronic_state.charge_gamma2 = Some(gamma2);
         electronic_state.charge_gamma2_derivatives = Some(gamma2_derivatives);
+    } else if matrix_free_gamma2 {
+        // The operator served the cycles; the energy of the converged state is
+        // assembled from the matrix, which without it lacks the term.
+        electronic_state.charge_gamma2 = Some(
+            build_charge_gamma2(
+                &view,
+                molecule,
+                &shell_basis,
+                coordination,
+                coordination_derivatives,
+                options.include_second_order_hubbard_cn_scaling,
+                false,
+            )?
+            .0,
+        );
     }
     electronic_state.charge_gamma3_shell = charge_gamma3_shell;
     electronic_state.charge_gamma3_shell_derivatives = charge_gamma3_shell_derivatives;
@@ -1809,6 +1866,7 @@ pub(crate) fn build_generated_cycle(
         reference_shell_populations,
         first_order_mu: charge_first_order_mu,
         kpoint_bands,
+        kpoint_bands_beta,
         coordination: CoordinationSnapshot {
             values: coordination.to_vec(),
             derivatives: coordination_derivatives.to_vec(),

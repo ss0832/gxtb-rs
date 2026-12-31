@@ -31,11 +31,13 @@ use crate::matrix::Matrix;
 use crate::response::assembly_2np1::{SolveStatus, restricted_system, to_ao};
 use crate::response::dynamic_polarizability::UnrestrictedPaired;
 use crate::response::dynamic_polarizability::ensemble::thermal_propagators;
-use crate::response::fourth_kernel::restricted_h_trilinear;
+use crate::response::fifth_kernel::quadrilinear;
+use crate::response::fourth_kernel::{restricted_h_trilinear, unrestricted_h_trilinear};
 use crate::response::polarizability::field_coupling_operators;
 use crate::response::solver_config::ResponseSolverConfig;
 use crate::response::third_derivative::{
-    SpinDensities, restricted_g_bilinear, unrestricted_g_bilinear,
+    SpinDensities, add_density_head_response, add_density_head_spin_response,
+    restricted_g_bilinear, unrestricted_g_bilinear,
 };
 
 type ComplexMatrix = Mat<c64>;
@@ -111,6 +113,50 @@ trait DensityFunctional {
     fn kernel(&mut self, x: &[Matrix]) -> Result<Vec<Matrix>>;
     fn bilinear(&self, x: &[Matrix], y: &[Matrix]) -> Result<Vec<Matrix>>;
     fn trilinear(&self, x: &[Matrix], y: &[Matrix], z: &[Matrix]) -> Result<Vec<Matrix>>;
+    /// Needed only by a fourth-order density, which the restoring leg asks for.
+    fn quadrilinear(&self, _directions: [&[Matrix]; 4]) -> Result<Vec<Matrix>> {
+        Err(GxtbError::InvalidInput(
+            "This density functional carries no fifth energy derivative".into(),
+        ))
+    }
+}
+
+/// An additive functional of the total density, entering with an
+/// infinitesimal strength `λ`. The mixed density derivatives with one `λ` leg
+/// give the first-order change of the driven dipole.
+pub(crate) trait AdditivePotential {
+    /// `∂^k V/∂P^k` contracted with `k ≤ 3` total densities, where `V` is the
+    /// AO potential of the functional.
+    fn potential(&self, directions: &[&Matrix]) -> Result<Matrix>;
+}
+
+/// Largest number of response pairs for which an additive correction factors
+/// the paired operator instead of iterating.
+const DENSE_PAIR_LIMIT: usize = 400;
+
+/// The axis label of the static `λ` leg.
+const ADDITIVE_LEG: usize = 3;
+
+/// Every partition of the legs in `mask` into nonempty blocks.
+fn partitions(mask: usize) -> Vec<Vec<usize>> {
+    if mask == 0 {
+        return vec![Vec::new()];
+    }
+    let first = mask & mask.wrapping_neg();
+    let rest = mask ^ first;
+    let mut out = Vec::new();
+    // Choose the block of the first leg, then partition what is left.
+    let mut subset = rest;
+    loop {
+        for mut tail in partitions(rest ^ subset) {
+            tail.push(first | subset);
+            out.push(tail);
+        }
+        if subset == 0 {
+            return out;
+        }
+        subset = (subset - 1) & rest;
+    }
 }
 
 struct MolecularFunctional<'a> {
@@ -254,16 +300,50 @@ impl DensityFunctional for MolecularFunctional<'_> {
     }
 
     fn trilinear(&self, x: &[Matrix], y: &[Matrix], z: &[Matrix]) -> Result<Vec<Matrix>> {
-        // The fourth derivative of the energy depends on the total density.
-        let h = restricted_h_trilinear(
-            &self.state.electronic_state,
-            &self.state.scc_potential,
+        let state = &self.state.electronic_state;
+        let potential = &self.state.scc_potential;
+        if self.base.is_empty() {
+            return Ok(vec![restricted_h_trilinear(
+                state,
+                potential,
+                self.options,
+                &x[0],
+                &y[0],
+                &z[0],
+            )?]);
+        }
+        unrestricted_h_trilinear(
+            state,
+            potential,
             self.options,
-            &total(x)?,
-            &total(y)?,
-            &total(z)?,
+            spins(&self.base),
+            [spins(x), spins(y), spins(z)],
+        )
+        .map(Vec::from)
+    }
+
+    fn quadrilinear(&self, directions: [&[Matrix]; 4]) -> Result<Vec<Matrix>> {
+        let state = &self.state.electronic_state;
+        let potential = &self.state.scc_potential;
+        // g-xTB itself reads the total density at this order; the density head
+        // of an NN model also reads the spin densities.
+        let [x, y, z, w] = directions.map(total);
+        let kernel = quadrilinear(state, potential, self.options, [&x?, &y?, &z?, &w?])?;
+        if self.base.is_empty() {
+            let mut kernel = kernel;
+            let blocks = directions.map(|d| &d[0]);
+            add_density_head_response(state, potential, &blocks, &mut kernel)?;
+            return Ok(vec![kernel]);
+        }
+        let (mut alpha, mut beta) = (kernel.clone(), kernel);
+        add_density_head_spin_response(
+            potential,
+            spins(&self.base),
+            &directions.map(spins),
+            &mut alpha,
+            &mut beta,
         )?;
-        Ok(vec![h; x.len()])
+        Ok(vec![alpha, beta])
     }
 }
 
@@ -295,7 +375,8 @@ impl<F: DensityFunctional> Equations<F> {
 /// response operator for u=(P_ai+P_ia)/2.
 struct Resolvent {
     pairs: Vec<Pair>,
-    stiffness: Matrix,
+    /// The paired operator of a dense solve. `None` selects the iteration.
+    stiffness: Option<Matrix>,
     factors: HashMap<(u64, u64), PartialPivLu<c64>>,
     count: usize,
     iterations: usize,
@@ -303,7 +384,18 @@ struct Resolvent {
 }
 
 impl Resolvent {
+    #[cfg(test)]
     fn new<F: DensityFunctional>(eq: &mut Equations<F>) -> Result<Self> {
+        let mut resolvent = Self::pairs(eq)?;
+        if eq.projector_occupation.is_some() {
+            resolvent.build_stiffness(eq)?;
+        }
+        Ok(resolvent)
+    }
+
+    /// The response pairs without a factorizable operator, which selects the
+    /// iterative solver.
+    fn pairs<F>(eq: &Equations<F>) -> Result<Self> {
         let mut pairs = Vec::new();
         if eq.projector_occupation.is_none() {
             for (spin, p) in eq.props.iter().enumerate() {
@@ -333,34 +425,39 @@ impl Resolvent {
                     }
                 }
             }
-            return Ok(Self {
-                pairs,
-                stiffness: Matrix::zeros(0, 0),
-                factors: HashMap::new(),
-                count: 0,
-                iterations: 0,
-                residual: 0.0,
-            });
-        }
-        for (spin, p) in eq.props.iter().enumerate() {
-            for &a in p.virtuals() {
-                for &i in p.occupied() {
-                    let gap = p.orbital_energies[a] - p.orbital_energies[i];
-                    if !gap.is_finite() || gap <= 0.0 {
-                        return Err(GxtbError::InvalidInput(format!(
-                            "Damped paired response needs a positive occupied-virtual gap, got {gap}"
-                        )));
+        } else {
+            for (spin, p) in eq.props.iter().enumerate() {
+                for &a in p.virtuals() {
+                    for &i in p.occupied() {
+                        let gap = p.orbital_energies[a] - p.orbital_energies[i];
+                        if !gap.is_finite() || gap <= 0.0 {
+                            return Err(GxtbError::InvalidInput(format!(
+                                "Damped paired response needs a positive occupied-virtual gap, got {gap}"
+                            )));
+                        }
+                        pairs.push(Pair {
+                            spin,
+                            virt: a,
+                            occ: i,
+                            gap,
+                            occupation_difference: p.occupations[i],
+                        });
                     }
-                    pairs.push(Pair {
-                        spin,
-                        virt: a,
-                        occ: i,
-                        gap,
-                        occupation_difference: p.occupations[i],
-                    });
                 }
             }
         }
+        Ok(Self {
+            pairs,
+            stiffness: None,
+            factors: HashMap::new(),
+            count: 0,
+            iterations: 0,
+            residual: 0.0,
+        })
+    }
+
+    fn build_stiffness<F: DensityFunctional>(&mut self, eq: &mut Equations<F>) -> Result<()> {
+        let pairs = &self.pairs;
         let mut stiffness = Matrix::zeros(pairs.len(), pairs.len());
         for (col, p) in pairs.iter().enumerate() {
             let mut unit = zeros(&eq.props);
@@ -379,14 +476,8 @@ impl Resolvent {
             }
             stiffness[(col, col)] += p.gap;
         }
-        Ok(Self {
-            pairs,
-            stiffness,
-            factors: HashMap::new(),
-            count: 0,
-            iterations: 0,
-            residual: 0.0,
-        })
+        self.stiffness = Some(stiffness);
+        Ok(())
     }
 
     fn solve(
@@ -399,6 +490,9 @@ impl Resolvent {
         if n == 0 {
             return Ok(());
         }
+        let stiffness = self.stiffness.as_ref().ok_or_else(|| {
+            GxtbError::InvalidInput("The dense response operator was not built".into())
+        })?;
         let mut rhs = Mat::zeros(n, 1);
         let mut even = Vec::with_capacity(n);
         for (j, p) in self.pairs.iter().enumerate() {
@@ -408,7 +502,7 @@ impl Resolvent {
             rhs[(j, 0)] = -(b - c) * 0.5 - z / p.gap * even[j];
         }
         let matrix_element = |i: usize, j: usize| {
-            let real = c64::new(self.stiffness[(i, j)], 0.0);
+            let real = c64::new(stiffness[(i, j)], 0.0);
             if i == j {
                 real - z * z / self.pairs[i].gap
             } else {
@@ -601,21 +695,30 @@ impl Leg {
     }
 }
 
-struct Response<F> {
+struct Response<'v, F> {
     equations: Equations<F>,
+    additive: Option<&'v dyn AdditivePotential>,
     propagator: Resolvent,
     eta: f64,
     config: ResponseSolverConfig,
     cache: HashMap<Vec<Leg>, Rc<Direction>>,
 }
 
+/// Smallest detuning (Eh) for which a fourth-order equal-occupation element
+/// is taken from its commutator equation.
+const MINIMUM_DETUNING: f64 = 1.0e-3;
+
+/// Occupation differences below this count as equal in the fourth-order
+/// expansion, where a second-order density can be the only numerator.
+const FOURTH_ORDER_DEGENERACY: f64 = 1.0e-9;
+
 /// The fixed eigenvalues of the collisionless density give its equal-
 /// occupation blocks without dividing by a frequency. For an occupation
 /// `f` with projector `A`, set `Q = 1 − A`. Since `P − fI` has nullity
 /// `rank(A)`, its Schur complement in the complementary block vanishes:
-/// `A(P − fI)A = APQ [Q(P − fI)Q]⁻¹ QPA`. Expand through third order.
-/// Divide only first-order densities by an occupation difference. Each
-/// first-order transition is proportional to that difference.
+/// `A(P − fI)A = APQ [Q(P − fI)Q]⁻¹ QPA`. Expand through fourth order.
+/// Divide first-order densities by an occupation difference where one is
+/// present. Each first-order transition is proportional to that difference.
 fn equal_population(
     orbitals: &OccVirtResponsePropagator,
     subsets: &[Rc<Direction>],
@@ -627,12 +730,16 @@ fn equal_population(
     let ratio = |element: c64, difference: f64| {
         c64::new(element.re / difference, element.im / difference)
     };
+    let tolerance = if all == 15 { FOURTH_ORDER_DEGENERACY } else { 0.0 };
+    let others: Vec<(usize, f64)> = orbitals
+        .occupations
+        .iter()
+        .enumerate()
+        .map(|(k, &other)| (k, other - occupation))
+        .filter(|(_, difference)| difference.abs() > tolerance)
+        .collect();
     let mut value = c64::ZERO;
-    for (k, &other) in orbitals.occupations.iter().enumerate() {
-        let difference = other - occupation;
-        if difference == 0.0 {
-            continue;
-        }
+    for &(k, difference) in &others {
         for left in 1..all {
             let right = all ^ left;
             let a = from(left)[(i, k)];
@@ -643,19 +750,42 @@ fn equal_population(
                 a * ratio(b, difference)
             };
         }
-        if all == 7 {
-            for (l, &third) in orbitals.occupations.iter().enumerate() {
-                let difference_r = third - occupation;
-                if difference_r == 0.0 {
-                    continue;
+    }
+    if all == 3 {
+        return value;
+    }
+    // −Σ a_ik b_kl c_lj / (d_k d_l) over the ordered three-block partitions.
+    for a in 1..all {
+        let rest = all ^ a;
+        let mut c = (rest - 1) & rest;
+        while c != 0 {
+            let b = rest ^ c;
+            for &(k, dk) in &others {
+                let left = ratio(from(a)[(i, k)], dk);
+                for &(l, dl) in &others {
+                    value -= left * from(b)[(k, l)] * ratio(from(c)[(l, j)], dl);
                 }
-                for [a, b, c] in [
-                    [1, 2, 4], [1, 4, 2], [2, 1, 4],
-                    [2, 4, 1], [4, 1, 2], [4, 2, 1],
-                ] {
-                    value -= ratio(from(a)[(i, k)], difference)
-                        * from(b)[(k, l)]
-                        * ratio(from(c)[(l, j)], difference_r);
+            }
+            c = (c - 1) & rest;
+        }
+    }
+    if all == 7 {
+        return value;
+    }
+    // +Σ a_ik b_kl c_lm d_mj / (d_k d_l d_m) over the ordered single legs.
+    for a in 0..4 {
+        for b in (0..4).filter(|&b| b != a) {
+            for c in (0..4).filter(|&c| c != a && c != b) {
+                let d = 6 - a - b - c;
+                let [a, b, c, d] = [a, b, c, d].map(|slot| from(1 << slot));
+                for &(k, dk) in &others {
+                    let left = ratio(a[(i, k)], dk);
+                    for &(l, dl) in &others {
+                        let middle = left * ratio(b[(k, l)], dl);
+                        for &(m, dm) in &others {
+                            value += middle * c[(l, m)] * ratio(d[(m, j)], dm);
+                        }
+                    }
                 }
             }
         }
@@ -663,7 +793,7 @@ fn equal_population(
     value
 }
 
-impl<F: DensityFunctional> Response<F> {
+impl<F: DensityFunctional> Response<'_, F> {
     fn direction(&mut self, legs: &[Leg]) -> Result<Rc<Direction>> {
         let mut key = legs.to_vec();
         key.sort_unstable();
@@ -684,7 +814,25 @@ impl<F: DensityFunctional> Response<F> {
         let mut density = zeros(&eq.props);
         let mut source = zeros(&eq.props);
         let mut fock = zeros(&eq.props);
-        if key.len() == 1 {
+        let additive_slot = key.iter().position(|leg| leg.axis == ADDITIVE_LEG);
+        if let Some(slot) = additive_slot {
+            let potential = self.additive.ok_or_else(|| {
+                GxtbError::InvalidInput("The additive response leg carries no potential".into())
+            })?;
+            for blocks in partitions(all ^ (1 << slot)) {
+                // Each block density has a real and an imaginary AO part.
+                for parts in 0..1_usize << blocks.len() {
+                    let densities = blocks
+                        .iter()
+                        .enumerate()
+                        .map(|(i, &block)| total(&subsets[block - 1].ao[parts >> i & 1]))
+                        .collect::<Result<Vec<_>>>()?;
+                    let term = potential.potential(&densities.iter().collect::<Vec<_>>())?;
+                    let spins = vec![term; eq.props.len()];
+                    eq.add_mo(&mut fock, &spins, parts.count_ones() as usize)?;
+                }
+            }
+        } else if key.len() == 1 {
             for (block, field) in fock.iter_mut().zip(&eq.fields) {
                 *block = Mat::from_fn(block.nrows(), block.ncols(), |i, j| {
                     c64::new(field[key[0].axis][(i, j)], 0.0)
@@ -724,9 +872,31 @@ impl<F: DensityFunctional> Response<F> {
                 }
             }
         }
+        if key.len() == 4 {
+            for blocks in partitions(all) {
+                if blocks.len() < 3 {
+                    continue;
+                }
+                for parts in 0..1_usize << blocks.len() {
+                    let ao: Vec<&[Matrix]> = blocks
+                        .iter()
+                        .enumerate()
+                        .map(|(i, &block)| subsets[block - 1].ao[parts >> i & 1].as_slice())
+                        .collect();
+                    let term = match *ao.as_slice() {
+                        [x, y, z] => eq.functional.trilinear(x, y, z)?,
+                        [x, y, z, w] => eq.functional.quadrilinear([x, y, z, w])?,
+                        _ => unreachable!("four legs form at most four blocks"),
+                    };
+                    eq.add_mo(&mut fock, &term, parts.count_ones() as usize)?;
+                }
+            }
+        }
+        // The additive functional is static and carries no line width.
+        let driven = key.len() - usize::from(additive_slot.is_some());
         let z = c64::new(
             key.iter().map(|l| l.omega()).sum(),
-            key.len() as f64 * self.eta,
+            driven as f64 * self.eta,
         );
         // Equal-occupation blocks are independent of [dF, P0]. The scaled
         // projector applies at integer occupation. At fractional occupation
@@ -744,11 +914,18 @@ impl<F: DensityFunctional> Response<F> {
                             block[(i, j)] /= divisor;
                         }
                     } else if p.occupations[i] == p.occupations[j] && !subsets.is_empty() {
-                        block[(i, j)] = if self.eta == 0.0 {
-                            equal_population(p, &subsets, all, [s, i, j])
+                        let gap = p.orbital_energies[i] - p.orbital_energies[j];
+                        let detuning = z - gap;
+                        // A fourth-order element divides products of
+                        // higher-order densities by occupation differences.
+                        // The commutator is the better conditioned form away
+                        // from its own pole.
+                        let commutator = self.eta != 0.0
+                            || (key.len() == 4 && detuning.norm() > MINIMUM_DETUNING);
+                        block[(i, j)] = if commutator {
+                            spin_source[(i, j)] / detuning
                         } else {
-                            let gap = p.orbital_energies[i] - p.orbital_energies[j];
-                            spin_source[(i, j)] / (z - gap)
+                            equal_population(p, &subsets, all, [s, i, j])
                         };
                     }
                 }
@@ -765,7 +942,7 @@ impl<F: DensityFunctional> Response<F> {
                 }
             }
         }
-        if eq.projector_occupation.is_some() {
+        if self.propagator.stiffness.is_some() {
             self.propagator.solve(&mut density, &source, z)?;
         } else {
             self.propagator
@@ -805,56 +982,114 @@ pub(crate) fn tensor(
     damping: f64,
     config: &ResponseSolverConfig,
 ) -> Result<Tensor> {
+    let mut tensors = driven_tensors(state, options, &[frequencies], damping, None, config)?;
+    Ok(tensors.remove(0))
+}
+
+/// The driven dipole tensor of each frequency set, or with `additive` its
+/// first-order change under that functional. The functional leg is static and
+/// lossless. It keeps the occupations of the ensemble, like every other leg.
+pub(crate) fn driven_tensors(
+    state: &mut GeneratedScfState,
+    options: &GeneratedScfOptions,
+    frequency_sets: &[&[f64]],
+    damping: f64,
+    additive: Option<&dyn AdditivePotential>,
+    config: &ResponseSolverConfig,
+) -> Result<Vec<Tensor>> {
     let mut equations = Equations::new(state, options)?;
-    let propagator = Resolvent::new(&mut equations)?;
-    if equations.projector_occupation.is_some()
-        && let Some(pair) = propagator
+    let mut propagator = Resolvent::pairs(&equations)?;
+    if equations.projector_occupation.is_some() {
+        if let Some(pair) = propagator
             .pairs
             .iter()
             .find(|pair| pair.gap < config.min_denominator)
-    {
-        return Err(GxtbError::InvalidInput(format!(
-            "The damped response occupied-virtual gap {} Eh is below the configured minimum {} Eh",
-            pair.gap, config.min_denominator
-        )));
+        {
+            return Err(GxtbError::InvalidInput(format!(
+                "The damped response occupied-virtual gap {} Eh is below the configured minimum {} Eh",
+                pair.gap, config.min_denominator
+            )));
+        }
+        // One kernel application per pair and a cubic factorization cost more
+        // than the few iterative solves of an additive correction.
+        if additive.is_none() || propagator.pairs.len() <= DENSE_PAIR_LIMIT {
+            propagator.build_stiffness(&mut equations)?;
+        }
     }
     let mut response = Response {
         equations,
+        additive,
         propagator,
         eta: damping,
         config: *config,
         cache: HashMap::new(),
     };
-    let stride = 3usize.pow(frequencies.len() as u32);
-    let mut values = vec![c64::new(0.0, 0.0); 3 * stride];
-    for index in 0..stride {
-        let mut axes = index;
-        let mut legs = Vec::new();
-        for &omega in frequencies.iter().rev() {
-            legs.push(Leg::new(axes % 3, omega));
-            axes /= 3;
+    let mut tensors = Vec::with_capacity(frequency_sets.len());
+    for frequencies in frequency_sets {
+        let stride = 3usize.pow(frequencies.len() as u32);
+        let mut values = vec![c64::new(0.0, 0.0); 3 * stride];
+        for index in 0..stride {
+            let mut axes = index;
+            let mut legs = Vec::new();
+            for &omega in frequencies.iter().rev() {
+                legs.push(Leg::new(axes % 3, omega));
+                axes /= 3;
+            }
+            if additive.is_some() {
+                legs.push(Leg::new(ADDITIVE_LEG, 0.0));
+            }
+            let direction = response.direction(&legs)?;
+            for axis in 0..3 {
+                values[axis * stride + index] = response.dipole(&direction, axis);
+            }
         }
-        let direction = response.direction(&legs)?;
-        for axis in 0..3 {
-            values[axis * stride + index] = response.dipole(&direction, axis);
+        let prop = &mut response.propagator;
+        if prop.residual > config.accept_residual {
+            return Err(GxtbError::InvalidInput(format!(
+                "The complex response relative residual {:.3e} exceeds the acceptance threshold {:.3e}",
+                prop.residual, config.accept_residual
+            )));
         }
+        tensors.push(Tensor {
+            values,
+            count: std::mem::take(&mut prop.count),
+            status: SolveStatus {
+                converged: prop.residual <= config.tolerance,
+                max_residual: prop.residual,
+                iterations: prop.iterations,
+            },
+        });
+        // Only the static additive leg is shared between frequency sets.
+        prop.factors.clear();
+        response
+            .cache
+            .retain(|legs, _| legs.iter().all(|leg| leg.axis == ADDITIVE_LEG));
     }
-    let prop = &response.propagator;
-    if prop.residual > config.accept_residual {
-        return Err(GxtbError::InvalidInput(format!(
-            "The complex response relative residual {:.3e} exceeds the acceptance threshold {:.3e}",
-            prop.residual, config.accept_residual
-        )));
-    }
-    Ok(Tensor {
-        values,
-        count: prop.count,
-        status: SolveStatus {
-            converged: prop.residual <= config.tolerance,
-            max_residual: prop.residual,
-            iterations: prop.iterations,
-        },
-    })
+    Ok(tensors)
+}
+
+/// The real and imaginary total AO densities of one mixed direction of
+/// `(axis, frequency)` field legs.
+#[cfg(test)]
+pub(crate) fn driven_density(
+    state: &mut GeneratedScfState,
+    options: &GeneratedScfOptions,
+    legs: &[(usize, f64)],
+    config: &ResponseSolverConfig,
+) -> Result<[Matrix; 2]> {
+    let mut equations = Equations::new(state, options)?;
+    let propagator = Resolvent::new(&mut equations)?;
+    let mut response = Response {
+        equations,
+        additive: None,
+        propagator,
+        eta: 0.0,
+        config: *config,
+        cache: HashMap::new(),
+    };
+    let legs: Vec<_> = legs.iter().map(|&(axis, omega)| Leg::new(axis, omega)).collect();
+    let direction = response.direction(&legs)?;
+    Ok([total(&direction.ao[0])?, total(&direction.ao[1])?])
 }
 
 /// Compare complex Cartesian components in a common norm. All overall
@@ -977,6 +1212,7 @@ mod tests {
         let propagator = Resolvent::new(&mut equations).unwrap();
         let mut response = Response {
             equations,
+            additive: None,
             propagator,
             eta: 0.0,
             config: ResponseSolverConfig::default(),
@@ -997,7 +1233,7 @@ mod tests {
         assert_eq!(response.dipole(&uniform, 0), c64::ZERO);
     }
 
-    fn model(eta: f64) -> Response<Noninteracting> {
+    fn model(eta: f64) -> Response<'static, Noninteracting> {
         let prop = OccVirtResponsePropagator {
             orbital_coefficients: Matrix::identity(2),
             orbital_energies: vec![0.0, 1.0],
@@ -1017,6 +1253,7 @@ mod tests {
         let propagator = Resolvent::new(&mut equations).unwrap();
         Response {
             equations,
+            additive: None,
             propagator,
             eta,
             config: ResponseSolverConfig::default(),
@@ -1158,6 +1395,7 @@ mod tests {
         let propagator = Resolvent::new(&mut equations).unwrap();
         let mut response = Response {
             equations,
+            additive: None,
             propagator,
             eta,
             config: ResponseSolverConfig::default(),
@@ -1206,6 +1444,7 @@ mod tests {
         let propagator = Resolvent::new(&mut equations).unwrap();
         let mut response = Response {
             equations,
+            additive: None,
             propagator,
             eta: 0.0,
             config: ResponseSolverConfig::default(),

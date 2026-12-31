@@ -19,7 +19,7 @@
 //! Every phase this type produces comes from [`PhasedLayout::phase`]
 //! (`e^{+iq·T_cell}`) or [`PhasedLayout::bloch_phase`] (`e^{+ik·T_cell}`).
 //!
-//! # The two places the phase bites (design §3 traps 2 and 3, the phase sign of the dual population)
+//! # The two places the phase matters (design §3 traps 2 and 3, the phase sign of the dual population)
 //!
 //! - **The transposed partner.** The entry `X_{(Tν),(0μ)}` lives in row cell
 //!   `T`, so it is `e^{+iq·T} X(−T)_{νμ}` — [`PhasedHomeRow::q_partner`]. The

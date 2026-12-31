@@ -115,8 +115,7 @@
 //! [`spiral_energy`].
 //!
 //! The COMMENSURATE LAB-FRAME spiral (the commensurate lab-frame spin spiral) is COMPUTED by
-//! [`lab_frame_spiral_energy`]: the Γ / BvK-supercell SCF takes no
-//! closed-shell guard (that one is conditioned on `kpoint_grid.is_some()`),
+//! [`lab_frame_spiral_energy`]: it runs on the Γ / BvK-supercell SCF,
 //! [`run_noncollinear_scf`] has no periodicity guard, and the laboratory-frame
 //! metric `S ⊗ 1₂` is the correct one for a lab-frame texture. The
 //! moment-direction constraint that routine still lacks is reported as a
@@ -148,6 +147,11 @@ use faer::{Mat, c64};
 
 mod bloch;
 mod mixer;
+mod second_order;
+
+pub(crate) use second_order::{
+    SecondOrderReference, density_blocks, operator_matrix, spatial_operator,
+};
 pub(crate) use bloch::BlochPencil;
 
 /// A complex AO block, split into real and imaginary parts.
@@ -388,7 +392,7 @@ impl SpinBlockDensity {
 /// identical summand by summand and `½(a+a) = a` in IEEE-754 — so no
 /// collinear number changes. It differs only for the non-Hermitian
 /// off-diagonal spin block, which is precisely where theory §15.26's
-/// "in the symmetric dual" qualifier bites.
+/// "in the symmetric dual" qualifier matters.
 ///
 /// # Errors
 ///
@@ -997,7 +1001,7 @@ impl SpinBlockDensity {
     ///
     /// Exactness matters: an `≈ 0` test would let a near-collinear density
     /// take a route whose numbers differ from UHF in the twelfth digit, and
-    /// the bit-identity gate would then be a lie about a neighbourhood rather
+    /// the bit-identity gate would then not hold for a neighbourhood rather
     /// than a statement about a point.
     pub fn is_exactly_collinear(&self) -> bool {
         let zero = |m: &Matrix| m.data().iter().all(|v| *v == 0.0);
@@ -1150,6 +1154,7 @@ pub fn noncollinear_spin_energy_and_fock(
     potential: &GeneratedSccPotential,
     density: &SpinBlockDensity,
 ) -> Result<Option<NoncollinearSpinTerm>> {
+    potential.refuse_density_head("a non-collinear spin density")?;
     let Some(coupling) = potential.spin_coupling.as_ref() else {
         return Ok(None);
     };
@@ -2131,8 +2136,22 @@ pub struct NoncollinearScfResult {
     pub collinear_branch: bool,
     /// design §2.2 warnings, verbatim.
     pub warnings: Vec<String>,
+    /// The stability of the converged point, when
+    /// [`ScfOptions::follow_spinor_instabilities`] asked for it.
+    pub stability: Option<SpinorStability>,
     /// Where the numbers came from.
     pub provenance: Provenance,
+}
+
+/// The local stability of a converged spinor reference against every complex
+/// orbital rotation (and occupation change at a finite temperature).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SpinorStability {
+    /// Lowest eigenvalue of the second variation: Hartree at zero temperature,
+    /// dimensionless (one plus the kernel in the Fermi metric) at a finite one.
+    pub lowest_curvature: f64,
+    /// Instabilities followed to a lower stationary point.
+    pub descents: usize,
 }
 
 /// Fermi occupation and entropy of a spinor spectrum with unit band capacity.
@@ -2820,7 +2839,7 @@ fn run_noncollinear_scf_impl(
     kt: f64,
 ) -> Result<NoncollinearScfResult> {
     run_spinor_scf_on_grid(
-        input, potential, options, external, sector, functional, kt, None, false,
+        input, potential, options, external, sector, functional, kt, None, None,
     )
 }
 
@@ -2834,6 +2853,7 @@ pub(crate) fn run_gks_spinor_scf(
     external: Option<&SpinBlockOperator>,
     kt: f64,
     grid: Option<&BlochPencil>,
+    second_order: &SecondOrderReference<'_>,
 ) -> Result<NoncollinearScfResult> {
     if !kt.is_finite() || kt < 0.0 || !matches!(input.occupation, SpinorOccupation::Aufbau { .. }) {
         return Err(GxtbError::InvalidInput(
@@ -2853,9 +2873,19 @@ pub(crate) fn run_gks_spinor_scf(
         SpinorFunctional::Covariant,
         kt,
         grid,
-        true,
+        Some(second_order),
     )
 }
+
+/// Fixed-point cycles before each run of the second-order minimizer.
+const SECOND_ORDER_ONSET: usize = 40;
+/// Steps of one run, and the runs of one SCF.
+const SECOND_ORDER_CYCLES: usize = 60;
+const SECOND_ORDER_RUNS: usize = 4;
+/// A curvature below minus this is an instability (above it lie the zero
+/// modes of the global spin rotations), and the number followed in one SCF.
+const INSTABILITY_THRESHOLD: f64 = 1.0e-4;
+const MAX_DESCENTS: usize = 6;
 
 #[allow(clippy::too_many_arguments)]
 fn run_spinor_scf_on_grid(
@@ -2867,8 +2897,12 @@ fn run_spinor_scf_on_grid(
     functional: SpinorFunctional,
     kt: f64,
     grid: Option<&BlochPencil>,
-    stationary_density: bool,
+    // The variational GKS path: converge the unmixed fixed point, with the
+    // joint accelerator and, at zero temperature, the second-order minimizer
+    // on this reference.
+    variational: Option<&SecondOrderReference<'_>>,
 ) -> Result<NoncollinearScfResult> {
+    let stationary_density = variational.is_some();
     input.route.require_bit_identical_collinear_limit()?;
     input.initial.validate_shapes()?;
     let n = input.h_core.nrows();
@@ -2911,7 +2945,7 @@ fn run_spinor_scf_on_grid(
     // `NotImplemented` refusal until audit; the message already said
     // "Run with diis_size = 1", which is the tell that it is an input
     // statement and not a gap.)
-    if options.diis_size > 1 && grid.is_none() {
+    if options.diis_size > 1 && !stationary_density {
         return Err(GxtbError::InvalidInput(format!(
             "diis_size = {} is not available in the spinor SCF. Production runs TWO INDEPENDENT \
              per-spin DIIS windows; a joint window over the 2n complex Fock is a different \
@@ -2951,24 +2985,15 @@ fn run_spinor_scf_on_grid(
         density = grid.translation_average(&density);
     }
     density.hermitize();
-    // The fixed-spin, molecular compatibility path retains its original
-    // mixture. Start the joint Bloch accelerator for a magnetic seed, for
-    // which the spin rotations can make damped fixed-point iterations slow.
-    let mut diis = if grid.is_some()
-        && options.diis_size > 1
-        && density
-            .shell_magnetization(
-                &input.overlap,
-                &potential.ao_shell,
-                potential.reference_shell_populations.len(),
-            )?
-            .iter()
-            .any(|moment| moment.iter().map(|x| x * x).sum::<f64>() > f64::EPSILON)
-    {
-        Some(mixer::SpinorFockDiis::new(options.diis_size))
-    } else {
-        None
-    };
+    // The fixed-spin compatibility path retains its original mixture. The
+    // variational path extrapolates one joint Fock of all spin blocks, because
+    // spin rotations make damped fixed-point iterations slow.
+    let mut diis = (stationary_density && options.diis_size > 1)
+        .then(|| mixer::SpinorFockDiis::new(options.diis_size));
+    // Cycles left to the fixed-point iteration before the minimizer runs.
+    let mut patience = SECOND_ORDER_ONSET;
+    let mut minimizer_runs = 0;
+    let mut stability = SpinorStability::default();
     let mut history: Vec<ScfCycleInfo> = Vec::new();
     let mut previous_energy: Option<f64> = None;
     let mut warnings = Vec::new();
@@ -3070,11 +3095,67 @@ fn run_spinor_scf_on_grid(
                 );
             }
         }
-        if energy_delta <= options.energy_tolerance
+        // An energy difference below the rounding of the energy itself says
+        // nothing more about convergence; the density and residual tests do.
+        let energy_tolerance = if stationary_density {
+            options
+                .energy_tolerance
+                .max(64.0 * f64::EPSILON * energy.abs())
+        } else {
+            options.energy_tolerance
+        };
+        if energy_delta <= energy_tolerance
             && density_error <= density_tolerance
             && residual_rms <= options.residual_tolerance
         {
-            return finish_noncollinear_scf(
+            if let Some(reference) = variational.filter(|_| options.follow_spinor_instabilities) {
+                let mut problem = second_order::Problem {
+                    input,
+                    potential,
+                    external,
+                    reference,
+                    grid,
+                    kt,
+                };
+                let check =
+                    second_order::check_stability(&mut problem, &density, INSTABILITY_THRESHOLD)?;
+                stability.lowest_curvature = check.lowest_curvature;
+                if let Some(lower) = check.lower.filter(|_| stability.descents < MAX_DESCENTS) {
+                    let minimum = second_order::minimize(
+                        &mut problem,
+                        &lower,
+                        0.1 * density_tolerance.min(options.residual_tolerance),
+                        SECOND_ORDER_CYCLES,
+                    )?;
+                    if options.verbose {
+                        eprintln!(
+                            "ncl  instability {:.3e}: followed in {} steps",
+                            check.lowest_curvature, minimum.iterations
+                        );
+                    }
+                    stability.descents += 1;
+                    density = match grid {
+                        Some(grid) => grid.translation_average(&minimum.density),
+                        None => minimum.density,
+                    };
+                    density.hermitize();
+                    previous_energy = None;
+                    minimizer_runs = 0;
+                    patience = cycle + SECOND_ORDER_ONSET;
+                    if let Some(diis) = diis.as_mut() {
+                        diis.discard();
+                    }
+                    continue;
+                }
+                if check.lowest_curvature < -INSTABILITY_THRESHOLD {
+                    warnings.push(format!(
+                        "WARNING [ncl-scf] the reference is still unstable after {} descents: \
+                         lowest curvature {:.3e}",
+                        stability.descents, check.lowest_curvature
+                    ));
+                }
+            }
+            let mut result = finish_noncollinear_scf(
                 input,
                 potential,
                 if stationary_density { density } else { next },
@@ -3086,7 +3167,9 @@ fn run_spinor_scf_on_grid(
                 functional,
                 kt,
                 grid,
-            );
+            )?;
+            result.stability = options.follow_spinor_instabilities.then_some(stability);
+            return Ok(result);
         }
         if let Some(diis) = diis.as_mut().filter(|_| cycle >= options.diis_start_cycle) {
             if let Some(trial_fock) =
@@ -3102,6 +3185,37 @@ fn run_spinor_scf_on_grid(
                     Ok(trial) => next = trial.density,
                     Err(_) => diis.discard(),
                 }
+            }
+        }
+        if let Some(reference) = variational
+            && cycle >= patience
+            && minimizer_runs < SECOND_ORDER_RUNS
+        {
+            let minimum = second_order::minimize(
+                &mut second_order::Problem {
+                    input,
+                    potential,
+                    external,
+                    reference,
+                    grid,
+                    kt,
+                },
+                &next,
+                0.1 * density_tolerance.min(options.residual_tolerance),
+                SECOND_ORDER_CYCLES,
+            )?;
+            next = match grid {
+                Some(grid) => grid.translation_average(&minimum.density),
+                None => minimum.density,
+            };
+            next.hermitize();
+            minimizer_runs += 1;
+            patience = cycle + SECOND_ORDER_ONSET;
+            if let Some(diis) = diis.as_mut() {
+                diis.discard();
+            }
+            if options.verbose {
+                eprintln!("ncl  second-order minimizer: {} steps", minimum.iterations);
             }
         }
         density = next;
@@ -3183,6 +3297,7 @@ fn finish_noncollinear_scf(
         converged,
         history,
         warnings,
+        stability: None,
         provenance,
     })
 }
@@ -3360,11 +3475,7 @@ pub fn spiral_site_rotations(
 ///
 /// # The seam this uses, and why it exists
 ///
-/// The blocker recorded on [`spiral_energy`] until this change — "the k-point
-/// SCF refuses open shells" — applies to the `kpoint_grid` route ONLY
-/// (`integrals/cycle_build.rs`, inside the open-shell branch, guarded on
-/// `options.kpoint_grid.is_some()`). The Γ / BvK-supercell route takes no such
-/// guard: a periodic [`crate::integrals::GeneratedScfState`] is an ordinary
+/// The spiral runs on the Γ / BvK-supercell route: a periodic [`crate::integrals::GeneratedScfState`] is an ordinary
 /// real Γ state whose `scc_potential` is supercell-dimensioned, and
 /// [`run_noncollinear_scf`] contains no periodicity guard anywhere. So the commensurate lab-frame spin spiral
 /// needs no new integral machinery at all — the spinor SCF runs on the folded
@@ -4000,14 +4111,10 @@ impl SpiralSector {
 /// The refusal this function used to carry named two the commensurate lab-frame spin spiral blockers, and both
 /// statements were wrong as written:
 ///
-/// 1. "the k-point SCF refuses open shells outright, so no spin-polarized
-///    periodic reference exists to tilt". The guard is inside the OPEN-SHELL
-///    branch of `integrals/cycle_build.rs` and is conditioned on
-///    `options.kpoint_grid.is_some()`. With `kpoint_grid = None` — the Γ /
-///    BvK-supercell route — an open-shell periodic molecule converges through
-///    the ordinary unrestricted driver, which `tests/pbc_forces_stress.rs`
-///    has been exercising on a doublet OH cell all along. (The old text also
-///    cited `cycle_build.rs:706-709`; the guard has moved.)
+/// 1. "no spin-polarized periodic reference exists to tilt". An open-shell
+///    periodic molecule converges through the ordinary unrestricted driver on
+///    the Γ / BvK-supercell route (`tests/pbc_forces_stress.rs`), and on a
+///    k-point mesh as well (`tests/kpoints_open_shell.rs`).
 /// 2. "an unconstrained spinor SCF started on a spiral relaxes it away". That
 ///    is a hypothesis, and [`lab_frame_spiral_energy`] turns it into a
 ///    MEASUREMENT: a commensurate spiral is a symmetry sector of an SU(2)- and

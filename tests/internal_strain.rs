@@ -1426,7 +1426,7 @@ fn born_verdict(voigt: &[[f64; 6]; 6]) -> (bool, f64) {
 ///
 /// This gate stood at `max |C_analytic − C_FD| = 8.729e-4` Eh/bohr³ against a
 /// `1e-5` bound — 18 % of the tensor's own scale — and the whole of it was the
-/// REFERENCE. Three hypotheses were tested and two were killed by measurement
+/// REFERENCE. Three hypotheses were tested and two were ruled out by measurement
 /// before the answer stuck:
 ///
 /// * **The frame — CONFIRMED, and it is 97 % of the gap.**

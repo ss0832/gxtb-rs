@@ -16,8 +16,10 @@
 //!
 //! `Σ_T'` skips the `T=0, i=j` singular term. The background term makes
 //! charged cells well-defined against the uniform neutralizing background and
-//! vanishes from the energy for neutral cells; no surface-dipole term
-//! (tin-foil). The result is α-INDEPENDENT once the real/reciprocal sums are
+//! vanishes from the energy for neutral cells. The bulk has no surface-dipole
+//! term (tin-foil); for a slab (`T T F`) every kernel here, and every
+//! derivative of one, contains `−(2π/V)(n̂·r)²`, which turns the sum over the
+//! stack of copies into that of the slab alone (THEORY.md §13.5). The result is α-INDEPENDENT once the real/reciprocal sums are
 //! converged — that independence is the module's primary self-test, alongside
 //! the NaCl/CsCl Madelung constants.
 //!
@@ -205,6 +207,116 @@ pub struct ReciprocalTermT<T> {
     pub coefficient: T,
 }
 
+/// The term that turns the sum over the stack of a slab's copies into the sum
+/// over the slab alone (THEORY.md §13.5): with `n̂` the unit normal of the slab,
+///
+/// ```text
+///   K(r) = −(2π/V)·(n̂·r)²
+/// ```
+///
+/// for every pair, a site with itself included. For a neutral cell
+/// `½ Σ_ij q_i q_j K(r_ij) = (2π/V)·M_⊥²`, the slab dipole correction of
+/// [Yeh and Berkowitz (1999)](https://doi.org/10.1063/1.479595), and
+/// `Σ_j q_j K(r_ij)` also fixes the zero of the potential halfway between the
+/// two vacuum levels. As a pair kernel it reaches every multipole channel
+/// through its derivatives, exactly like `1/r`.
+///
+/// `K` is not periodic along the normal, so it takes the separation of the
+/// atoms as they are given, never a representative shifted by the cell.
+#[derive(Clone, Copy, Debug)]
+struct SlabTerm<T> {
+    /// The lattice vector that spans the vacuum.
+    axis: usize,
+    normal: [T; 3],
+    /// `4π/V`.
+    strength: T,
+}
+
+impl<T: Scalar> SlabTerm<T>
+where
+    f64: LhsOps<T>,
+{
+    fn new(axis: usize, rows: &[[T; 3]; 3], volume: T) -> Self {
+        let (a, b) = (rows[(axis + 1) % 3], rows[(axis + 2) % 3]);
+        let normal: [T; 3] = std::array::from_fn(|c| {
+            let (d, e) = ((c + 1) % 3, (c + 2) % 3);
+            a[d] * b[e] - a[e] * b[d]
+        });
+        let area = norm3(normal);
+        Self {
+            axis,
+            normal: normal.map(|value| value / area),
+            strength: four_pi() / volume,
+        }
+    }
+
+    fn potential(&self, displacement: [T; 3]) -> T {
+        let height = dot(displacement, self.normal);
+        -(0.5 * self.strength * height * height)
+    }
+
+    fn field(&self, displacement: [T; 3]) -> [T; 3] {
+        let scale = self.strength * dot(displacement, self.normal);
+        self.normal.map(|value| -(scale * value))
+    }
+
+    fn field_gradient(&self) -> [[T; 3]; 3] {
+        self.normal
+            .map(|row| self.normal.map(|col| -(self.strength * row * col)))
+    }
+}
+
+/// Derivatives by the strain, which moves the atoms, the normal and the
+/// volume: `∂(n̂·r)/∂ε_αβ = (n̂·r) n̂_α n̂_β`, `∂n̂_γ/∂ε_αβ = n̂_γ n̂_α n̂_β − δ_γβ n̂_α`.
+impl SlabTerm<f64> {
+    /// `(1/K)·∂K/∂ε_αβ`.
+    fn relative_strain(&self, a: usize, b: usize) -> f64 {
+        2.0 * self.normal[a] * self.normal[b] - if a == b { 1.0 } else { 0.0 }
+    }
+
+    /// Adds `∂K/∂ε_αβ`.
+    fn add_potential_strain(&self, displacement: [f64; 3], out: &mut [[f64; 3]; 3]) {
+        let value = self.potential(displacement);
+        for (a, row) in out.iter_mut().enumerate() {
+            for (b, cell) in row.iter_mut().enumerate() {
+                *cell += value * self.relative_strain(a, b);
+            }
+        }
+    }
+
+    /// Adds `∂(∂_γ K)/∂ε_αβ`, by `[γ][α][β]`.
+    fn add_field_strain(&self, displacement: [f64; 3], out: &mut [[[f64; 3]; 3]; 3]) {
+        let n = self.normal;
+        let field = self.field(displacement);
+        let scale = self.strength * dot(displacement, n);
+        for gamma in 0..3 {
+            for a in 0..3 {
+                for b in 0..3 {
+                    out[gamma][a][b] += field[gamma] * self.relative_strain(a, b);
+                }
+                out[gamma][a][gamma] += scale * n[a];
+            }
+        }
+    }
+
+    /// Adds `∂(∂_r ∂_c K)/∂ε_αβ`, by `[r][c][α][β]`.
+    fn add_field_gradient_strain(&self, out: &mut [[[[f64; 3]; 3]; 3]; 3]) {
+        let n = self.normal;
+        let gradient = self.field_gradient();
+        for row in 0..3 {
+            for col in 0..3 {
+                for a in 0..3 {
+                    for b in 0..3 {
+                        out[row][col][a][b] += gradient[row][col] * self.relative_strain(a, b);
+                    }
+                    out[row][col][a][row] += self.strength * n[a] * n[col];
+                    out[row][col][a][col] += self.strength * n[a] * n[row];
+                }
+            }
+        }
+    }
+}
+
 /// Monopole Ewald evaluator for one lattice (fixed α and converged cutoffs),
 /// over a generic [`Scalar`]. See the [module documentation](self) for the
 /// fixed-α / fixed-set convention and the reciprocal-phase rule.
@@ -226,6 +338,17 @@ pub struct EwaldSummationT<T> {
     background: T,
     /// How `G·r` is carried through a Jet (design §1.4(e)).
     phase: ReciprocalPhase,
+    /// Present for a slab: the sum over the slab instead of over its stack.
+    slab: Option<SlabTerm<T>>,
+}
+
+/// The derivatives of `Γ_per` by the displacement, see
+/// [`EwaldSummation::field_derivatives`].
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FieldDerivatives {
+    pub field: [f64; 3],
+    pub gradient: [[f64; 3]; 3],
+    pub hessian: [[[f64; 3]; 3]; 3],
 }
 
 /// The `f64` monopole Ewald evaluator (see [`EwaldSummationT`]).
@@ -312,6 +435,7 @@ where
     /// Cartesian and strain derivatives of `Γ_per` at fixed α and a fixed
     /// image / G set.
     pub fn pair_potential(&self, displacement: [T; 3], same_site: bool) -> T {
+        let separation = displacement;
         let displacement = self.pair_representative(displacement, same_site);
         let mut value = T::from_f64(0.0);
         for image in &self.real_images {
@@ -337,6 +461,9 @@ where
         if same_site {
             value -= self.self_term;
         }
+        if let Some(slab) = &self.slab {
+            value += slab.potential(separation);
+        }
         value
     }
 
@@ -346,6 +473,7 @@ where
     /// field). Contracted with dipoles for the conditionally-convergent
     /// charge–dipole AES channel.
     pub fn field_kernel(&self, displacement: [T; 3], same_site: bool) -> [T; 3] {
+        let separation = displacement;
         let displacement = self.pair_representative(displacement, same_site);
         let mut value = [T::from_f64(0.0); 3];
         for image in &self.real_images {
@@ -375,6 +503,11 @@ where
             let sine = self.phase.phase(&term.g, &displacement).sin();
             for axis in 0..3 {
                 value[axis] -= term.coefficient * sine * term.g[axis];
+            }
+        }
+        if let Some(slab) = &self.slab {
+            for (sum, term) in value.iter_mut().zip(slab.field(separation)) {
+                *sum += term;
             }
         }
         value
@@ -435,6 +568,14 @@ where
             let self_hessian = self_hessian(self.alpha);
             for row in 0..3 {
                 value[row][row] += self_hessian;
+            }
+        }
+        if let Some(slab) = &self.slab {
+            let term = slab.field_gradient();
+            for row in 0..3 {
+                for col in 0..3 {
+                    value[row][col] += term[row][col];
+                }
             }
         }
         value
@@ -518,6 +659,94 @@ where
 }
 
 impl EwaldSummation {
+    /// `∇Γ`, `∇∇Γ` and, with `third`, `∇∇∇Γ` of one pair in one pass: the
+    /// values of [`Self::field_kernel`], [`Self::field_gradient_kernel`] and
+    /// [`Self::field_hessian_kernel`], which share every exponential, `erfc`
+    /// and phase. The terms `G` and `−G` are equal and taken once.
+    pub(crate) fn field_derivatives(
+        &self,
+        displacement: [f64; 3],
+        same_site: bool,
+        third: bool,
+    ) -> FieldDerivatives {
+        let separation = displacement;
+        let displacement = self.pair_representative(displacement, same_site);
+        let mut out = FieldDerivatives {
+            field: [0.0; 3],
+            gradient: [[0.0; 3]; 3],
+            hessian: [[[0.0; 3]; 3]; 3],
+        };
+        let alpha2 = self.alpha * self.alpha;
+        for image in &self.real_images {
+            if same_site && image.is_home() {
+                continue;
+            }
+            let u: [f64; 3] = std::array::from_fn(|c| displacement[c] + image.translation[c]);
+            let r2 = dot(u, u);
+            let r = r2.sqrt();
+            if r <= 1.0e-14 || r > self.real_cutoff {
+                continue;
+            }
+            // B₀ = erfc(αr)/r, B_{n+1} = [(2n+1) B_n + (2α²)ⁿ·(2α/√π)·e^{−α²r²}]/r²:
+            // ∂_a = −u_a B₁, and each further derivative raises the index.
+            let bell = self.self_term * (-alpha2 * r2).exp();
+            let b0 = crate::formula::special::erfc(self.alpha * r) / r;
+            let b1 = (b0 + bell) / r2;
+            let b2 = (3.0 * b1 + 2.0 * alpha2 * bell) / r2;
+            for a in 0..3 {
+                out.field[a] -= b1 * u[a];
+                for b in 0..3 {
+                    out.gradient[a][b] += b2 * u[a] * u[b];
+                }
+                out.gradient[a][a] -= b1;
+            }
+            if third {
+                let b3 = (5.0 * b2 + 4.0 * alpha2 * alpha2 * bell) / r2;
+                for a in 0..3 {
+                    for b in 0..3 {
+                        for c in 0..3 {
+                            out.hessian[a][b][c] -= b3 * u[a] * u[b] * u[c];
+                        }
+                        out.hessian[a][a][b] += b2 * u[b];
+                        out.hessian[a][b][a] += b2 * u[b];
+                        out.hessian[b][a][a] += b2 * u[b];
+                    }
+                }
+            }
+        }
+        for term in self.reciprocal.iter().filter(|term| term.m > [0; 3]) {
+            let g = term.g;
+            let (sine, cosine) = dot(g, displacement).sin_cos();
+            let (sine, cosine) = (2.0 * term.coefficient * sine, 2.0 * term.coefficient * cosine);
+            for a in 0..3 {
+                out.field[a] -= sine * g[a];
+                for b in 0..3 {
+                    out.gradient[a][b] -= cosine * g[a] * g[b];
+                    if third {
+                        for c in 0..3 {
+                            out.hessian[a][b][c] += sine * g[a] * g[b] * g[c];
+                        }
+                    }
+                }
+            }
+        }
+        if same_site {
+            for a in 0..3 {
+                out.gradient[a][a] += self_hessian(self.alpha);
+            }
+        }
+        if let Some(slab) = &self.slab {
+            let (field, gradient) = (slab.field(separation), slab.field_gradient());
+            for a in 0..3 {
+                out.field[a] += field[a];
+                for b in 0..3 {
+                    out.gradient[a][b] += gradient[a][b];
+                }
+            }
+        }
+        out
+    }
+
     /// Work-balancing split `α = √π (N/V²)^{1/6}` with tolerance-driven cutoffs.
     /// Uniform cell scaling changes α inversely with the cell length, so the
     /// two image sets have scale-independent sizes at fixed atom count.
@@ -592,6 +821,9 @@ impl EwaldSummation {
             self_term: 2.0 * alpha / std::f64::consts::PI.sqrt(),
             background: std::f64::consts::PI / (alpha * alpha * volume),
             phase: ReciprocalPhase::General,
+            slab: lattice
+                .slab_axis()
+                .map(|axis| SlabTerm::new(axis, lattice.vectors(), volume)),
         })
     }
 
@@ -649,7 +881,23 @@ impl EwaldSummation {
             self_term: self.self_term,
             background: std::f64::consts::PI / (alpha_squared(alpha) * volume),
             phase,
+            slab: self
+                .slab
+                .as_ref()
+                .map(|slab| SlabTerm::new(slab.axis, rows, volume)),
         }
+    }
+
+    /// The plain sum over the stack, without the slab term.
+    pub(crate) fn over_the_stack(mut self) -> Self {
+        self.slab = None;
+        self
+    }
+
+    /// `(n̂, 4π/V)` of the slab term `−(2π/V)(n̂·r)²` that every kernel of this
+    /// evaluator carries for a slab; `None` for the bulk and for a chain.
+    pub(crate) fn slab_term(&self) -> Option<([f64; 3], f64)> {
+        self.slab.as_ref().map(|slab| (slab.normal, slab.strength))
     }
 
     /// Compact bulk representatives for real-space neighbor lists and
@@ -674,18 +922,23 @@ impl EwaldSummation {
     /// self and background pieces, so `E = ½ qᵀ Γ q` is the complete
     /// tin-foil Ewald energy).
     pub fn coulomb_matrix(&self, positions: &[[f64; 3]]) -> Vec<Vec<f64>> {
+        use rayon::prelude::*;
         let nat = positions.len();
-        let mut matrix = vec![vec![0.0; nat]; nat];
+        let mut matrix: Vec<Vec<f64>> = (0..nat)
+            .into_par_iter()
+            .map(|i| {
+                let mut row = vec![0.0; nat];
+                for j in i..nat {
+                    let displacement = std::array::from_fn(|c| positions[i][c] - positions[j][c]);
+                    row[j] = self.pair_potential(displacement, i == j);
+                }
+                row
+            })
+            .collect();
         for i in 0..nat {
-            for j in i..nat {
-                let displacement = [
-                    positions[i][0] - positions[j][0],
-                    positions[i][1] - positions[j][1],
-                    positions[i][2] - positions[j][2],
-                ];
-                let value = self.pair_potential(displacement, i == j);
-                matrix[i][j] = value;
-                matrix[j][i] = value;
+            let (above, below) = matrix.split_at_mut(i + 1);
+            for (row, value) in below.iter_mut().zip(&above[i][i + 1..]) {
+                row[i] = *value;
             }
         }
         matrix
@@ -704,9 +957,27 @@ impl EwaldSummation {
     ///   * uniform background `½ (Σq)² (π/α²V) δ_αβ` (nonzero only for a
     ///     charged cell).
     pub fn stress(&self, positions: &[[f64; 3]], charges: &[f64], volume: f64) -> [[f64; 3]; 3] {
+        let mut virial = [[0.0; 3]; 3];
+        if let Some(slab) = &self.slab {
+            let mut unit = [[0.0; 3]; 3];
+            slab.add_potential_strain(slab.normal, &mut unit);
+            // ½ Σ_ij q_i q_j z_ij² from the moments of the charges.
+            let (mut charge, mut first, mut second) = (0.0, 0.0, 0.0);
+            for (position, q) in positions.iter().zip(charges) {
+                let height = dot(*position, slab.normal);
+                charge += q;
+                first += q * height;
+                second += q * height * height;
+            }
+            let pairs = charge * second - first * first;
+            for (row, term) in virial.iter_mut().zip(unit) {
+                for (cell, value) in row.iter_mut().zip(term) {
+                    *cell += pairs * value;
+                }
+            }
+        }
         let positions = self.bulk_representatives(positions);
         let nat = positions.len();
-        let mut virial = [[0.0; 3]; 3];
         let inv_sqrt_pi = 1.0 / std::f64::consts::PI.sqrt();
         // Real-space virial (full i,j with the ½; self-images skip only home).
         for i in 0..nat {
@@ -788,6 +1059,7 @@ impl EwaldSummation {
     /// The self term is α-fixed ⇒ strain-inert. Feeds the shell-resolved γ2
     /// strain matrices consumed by the reference-offsite direct virial.
     pub fn pair_potential_strain(&self, displacement: [f64; 3], same_site: bool) -> [[f64; 3]; 3] {
+        let separation = displacement;
         let displacement = self.pair_representative(displacement, same_site);
         let inv_sqrt_pi = 1.0 / std::f64::consts::PI.sqrt();
         let mut virial = [[0.0; 3]; 3];
@@ -829,6 +1101,9 @@ impl EwaldSummation {
         for a in 0..3 {
             virial[a][a] += self.background;
         }
+        if let Some(slab) = &self.slab {
+            slab.add_potential_strain(separation, &mut virial);
+        }
         virial
     }
 
@@ -845,6 +1120,7 @@ impl EwaldSummation {
         displacement: [f64; 3],
         same_site: bool,
     ) -> [[[f64; 3]; 3]; 3] {
+        let separation = displacement;
         let displacement = self.pair_representative(displacement, same_site);
         let mut out = [[[0.0; 3]; 3]; 3];
         let alpha2 = self.alpha * self.alpha;
@@ -901,6 +1177,9 @@ impl EwaldSummation {
                     }
                 }
             }
+        }
+        if let Some(slab) = &self.slab {
+            slab.add_field_strain(separation, &mut out);
         }
         out
     }
@@ -995,6 +1274,9 @@ impl EwaldSummation {
                     }
                 }
             }
+        }
+        if let Some(slab) = &self.slab {
+            slab.add_field_gradient_strain(&mut out);
         }
         out
     }
@@ -1419,6 +1701,280 @@ mod tests {
     /// The derivative kernels are consistent with the potential: the field
     /// is the FD gradient of `pair_potential`, the field gradient the FD
     /// gradient of the field (off-diagonal pair, so no self subtleties).
+    /// The lattices of the slab tests: the vacuum along each of the three
+    /// lattice vectors, oblique in the plane and tilted against it.
+    fn slabs(vacuum: f64) -> Vec<(usize, Lattice)> {
+        let rows = [[7.3, 0.4, -0.9], [1.9, 8.1, 0.7], [0.12, 0.05, 1.0]];
+        (0..3)
+            .map(|axis| {
+                // Cyclic, so the cell stays right-handed.
+                let mut cell = [[0.0; 3]; 3];
+                cell[(axis + 1) % 3] = rows[0];
+                cell[(axis + 2) % 3] = rows[1];
+                cell[axis] = rows[2].map(|value| value * vacuum);
+                let mut mask = [true; 3];
+                mask[axis] = false;
+                let mask = crate::periodic::Periodicity::new(mask).unwrap();
+                (axis, Lattice::with_periodicity(cell, mask).unwrap())
+            })
+            .collect()
+    }
+
+    /// `Σ_T' 1/|r + T|` over the slab alone without its divergent constant: the
+    /// two-dimensional Ewald sum of
+    /// [Parry (1975)](https://doi.org/10.1016/0039-6028(75)90362-3) in the form of
+    /// [Grzybowski, Gwóźdź and Bródka (2000)](https://doi.org/10.1103/PhysRevB.61.6706),
+    /// written here from scratch.
+    fn two_dimensional_sum(
+        lattice: &Lattice,
+        axis: usize,
+        r: [f64; 3],
+        same_site: bool,
+        alpha: f64,
+    ) -> f64 {
+        let pi = std::f64::consts::PI;
+        let (a, b) = (
+            lattice.vectors()[(axis + 1) % 3],
+            lattice.vectors()[(axis + 2) % 3],
+        );
+        let normal = super::super::lattice::cross(a, b);
+        let area = norm3(normal);
+        let n = normal.map(|value| value / area);
+        let z = dot(r, n);
+        let mut sum = 0.0;
+        for i in -9..=9 {
+            for j in -9..=9 {
+                let u: [f64; 3] =
+                    std::array::from_fn(|c| r[c] + f64::from(i) * a[c] + f64::from(j) * b[c]);
+                let distance = norm3(u);
+                if same_site && i == 0 && j == 0 {
+                    sum -= 2.0 * alpha / pi.sqrt();
+                } else {
+                    sum += erfc(alpha * distance) / distance;
+                }
+            }
+        }
+        let scale = 2.0 * pi / area;
+        let ga = super::super::lattice::cross(b, n).map(|value| value * scale);
+        let gb = super::super::lattice::cross(n, a).map(|value| value * scale);
+        for i in -14..=14 {
+            for j in -14..=14 {
+                if i == 0 && j == 0 {
+                    continue;
+                }
+                let g: [f64; 3] =
+                    std::array::from_fn(|c| f64::from(i) * ga[c] + f64::from(j) * gb[c]);
+                let k = norm3(g);
+                let half = k / (2.0 * alpha);
+                sum += pi / (area * k)
+                    * dot(g, r).cos()
+                    * ((k * z).exp() * erfc(half + alpha * z)
+                        + (-k * z).exp() * erfc(half - alpha * z));
+            }
+        }
+        sum - 2.0 * pi.sqrt() / area
+            * ((-alpha * alpha * z * z).exp() / alpha
+                + pi.sqrt() * z * (1.0 - erfc(alpha * z)))
+    }
+
+    #[test]
+    fn a_slab_has_the_sum_of_the_isolated_slab() {
+        // Against the two-dimensional sum every pair, on one site or two and
+        // at any height, differs by the same constant, which a neutral slab
+        // does not see: `πh/(3A)`.
+        let separations = [
+            ([0.0; 3], true),
+            ([2.1, 3.3, 0.4], false),
+            ([-3.4, 2.2, 5.7], false),
+            ([4.9, -1.2, -7.9], false),
+        ];
+        for vacuum in [38.0, 70.0] {
+            for (axis, lattice) in slabs(vacuum) {
+                let volume = lattice.volume();
+                let area = norm3(super::super::lattice::cross(
+                    lattice.vectors()[(axis + 1) % 3],
+                    lattice.vectors()[(axis + 2) % 3],
+                ));
+                let constant = std::f64::consts::PI * volume / (3.0 * area * area);
+                let ewald = EwaldSummation::with_alpha(&lattice, 0.4, 1.0e-13).unwrap();
+                let stack = ewald.clone().over_the_stack();
+                let mut largest = 0.0f64;
+                for (r, same_site) in separations {
+                    let planar = two_dimensional_sum(&lattice, axis, r, same_site, 0.5);
+                    let other = two_dimensional_sum(&lattice, axis, r, same_site, 0.42);
+                    assert!((planar - other).abs() < 1.0e-11, "{planar} {other}");
+                    let error = ewald.pair_potential(r, same_site) - planar - constant;
+                    assert!(error.abs() < 2.0e-10, "axis {axis}, {vacuum}, {r:?}: {error:e}");
+                    let plain = stack.pair_potential(r, same_site) - planar - constant;
+                    largest = largest.max(plain.abs());
+                }
+                assert!(largest > 1.0e-2, "the stack misses nothing: {largest:e}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_slab_term_is_differentiated_by_position_and_strain() {
+        for (axis, lattice) in slabs(26.0) {
+            let ewald = EwaldSummation::with_alpha(&lattice, 0.35, 1.0e-13).unwrap();
+            let step = 1.0e-3;
+            // Fourth-order central difference of a function of the step.
+            let slope = |f: &dyn Fn(f64) -> f64| {
+                (8.0 * (f(step) - f(-step)) - (f(2.0 * step) - f(-2.0 * step))) / (12.0 * step)
+            };
+            for (r, same_site) in [([0.0; 3], true), ([2.4, 1.3, 6.2], false)] {
+                let moved = |c: usize, h: f64| {
+                    let mut out = r;
+                    out[c] += h;
+                    out
+                };
+                let field = ewald.field_kernel(r, same_site);
+                let gradient = ewald.field_gradient_kernel(r, same_site);
+                let joint = ewald.field_derivatives(r, same_site, true);
+                let third = ewald.field_hessian_kernel(r, same_site);
+                for a in 0..3 {
+                    assert!((joint.field[a] - field[a]).abs() < 1.0e-13);
+                    for b in 0..3 {
+                        assert!((joint.gradient[a][b] - gradient[a][b]).abs() < 1.0e-13);
+                    }
+                    if same_site {
+                        continue;
+                    }
+                    let value = slope(&|h| ewald.pair_potential(moved(a, h), false));
+                    assert!((field[a] - value).abs() < 1.0e-10, "{axis} {a}");
+                    for b in 0..3 {
+                        let value = slope(&|h| ewald.field_kernel(moved(b, h), false)[a]);
+                        assert!((gradient[a][b] - value).abs() < 1.0e-10, "{axis} {a} {b}");
+                        for c in 0..3 {
+                            let value =
+                                slope(&|h| ewald.field_gradient_kernel(moved(c, h), false)[a][b]);
+                            assert!((third[a][b][c] - value).abs() < 1.0e-10);
+                        }
+                    }
+                }
+                let strains = (
+                    ewald.pair_potential_strain(r, same_site),
+                    ewald.field_kernel_strain(r, same_site),
+                    ewald.field_gradient_kernel_strain(r, same_site),
+                );
+                for a in 0..3 {
+                    for b in 0..3 {
+                        let strained = |h: f64| {
+                            let deform = |v: [f64; 3]| {
+                                let mut out = v;
+                                out[a] += h * v[b];
+                                out
+                            };
+                            let rows = lattice.vectors().map(deform);
+                            // The same image and wave-vector sets.
+                            (
+                                ewald.lift::<f64>(&rows, ReciprocalPhase::General),
+                                deform(r),
+                            )
+                        };
+                        let value = slope(&|h| {
+                            let (ewald, r) = strained(h);
+                            ewald.pair_potential(r, same_site)
+                        });
+                        assert!((strains.0[a][b] - value).abs() < 1.0e-9, "{axis} {a}{b}");
+                        for c in 0..3 {
+                            let value = slope(&|h| {
+                                let (ewald, r) = strained(h);
+                                ewald.field_kernel(r, same_site)[c]
+                            });
+                            assert!((strains.1[c][a][b] - value).abs() < 1.0e-9);
+                            for d in 0..3 {
+                                let value = slope(&|h| {
+                                    let (ewald, r) = strained(h);
+                                    ewald.field_gradient_kernel(r, same_site)[c][d]
+                                });
+                                assert!((strains.2[c][d][a][b] - value).abs() < 1.0e-9);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_slab_term_takes_the_separation_as_it_is_given() {
+        // Beyond a cell the periodic part goes to a representative; the term,
+        // which is not periodic along the normal, must not.
+        for (axis, lattice) in slabs(26.0) {
+            let ewald = EwaldSummation::with_alpha(&lattice, 0.35, 1.0e-12).unwrap();
+            let stack = ewald.clone().over_the_stack();
+            let (normal, strength) = ewald.slab_term().unwrap();
+            for turns in [1.3, -2.4] {
+                let far = lattice.vectors()[axis].map(|value| turns * value);
+                let height = dot(far, normal);
+                assert!(height.abs() > 26.0);
+                let term =
+                    ewald.pair_potential(far, false) - stack.pair_potential(far, false);
+                assert!((term + 0.5 * strength * height * height).abs() < 1.0e-12);
+                let joint = ewald.field_derivatives(far, false, false).field;
+                let [with, without] =
+                    [&ewald, &stack].map(|ewald| ewald.field_kernel(far, false));
+                for c in 0..3 {
+                    let term = -strength * height * normal[c];
+                    assert!((with[c] - without[c] - term).abs() < 1.0e-12);
+                    assert!((joint[c] - with[c]).abs() < 1.0e-12);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_stress_of_a_slab_is_that_of_its_pairs() {
+        let positions = [[0.3, 0.2, 0.1], [2.9, 3.1, 4.4], [-1.7, 4.0, 7.3]];
+        for (_, lattice) in slabs(26.0) {
+            let ewald = EwaldSummation::with_alpha(&lattice, 0.35, 1.0e-12).unwrap();
+            // Charged as well as neutral: the pair form holds for both.
+            for charges in [[0.5, -0.2, -0.3], [0.7, 0.4, -0.3]] {
+                let volume = lattice.volume();
+                let stress = ewald.stress(&positions, &charges, volume);
+                let mut pairs = [[0.0; 3]; 3];
+                for i in 0..3 {
+                    for j in 0..3 {
+                        let r = std::array::from_fn(|c| positions[i][c] - positions[j][c]);
+                        let term = ewald.pair_potential_strain(r, i == j);
+                        for a in 0..3 {
+                            for b in 0..3 {
+                                pairs[a][b] += 0.5 * charges[i] * charges[j] * term[a][b] / volume;
+                            }
+                        }
+                    }
+                }
+                for a in 0..3 {
+                    for b in 0..3 {
+                        assert!((stress[a][b] - pairs[a][b]).abs() < 1.0e-14);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_slab_carries_the_term() {
+        use crate::periodic::Periodicity;
+        let rows = [[8.0, 0.0, 0.0], [0.0, 8.0, 0.0], [0.0, 0.0, 30.0]];
+        for mask in 1..8 {
+            let axes: [bool; 3] = std::array::from_fn(|axis| mask >> axis & 1 == 1);
+            let lattice =
+                Lattice::with_periodicity(rows, Periodicity::new(axes).unwrap()).unwrap();
+            let ewald = EwaldSummation::new(&lattice, 2, 1.0e-9).unwrap();
+            let periodic = axes.iter().filter(|axis| **axis).count();
+            assert_eq!(ewald.slab_term().is_some(), periodic == 2, "{axes:?}");
+            if let Some((normal, strength)) = ewald.slab_term() {
+                let vacuum = axes.iter().position(|axis| !axis).unwrap();
+                for (axis, value) in normal.iter().enumerate() {
+                    assert_eq!(value.abs(), if axis == vacuum { 1.0 } else { 0.0 });
+                }
+                assert!((strength - four_pi() / (64.0 * 30.0)).abs() < 1.0e-16);
+            }
+        }
+    }
+
     #[test]
     fn derivative_kernels_match_finite_differences() {
         let a = 10.66;
@@ -1480,6 +2036,57 @@ mod tests {
                         "third-kernel FD mismatch at ({row},{col},{axis}): {} vs {fd}",
                         third[row][col][axis]
                     );
+                }
+            }
+        }
+    }
+
+    /// One pass against the three separate kernels, for pairs inside, outside
+    /// and on the edge of the reduced cell, for the same site, and on a skew
+    /// cell whose `G` list has no accidental symmetry.
+    #[test]
+    fn field_derivatives_are_the_three_kernels() {
+        let lattice = Lattice::new([[9.0, 0.3, -0.5], [1.1, 8.2, 0.7], [-0.4, 2.0, 10.5]]).unwrap();
+        let ewald = EwaldSummation::new(&lattice, 4, 1.0e-13).unwrap();
+        for m in ewald.reciprocal_terms() {
+            let opposite = m.m.map(|x| -x);
+            assert!(ewald.reciprocal_terms().iter().any(|n| n.m == opposite), "{:?}", m.m);
+        }
+        let pairs = [
+            ([0.0; 3], true),
+            ([1.3, -0.4, 2.2], false),
+            ([4.5, 4.1, 5.2], false),
+            ([25.0, -3.0, 14.0], false),
+            ([0.02, 0.01, -0.03], false),
+        ];
+        for (displacement, same_site) in pairs {
+            for third in [false, true] {
+                let one = ewald.field_derivatives(displacement, same_site, third);
+                let close = |what: &str, x: f64, y: f64, scale: f64| {
+                    let error = (x - y).abs();
+                    assert!(
+                        error <= 1.0e-12 * scale.max(1.0),
+                        "{what} {displacement:?}: {x:e} vs {y:e}"
+                    );
+                };
+                let field = ewald.field_kernel(displacement, same_site);
+                let gradient = ewald.field_gradient_kernel(displacement, same_site);
+                let hessian = ewald.field_hessian_kernel(displacement, same_site);
+                let field_scale = field.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+                let gradient_scale = gradient.iter().flatten().fold(0.0_f64, |m, x| m.max(x.abs()));
+                let hessian_scale =
+                    hessian.iter().flatten().flatten().fold(0.0_f64, |m, x| m.max(x.abs()));
+                assert!(gradient_scale > 1.0e-3);
+                assert_eq!(hessian_scale > 1.0e-3, !same_site);
+                for a in 0..3 {
+                    close("field", one.field[a], field[a], field_scale);
+                    for b in 0..3 {
+                        close("gradient", one.gradient[a][b], gradient[a][b], gradient_scale);
+                        for c in 0..3 {
+                            let expected = if third { hessian[a][b][c] } else { 0.0 };
+                            close("hessian", one.hessian[a][b][c], expected, hessian_scale);
+                        }
+                    }
                 }
             }
         }

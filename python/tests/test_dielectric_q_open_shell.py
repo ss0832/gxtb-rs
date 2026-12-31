@@ -72,7 +72,23 @@ def test_collinear_q_python_and_ase_match_pyo3():
         "induced_shell_charges",
         "imaginary_fraction",
     ):
-        np.testing.assert_allclose(wrapped[key], pyo3[key], rtol=1e-6, atol=2e-9)
+        # The ASE surface converts at its unit boundary (0.5.1): volumes to
+        # angstrom^3, wave vectors to angstrom^-1, potentials to eV. The kernel
+        # heads are reported in their native atomic units on every surface.
+        from gxtb_rs import _ase_units as _au
+
+        dimension = {
+            "volume": _au._VOLUME,
+            "polarizability_total": _au._VOLUME,
+            "q_cartesian": _au._RECIPROCAL_LENGTH,
+            "q_norm": _au._RECIPROCAL_LENGTH,
+            "model_induced_potential": _au._ENERGY,
+            "induced_shell_potentials": _au._ENERGY,
+        }.get(key)
+        scale = 1.0 if dimension is None else _au._factor(*dimension[:2])
+        np.testing.assert_allclose(
+            wrapped[key], np.asarray(pyo3[key]) * scale, rtol=1e-6, atol=2e-9 * scale
+        )
 
 
 @pytest.mark.skipif(

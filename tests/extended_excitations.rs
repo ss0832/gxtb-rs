@@ -203,3 +203,93 @@ fn one_pair_rpa_hessian_reduces_to_the_ordinary_cartesian_result() {
         );
     }
 }
+
+/// Eight layers of s and p functions give H2 more than 64 AOs. The basis
+/// contains the smaller one, so the variational energy cannot rise.
+#[test]
+fn a_nested_basis_beyond_sixty_four_orbitals_lowers_the_variational_energy() {
+    let (calc, mol) = (calculator(), hydrogen());
+    let scf = GeneratedScfOptions::default();
+    let solve = |shells| {
+        extended_excitations(
+            &calc,
+            &mol,
+            &scf,
+            &ExtendedTdOptions {
+                shells,
+                ratio: 2.0,
+                largest_exponent: 0.6,
+                metric_cutoff: 1e-6,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    };
+    let (small, large) = (solve(4), solve(8));
+    assert!(small.augmented_ao_count < 64);
+    assert!(large.augmented_ao_count > 64);
+    assert!(large.augmented_ao_count > small.augmented_ao_count);
+    assert!(large.ground_energy_hartree < small.ground_energy_hartree - 1e-7);
+    assert!(large.max_response_residual_hartree < 1e-7);
+    assert!(large.max_response_norm_error < 1e-9);
+}
+
+#[test]
+fn a_memory_limit_refuses_every_extended_entry_before_the_integrals() {
+    use gxtb_rs::virtual_orbitals::extended::{
+        extended_excited_gradient, extended_ground_gradient, extended_ground_hessian,
+    };
+    let (calc, mol) = (calculator(), hydrogen());
+    let scf = GeneratedScfOptions::default();
+    let with = |memory_limit_bytes| ExtendedTdOptions {
+        shells: 1,
+        memory_limit_bytes,
+        ..Default::default()
+    };
+    let none = with(Some(0));
+    let messages = [
+        extended_excitations(&calc, &mol, &scf, &none).unwrap_err(),
+        extended_excitation_states(&calc, &mol, &scf, &none)
+            .err()
+            .unwrap(),
+        extended_ground_gradient(&calc, &mol, &scf, &none, None).unwrap_err(),
+        extended_excited_gradient(&calc, &mol, &scf, &none, 0, None).unwrap_err(),
+        extended_ground_hessian(&calc, &mol, &scf, &none, None, &Default::default())
+            .err()
+            .unwrap(),
+        extended_excited_hessian(&calc, &mol, &scf, &none, 0, None, &Default::default())
+            .err()
+            .unwrap(),
+    ]
+    .map(|e| e.to_string());
+    for message in &messages {
+        assert!(message.contains("the memory limit is 0 B"), "{message}");
+        assert!(message.contains("augmented AOs"), "{message}");
+    }
+    // A sufficient limit and no limit give the same bits.
+    let bounded = extended_excitations(&calc, &mol, &scf, &with(Some(1 << 30))).unwrap();
+    let free = extended_excitations(&calc, &mol, &scf, &with(None)).unwrap();
+    assert_eq!(bounded.energies_hartree, free.energies_hartree);
+    assert_eq!(bounded.ground_energy_hartree, free.ground_energy_hartree);
+}
+
+#[test]
+fn layer_counts_beyond_the_integer_range_are_refused() {
+    let (calc, mol) = (calculator(), hydrogen());
+    let scf = GeneratedScfOptions::default();
+    for shells in [usize::MAX, usize::MAX / 8, 1 << 40] {
+        let error = extended_excitations(
+            &calc,
+            &mol,
+            &scf,
+            &ExtendedTdOptions {
+                shells,
+                ratio: 1.0 + 1e-12,
+                ..Default::default()
+            },
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("range"), "{error}");
+    }
+}

@@ -187,6 +187,34 @@ scf_residual_tolerance = 1e-9
     record_property("open_shell_magnetic_maximum_residual", max(report["residual"], report["occupation_residual"]))
 
 
+def test_complete_model_mesh_and_field_direction(tmp_path):
+    """Finite temperature, multipoles, a momentum mesh and a tilted field."""
+    options: dict[str, Any] = {"include_acp": True, "include_multipoles": True, "etemp": 3000.0, **SCF}
+    request = REQUEST.replace("flux_numerator = 2", "flux_numerator = [1, 0, -1]").replace(
+        "flux_denominator = 6\nplane = [0, 1]",
+        "flux_denominator = 2\nmesh = [1, 2, 1]\ninclude_acp = true\ninclude_multipoles = true",
+    )
+    cli = cli_response(request + "electronic_kt_hartree = 0.0095\n", tmp_path)
+    native = gxtb_native.periodic_magnetic_gamma_scf(
+        NUMBERS, POSITIONS, CELL, [1, 0, -1], 2, mesh=(1, 2, 1), **options,
+    )
+    atoms = Atoms(numbers=NUMBERS, positions=POSITIONS * Bohr, cell=CELL * Bohr, pbc=True)
+    ase = GxTB(kpts=(1, 2, 1), etemp=3000.0, **SCF).get_periodic_magnetic_gamma_scf(
+        [1, 0, -1], 2, atoms, include_acp=True, include_multipoles=True,
+    )
+    assert cli["converged"] and cli["multipoles_included"] and cli["momentum_mesh"] == [1, 2, 1]
+    assert native["converged"] and native["multipoles_included"]
+    assert native["momentum_mesh"] == [1, 2, 1] and native["magnetic_replication"] == [2, 2, 1]
+    assert native["electrons_per_magnetic_cell"] == pytest.approx(4.0, abs=1e-8)
+    energy = native["electronic_energy_hartree_per_primitive_cell"]
+    assert energy == pytest.approx(ase["electronic_energy_hartree_per_primitive_cell"], abs=1e-10)
+    # The face fluxes are those of the field, in units of the flux quantum.
+    quantum = 2.0 * np.pi * 137.035999
+    faces = [np.cross(CELL[(k + 1) % 3], CELL[(k + 2) % 3]) for k in range(3)]
+    fluxes = [np.dot(native["magnetic_field_atomic_units"], face) / quantum for face in faces]
+    np.testing.assert_allclose(fluxes, [0.5, 0.0, -0.5], atol=1e-8)
+
+
 def test_magnetic_gamma_rejects_unsupported_conditions():
     with pytest.raises(ValueError, match="denominator q must be positive"):
         gxtb_native.periodic_magnetic_gamma_scf(NUMBERS, POSITIONS, CELL, 1, 0)
@@ -198,11 +226,7 @@ def test_magnetic_gamma_rejects_unsupported_conditions():
         gxtb_native.periodic_magnetic_gamma_scf(
             NUMBERS, POSITIONS, tilted_transverse_cell, 1, 3,
         )
-    with pytest.raises(NotImplementedError, match="finite-temperature"):
-        gxtb_native.periodic_magnetic_gamma_scf(NUMBERS, POSITIONS, CELL, 1, 3, etemp=300.0)
     atoms = Atoms(numbers=NUMBERS, positions=POSITIONS * Bohr, cell=CELL * Bohr, pbc=True)
-    with pytest.raises(ValueError, match="requires Gamma sampling"):
-        GxTB(kpts=(2, 1, 1)).get_periodic_magnetic_gamma_scf(1, 3, atoms)
     atoms.pbc = [True, True, False]
     with pytest.raises(NotImplementedError, match="needs a 3D bulk cell"):
         GxTB().get_periodic_magnetic_gamma_scf(1, 3, atoms)

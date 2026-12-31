@@ -883,6 +883,16 @@ pub(crate) fn cpscf_analytic_kernel_apply_sectors(
     )
 }
 
+/// `P_α − P_β` of an unrestricted state; `None` for a restricted one.
+pub(crate) fn spin_density(state: &crate::calculator::ElectronicState) -> Result<Option<Matrix>> {
+    let (Some(alpha), Some(beta)) = (&state.alpha_density, &state.beta_density) else {
+        return Ok(None);
+    };
+    let mut spin = alpha.clone();
+    spin.add_scaled_assign(beta, -1.0)?;
+    Ok(Some(spin))
+}
+
 /// Every sector of the analytic kernel after the AES one, added onto `kernel`
 /// (which holds the AES addend) in the production order, then symmetrized —
 /// the one body [`cpscf_analytic_kernel_apply_sectors`],
@@ -918,6 +928,26 @@ fn add_non_aes_kernel_sectors(
         state.atomic_charges.as_deref(),
     )? {
         kernel.add_assign(&alpb)?;
+    }
+
+    // The NN density correction: the charge block at the converged charges and
+    // moments; the spin blocks belong to the unrestricted kernel.
+    if potential.density_head.is_some() {
+        let base = state.density.as_ref().ok_or_else(|| {
+            crate::error::GxtbError::InvalidInput(
+                "the NN density-correction kernel requires the converged density".to_string(),
+            )
+        })?;
+        let base_spin = spin_density(state)?;
+        if let Some((common, _)) = super::cpscf_kernel_misc::density_head_kernel(
+            potential,
+            base,
+            base_spin.as_ref(),
+            Some(delta_density),
+            None,
+        )? {
+            kernel.add_assign(&common)?;
+        }
     }
 
     // D4 SCF charge channel (closed-form pairwise-weight q-Jacobian).
@@ -1570,9 +1600,9 @@ where
     // in a sibling solver): CG on an operator that is NOT SPD in this
     // configuration (near-degenerate denominators, metallic occupations, a
     // kernel evaluated off its assumptions) does not stall — it DIVERGES,
-    // runs out the iteration budget and returns garbage amplitudes. Worse, a
+    // runs out the iteration budget and returns unconverged amplitudes. Worse, a
     // NaN residual passes every downstream `residual > tol` check (NaN
-    // comparisons are false), so the garbage escapes SILENTLY. Both exits
+    // comparisons are false), so those values leave without a message. Both exits
     // below are therefore typed errors, never best-effort returns. The factor
     // is the module-level `DIVERGENCE_FACTOR` (design §2.2 config).
     for _ in 0..max_iterations {
@@ -2794,7 +2824,7 @@ mod tests {
 /// note stayed. [`analytic_kernel_covers_every_charge_channel`] is what keeps
 /// the two from drifting again.
 #[cfg(test)]
-const CPSCF_ANALYTIC_CHARGE_CHANNEL_COVERAGE: [(&str, &str); 11] = [
+const CPSCF_ANALYTIC_CHARGE_CHANNEL_COVERAGE: [(&str, &str); 12] = [
     ("charge.first_onsite", "cpscf_analytic_charge_sector_kernel"),
     (
         "charge.first_offsite",
@@ -2811,6 +2841,7 @@ const CPSCF_ANALYTIC_CHARGE_CHANNEL_COVERAGE: [(&str, &str); 11] = [
     ("charge.aes", "analytic_aes_charge_dipole_quadrupole_kernel"),
     ("charge.d4", "d4_scf_charge_kernel_analytic"),
     ("charge.alpb", "alpb_solvation_kernel_analytic"),
+    ("charge.nn_density", "density_head_kernel"),
     // EXEMPT, and exactly zero rather than merely small: the external-field
     // shell potential is `v_A = −F·R_A`, which contains no density at all, and
     // the AO map contracts it with the overlap. So `dF/dP = 0` identically and
@@ -3185,6 +3216,14 @@ mod smeared_guard_census {
         (
             "src/response/diagnostic_polarizability.rs",
             "the spectral diagnostic uses Fermi weights at positive temperature for populated references; an empty spectrum has exactly zero response",
+        ),
+        (
+            "src/response/diffuse/space.rs",
+            "diffuse::applies refuses a positive electronic temperature before the space of either diffuse response is built",
+        ),
+        (
+            "src/response/soft_reference.rs",
+            "soft_reference::applies sends a smeared reference back unrefined before the Newton step that builds the propagator",
         ),
         (
             "src/spin/collinear.rs",

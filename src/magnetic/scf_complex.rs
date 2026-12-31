@@ -32,7 +32,8 @@
 //! The rebuilt pair is a TRANSLITERATION of
 //! [`crate::formula::fock::kfock_unified_with_adjoint`] and
 //! [`crate::formula::acp::acp_hamiltonian_weighted`], call for call and in
-//! the same order, with `ᵀ → †` on every transposed read (theory §15.8
+//! the same order, on the real and the imaginary part alike, closed with
+//! `stage + stage†` where production writes `stage + stageᵀ` (theory §15.8
 //! (15.13)). At `B = 0` the imaginary channel is identically zero and the
 //! real channel is the production call sequence, so the reduction is
 //! BIT-IDENTICAL rather than approximate — which is what the zero-field gate
@@ -51,13 +52,16 @@ use faer::{Mat, c64};
 
 use crate::error::{GxtbError, Result};
 use crate::formula::fock::{
-    atom_hadamard_add, fx_d_probe_scales, onsite_fx_hadamard_add, onsite_fx_hadamard_x_adjoint_add,
-    onsite_fx_symv, onsite_fx_symv_lambda_adjoint_add, onsite_fx_symv_x_adjoint_add,
-    onsite_ri_hadamard_add, sameshell_ri_factor, shell_hadamard_add, shell_l,
+    atom_hadamard_add, onsite_fx_hadamard_add, onsite_fx_hadamard_lambda_adjoint_add,
+    onsite_fx_hadamard_x_adjoint_add, onsite_fx_symv, onsite_fx_symv_lambda_adjoint_add,
+    onsite_fx_symv_x_adjoint_add, onsite_ri_hadamard_add, shell_hadamard_add,
 };
 use crate::integrals::{GeneratedSccPotential, UnifiedExchangeKernelInputs};
 use crate::matrix::Matrix;
 use crate::periodic::complex::ComplexMetric;
+
+#[cfg(test)]
+mod exchange_tests;
 
 /// A complex matrix held as two real [`Matrix`] channels.
 ///
@@ -309,53 +313,13 @@ pub struct ComplexExchangeGeometryAdjoints {
     pub bocorr: Matrix,
 }
 
-/// `y_uv += c · conj(x_vu)` and the same-shell branch of
-/// [`onsite_fx_hadamard_add`], IMAGINARY channel.
+/// The on-site exchange of a complex matrix, [`onsite_fx_hadamard_add`] on each
+/// part.
 ///
-/// The production pass reads the TRANSPOSE `x_vu`; theory §15.8 (15.13) turns
-/// every such read into a CONJUGATE transpose, so the imaginary channel picks
-/// up a sign the real channel does not. The two branches differ:
-///
-/// - `else` branch (`y_uv += c x_vu`) → `Im: −c x^I_vu`;
-/// - same-shell `m ≠ m'` branch (`y_uv += r[(fac+2) x_vu − 2 x_uv]`) →
-///   `Im: r[−(fac+2) x^I_vu − 2 x^I_uv]` (only the transposed read flips).
-///
-/// The consistency check on this assignment is not this comment: it is the
-/// Hermiticity of the assembled Fock, asserted (never symmetrized) by the
-/// caller. A wrong sign here makes `H(B)` non-Hermitian by an `O(B)` amount.
-fn onsite_fx_hadamard_imaginary_add(
-    y: &mut Matrix,
-    x: &Matrix,
-    lambda: &Matrix,
-    ri: &[f64],
-    ao_shell: &[usize],
-    ao_atom: &[usize],
-) {
-    let n = ao_shell.len();
-    let (fxcross, fxdiag) = fx_d_probe_scales();
-    for u in 0..n {
-        for v in 0..n {
-            if ao_atom[u] != ao_atom[v] {
-                continue;
-            }
-            if u != v && ao_shell[u] == ao_shell[v] {
-                let r = ri[ao_shell[u]];
-                let fac = sameshell_ri_factor(ao_shell, ao_shell[u]);
-                y[(u, v)] += r * (-(fac + 2.0) * x[(v, u)] - 2.0 * x[(u, v)]);
-            } else {
-                let mut c = 0.5 * lambda[(ao_shell[u], ao_shell[v])];
-                if shell_l(ao_shell, ao_shell[u]).max(shell_l(ao_shell, ao_shell[v])) >= 2 {
-                    c *= if u == v { fxdiag } else { fxcross };
-                }
-                y[(u, v)] += -c * x[(v, u)];
-            }
-        }
-    }
-}
-
-/// The complex form of [`onsite_fx_hadamard_add`]: real channel through the
-/// PRODUCTION helper, imaginary channel through
-/// [`onsite_fx_hadamard_imaginary_add`].
+/// The pass reads the transpose `x_vu` because the integral `(uv|uv)` of two
+/// real functions multiplies the density element with exchanged indices. No
+/// element is conjugated: the map is linear over the complex numbers, and only
+/// the closing `−⅛(stage + stage†)` takes a conjugate transpose.
 pub(crate) fn complex_onsite_fx_hadamard_add(
     y: &mut ComplexMatrix,
     x: &ComplexMatrix,
@@ -365,21 +329,82 @@ pub(crate) fn complex_onsite_fx_hadamard_add(
     ao_atom: &[usize],
 ) {
     onsite_fx_hadamard_add(&mut y.re, &x.re, lambda, ri, ao_shell, ao_atom);
-    onsite_fx_hadamard_imaginary_add(&mut y.im, &x.im, lambda, ri, ao_shell, ao_atom);
+    onsite_fx_hadamard_add(&mut y.im, &x.im, lambda, ri, ao_shell, ao_atom);
 }
 
-/// `λ`/`RI` adjoint of the onsite-FX pass, complex inputs.
+/// `y_uu += scale Σ_v λ_uv x_vv` on the functions of one atom, for each part.
 ///
-/// Mirrors [`crate::formula::fock::onsite_fx_hadamard_lambda_adjoint_add`]
-/// with the real pairing `Re⟨y_adj, dy⟩_F` of the backward sweep:
-///
-/// ```text
-///   λ̄_{s(u)s(v)} += ½ Re[ ȳ_uv · x_vu ]
-///   RĪ_{s(u)}    += (fac+2) Re[ ȳ_uv · x_vu ] − 2 Re[ conj(ȳ_uv) · x_uv ]
-/// ```
-///
-/// (`Re[ȳ x]` for the CONJUGATED read, `Re[conj(ȳ) x]` for the direct one).
-/// With a real `x` and a real `ȳ` both reduce to the production expressions.
+/// The imaginary part of the diagonal vanishes for a Hermitian `x` (`P` and
+/// `S·P·S`) and does not for `S·P`.
+pub(crate) fn complex_onsite_diagonal_add(
+    y: &mut ComplexMatrix,
+    x: &ComplexMatrix,
+    scale: f64,
+    lambda: &Matrix,
+    ao_shell: &[usize],
+    ao_atom: &[usize],
+) {
+    for (y, x) in [(&mut y.re, &x.re), (&mut y.im, &x.im)] {
+        onsite_diagonal_add(y, x, scale, lambda, ao_shell, ao_atom);
+    }
+}
+
+fn onsite_diagonal_add(
+    y: &mut Matrix,
+    x: &Matrix,
+    scale: f64,
+    lambda: &Matrix,
+    ao_shell: &[usize],
+    ao_atom: &[usize],
+) {
+    let symv = onsite_fx_symv(&diagonal(x), lambda, ao_shell, ao_atom);
+    for (i, value) in symv.into_iter().enumerate() {
+        y[(i, i)] += scale * value;
+    }
+}
+
+fn diagonal(x: &Matrix) -> Vec<f64> {
+    (0..x.nrows()).map(|i| x[(i, i)]).collect()
+}
+
+/// The `λ` and `x` adjoints of [`complex_onsite_diagonal_add`] for the output
+/// sensitivity `y_adjoint`.
+#[allow(clippy::too_many_arguments)]
+fn complex_onsite_diagonal_adjoint_add(
+    lambda_adjoint: &mut Matrix,
+    x_adjoint: Option<&mut ComplexMatrix>,
+    x: &ComplexMatrix,
+    y_adjoint: &ComplexMatrix,
+    scale: f64,
+    lambda: &Matrix,
+    ao_shell: &[usize],
+    ao_atom: &[usize],
+) {
+    let weights = [&y_adjoint.re, &y_adjoint.im].map(|part| -> Vec<f64> {
+        diagonal(part)
+            .into_iter()
+            .map(|value| scale * value)
+            .collect()
+    });
+    for (x, weights) in [&x.re, &x.im].into_iter().zip(&weights) {
+        onsite_fx_symv_lambda_adjoint_add(lambda_adjoint, &diagonal(x), weights, ao_shell, ao_atom);
+    }
+    if let Some(x_adjoint) = x_adjoint {
+        for (target, weights) in [&mut x_adjoint.re, &mut x_adjoint.im]
+            .into_iter()
+            .zip(&weights)
+        {
+            let mut diagonal = vec![0.0; weights.len()];
+            onsite_fx_symv_x_adjoint_add(&mut diagonal, lambda, weights, ao_shell, ao_atom);
+            for (i, value) in diagonal.into_iter().enumerate() {
+                target[(i, i)] += value;
+            }
+        }
+    }
+}
+
+/// `λ`/`RI` adjoint of [`complex_onsite_fx_hadamard_add`] for the real pairing
+/// `Re⟨y_adjoint, dy⟩_F`: the sum of the adjoints of the two parts.
 fn complex_fx_lambda_ri_adjoint_add(
     lambda_adjoint: &mut Matrix,
     ri_adjoint: &mut [f64],
@@ -388,25 +413,15 @@ fn complex_fx_lambda_ri_adjoint_add(
     ao_shell: &[usize],
     ao_atom: &[usize],
 ) {
-    let n = ao_shell.len();
-    for u in 0..n {
-        for v in 0..n {
-            if ao_atom[u] != ao_atom[v] {
-                continue;
-            }
-            // Re[ ȳ_uv · x_vu ] (the conjugated/transposed read).
-            let conj_read =
-                y_adjoint.re[(u, v)] * x.re[(v, u)] - y_adjoint.im[(u, v)] * x.im[(v, u)];
-            if u != v && ao_shell[u] == ao_shell[v] {
-                // Re[ conj(ȳ_uv) · x_uv ] (the direct read).
-                let direct =
-                    y_adjoint.re[(u, v)] * x.re[(u, v)] + y_adjoint.im[(u, v)] * x.im[(u, v)];
-                let fac = sameshell_ri_factor(ao_shell, ao_shell[u]);
-                ri_adjoint[ao_shell[u]] += (fac + 2.0) * conj_read - 2.0 * direct;
-            } else {
-                lambda_adjoint[(ao_shell[u], ao_shell[v])] += 0.5 * conj_read;
-            }
-        }
+    for (x, y_adjoint) in [(&x.re, &y_adjoint.re), (&x.im, &y_adjoint.im)] {
+        onsite_fx_hadamard_lambda_adjoint_add(
+            lambda_adjoint,
+            ri_adjoint,
+            x,
+            y_adjoint,
+            ao_shell,
+            ao_atom,
+        );
     }
 }
 
@@ -441,54 +456,85 @@ fn complex_ri_hadamard_x_adjoint_add(
     }
 }
 
-/// The `x` adjoint of the IMAGINARY channel of the onsite-FX pass.
-///
-/// The adjoint of [`onsite_fx_hadamard_imaginary_add`], term by term — every
-/// coefficient there reappears here on the transposed slot:
-///
-/// ```text
-///   same-shell m ≠ m' :  x̄_vu += −r(fac+2) ȳ_uv ,  x̄_uv += −2r ȳ_uv
-///   else              :  x̄_vu += −c ȳ_uv
-/// ```
-///
-/// The `−` signs are the `ᵀ → †` conjugation of the transposed read, i.e. the
-/// same sign assignment the forward pass carries, and the live check on it is
-/// the Hermiticity of `H(B)` — never a symmetrization.
-fn onsite_fx_hadamard_imaginary_x_adjoint_add(
-    x_adjoint: &mut Matrix,
-    lambda: &Matrix,
-    ri: &[f64],
-    y_adjoint: &Matrix,
+/// One local pass of [`complex_unified_exchange`] on the real or the imaginary
+/// part of its input, which it treats alike: the shell kernel, the optional
+/// atom kernel, and the onsite blocks. The passes of `S·P`, `½S·P·S` and `P`
+/// differ in the atom kernel only.
+pub(crate) fn exchange_pass(
+    x: &Matrix,
+    atom_kernel: bool,
+    inputs: &UnifiedExchangeKernelInputs,
     ao_shell: &[usize],
-    ao_atom: &[usize],
-) {
-    let n = ao_shell.len();
-    let (fxcross, fxdiag) = fx_d_probe_scales();
-    for u in 0..n {
-        for v in 0..n {
-            if ao_atom[u] != ao_atom[v] {
-                continue;
-            }
-            let adj = y_adjoint[(u, v)];
-            if u != v && ao_shell[u] == ao_shell[v] {
-                let r = ri[ao_shell[u]];
-                let fac = sameshell_ri_factor(ao_shell, ao_shell[u]);
-                x_adjoint[(v, u)] += -r * (fac + 2.0) * adj;
-                x_adjoint[(u, v)] += -2.0 * r * adj;
-            } else {
-                let mut c = 0.5 * lambda[(ao_shell[u], ao_shell[v])];
-                if shell_l(ao_shell, ao_shell[u]).max(shell_l(ao_shell, ao_shell[v])) >= 2 {
-                    c *= if u == v { fxdiag } else { fxcross };
+) -> Matrix {
+    let mut y = Matrix::zeros(x.nrows(), x.ncols());
+    let (lambda, ri, ao_atom) = (&inputs.shell_lambda, &inputs.ri, &inputs.ao_atom);
+    shell_hadamard_add(&mut y, x, &inputs.g_shell, ao_shell);
+    if atom_kernel {
+        atom_hadamard_add(&mut y, x, &inputs.k_atom, ao_atom);
+    }
+    onsite_fx_hadamard_add(&mut y, x, lambda, ri, ao_shell, ao_atom);
+    onsite_diagonal_add(&mut y, x, 0.5, lambda, ao_shell, ao_atom);
+    onsite_ri_hadamard_add(&mut y, x, ri, ao_shell);
+    y
+}
+
+/// Derivatives of a contracted [`exchange_pass`] with respect to its kernels.
+pub(crate) struct ExchangeKernelAdjoints {
+    pub(crate) gamma: Matrix,
+    pub(crate) bocorr: Matrix,
+    /// With respect to `lambda`, including its share of the onsite `ri`.
+    pub(crate) lambda_total: Matrix,
+}
+
+impl ExchangeKernelAdjoints {
+    pub(crate) fn zeros(inputs: &UnifiedExchangeKernelInputs) -> Self {
+        let square = |m: &Matrix| Matrix::zeros(m.nrows(), m.ncols());
+        Self {
+            gamma: square(&inputs.g_shell),
+            bocorr: square(&inputs.k_atom),
+            lambda_total: square(&inputs.shell_lambda),
+        }
+    }
+
+    /// Add the kernel derivatives of `scale Σ_ij A_ij pass(x)_ij`, where the
+    /// pass is that of [`exchange_pass`] with the same arguments.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn add_pass(
+        &mut self,
+        adjoint: &Matrix,
+        x: &Matrix,
+        scale: f64,
+        atom_kernel: bool,
+        inputs: &ExchangeInputs,
+        ao_shell: &[usize],
+    ) {
+        let n = x.nrows();
+        let ao_atom = &inputs.kernel.ao_atom;
+        let adjoint = adjoint.scaled(scale);
+        for u in 0..n {
+            for v in 0..n {
+                let value = adjoint[(u, v)] * x[(u, v)];
+                self.gamma[(ao_shell[u], ao_shell[v])] += value;
+                if atom_kernel && ao_atom[u] != ao_atom[v] {
+                    self.bocorr[(ao_atom[u], ao_atom[v])] -= 4.0 * value;
                 }
-                x_adjoint[(v, u)] += -c * adj;
             }
+        }
+        let mut ri = vec![0.0; inputs.shell_angular.len()];
+        let lambda = &mut self.lambda_total;
+        onsite_fx_hadamard_lambda_adjoint_add(lambda, &mut ri, x, &adjoint, ao_shell, ao_atom);
+        for u in 0..n {
+            ri[ao_shell[u]] -= 2.0 * adjoint[(u, u)] * x[(u, u)];
+        }
+        let weights: Vec<f64> = (0..n).map(|i| 0.5 * adjoint[(i, i)]).collect();
+        onsite_fx_symv_lambda_adjoint_add(lambda, &diagonal(x), &weights, ao_shell, ao_atom);
+        for (shell, value) in ri.into_iter().enumerate() {
+            lambda[(shell, shell)] += value / (2.0 * (2.0 * inputs.shell_angular[shell] + 1.0));
         }
     }
 }
 
-/// The `x` adjoint of [`complex_onsite_fx_hadamard_add`]: the PRODUCTION
-/// helper on the real channel, [`onsite_fx_hadamard_imaginary_x_adjoint_add`]
-/// on the imaginary one.
+/// The `x` adjoint of [`complex_onsite_fx_hadamard_add`].
 fn complex_onsite_fx_hadamard_x_adjoint_add(
     x_adjoint: &mut ComplexMatrix,
     lambda: &Matrix,
@@ -497,22 +543,12 @@ fn complex_onsite_fx_hadamard_x_adjoint_add(
     ao_shell: &[usize],
     ao_atom: &[usize],
 ) {
-    onsite_fx_hadamard_x_adjoint_add(
-        &mut x_adjoint.re,
-        lambda,
-        ri,
-        &y_adjoint.re,
-        ao_shell,
-        ao_atom,
-    );
-    onsite_fx_hadamard_imaginary_x_adjoint_add(
-        &mut x_adjoint.im,
-        lambda,
-        ri,
-        &y_adjoint.im,
-        ao_shell,
-        ao_atom,
-    );
+    for (x_adjoint, y_adjoint) in [
+        (&mut x_adjoint.re, &y_adjoint.re),
+        (&mut x_adjoint.im, &y_adjoint.im),
+    ] {
+        onsite_fx_hadamard_x_adjoint_add(x_adjoint, lambda, ri, y_adjoint, ao_shell, ao_atom);
+    }
 }
 
 /// The London-phased unified exchange stage.
@@ -522,14 +558,15 @@ fn complex_onsite_fx_hadamard_x_adjoint_add(
 ///
 /// - `S → S(B)` (complex Hermitian) in all four slots,
 /// - `P` complex Hermitian,
-/// - every TRANSPOSED read conjugated (`ᵀ → †`, theory §15.8 (15.13)),
-/// - the diagonal (onsite `symv`) inputs taken as `Re diag(·)`, which is the
-///   SYMMETRIC DUAL `½ diag(XY + YX)` theory §15.5 item 9 requires and the
-///   only reading under which those inputs stay real.
+/// - the three passes applied to the real and to the imaginary part alike,
+///   transposed reads and diagonals included: the stage is linear over the
+///   complex numbers (theory §15.5 item 7),
+/// - the closing symmetrization turned into `−⅛(stage + stage†)`
+///   (theory §15.8 (15.13)).
 ///
-/// `diag(P)` and `diag(½ S P S)` are real automatically for Hermitian
-/// factors; only `diag(S P)` needs the projection, and it is the same
-/// projection the Mulliken channel uses.
+/// `diag(P)` and `diag(½ S P S)` are real for Hermitian factors; `diag(S P)`
+/// is complex, and its imaginary part acts like the real one. Taking the real
+/// part belongs to the populations of the charge channel, not to the exchange.
 ///
 /// The `γ`/`bocorr`/overlap adjoints of the production routine are built ONLY
 /// when [`complex_unified_exchange_with_geometry_adjoints`] is the entry
@@ -590,18 +627,6 @@ fn complex_unified_exchange_inner(
     let p1 = density;
     let t1 = overlap.mul(p1)?; // S(B)·P
     let k1 = t1.mul(overlap)?.scaled(0.5); // ½ S(B)·P·S(B)
-    let mut diag_p = vec![0.0; n];
-    let mut diag_sp = vec![0.0; n];
-    let mut diag_sps = vec![0.0; n];
-    for i in 0..n {
-        diag_p[i] = p1.re[(i, i)];
-        diag_sp[i] = t1.re[(i, i)];
-        diag_sps[i] = 2.0 * k1.re[(i, i)];
-    }
-    let symv_p = onsite_fx_symv(&diag_p, lambda, ao_shell, ao_atom);
-    let symv_sp = onsite_fx_symv(&diag_sp, lambda, ao_shell, ao_atom);
-    let symv_sps = onsite_fx_symv(&diag_sps, lambda, ao_shell, ao_atom);
-
     // Pass A -> P2 (reads T1).
     let mut p2 = ComplexMatrix::zeros(n, n);
     shell_hadamard_add(&mut p2.re, &t1.re, g_shell, ao_shell);
@@ -611,9 +636,7 @@ fn complex_unified_exchange_inner(
     complex_onsite_fx_hadamard_add(&mut p2, &t1, lambda, ri, ao_shell, ao_atom);
     onsite_ri_hadamard_add(&mut p2.re, &t1.re, ri, ao_shell);
     onsite_ri_hadamard_add(&mut p2.im, &t1.im, ri, ao_shell);
-    for i in 0..n {
-        p2.re[(i, i)] += 0.5 * symv_sp[i];
-    }
+    complex_onsite_diagonal_add(&mut p2, &t1, 0.5, lambda, ao_shell, ao_atom);
 
     // Pass B -> Kbase (reads K1; no atom channel).
     let mut kbase = ComplexMatrix::zeros(n, n);
@@ -622,9 +645,7 @@ fn complex_unified_exchange_inner(
     onsite_ri_hadamard_add(&mut kbase.im, &k1.im, ri, ao_shell);
     shell_hadamard_add(&mut kbase.re, &k1.re, g_shell, ao_shell);
     shell_hadamard_add(&mut kbase.im, &k1.im, g_shell, ao_shell);
-    for i in 0..n {
-        kbase.re[(i, i)] += 0.25 * symv_sps[i];
-    }
+    complex_onsite_diagonal_add(&mut kbase, &k1, 0.5, lambda, ao_shell, ao_atom);
 
     // Pass C -> P3 (reads P; no atom channel).
     let mut p3 = ComplexMatrix::zeros(n, n);
@@ -633,9 +654,7 @@ fn complex_unified_exchange_inner(
     complex_onsite_fx_hadamard_add(&mut p3, p1, lambda, ri, ao_shell, ao_atom);
     onsite_ri_hadamard_add(&mut p3.re, &p1.re, ri, ao_shell);
     onsite_ri_hadamard_add(&mut p3.im, &p1.im, ri, ao_shell);
-    for i in 0..n {
-        p3.re[(i, i)] += 0.5 * symv_p[i];
-    }
+    complex_onsite_diagonal_add(&mut p3, p1, 0.5, lambda, ao_shell, ao_atom);
 
     let half_s_p3 = overlap.mul(&p3)?.scaled(0.5);
     let mut t = p2.clone();
@@ -790,50 +809,34 @@ fn complex_unified_exchange_inner(
     );
     complex_ri_hadamard_adjoint_add(&mut ri_adjoint, p1, &p3_adjoint, ao_shell);
 
-    // The `symv` outputs are REAL, so only the real part of the diagonal
-    // adjoint reaches them.
-    let mut symv_sp_adjoint = vec![0.0; n];
-    let mut symv_sps_adjoint = vec![0.0; n];
-    let mut symv_p_adjoint = vec![0.0; n];
-    for i in 0..n {
-        symv_sp_adjoint[i] += 0.5 * p2_adjoint.re[(i, i)];
-        symv_sps_adjoint[i] += 0.25 * kbase_adjoint.re[(i, i)];
-        symv_p_adjoint[i] += 0.5 * p3_adjoint.re[(i, i)];
-    }
-    onsite_fx_symv_lambda_adjoint_add(
+    // The diagonal pass, which also feeds the input adjoints of A and B.
+    complex_onsite_diagonal_adjoint_add(
         &mut lambda_adjoint,
-        &diag_sp,
-        &symv_sp_adjoint,
-        ao_shell,
-        ao_atom,
-    );
-    let mut diag_sp_adjoint = vec![0.0; n];
-    onsite_fx_symv_x_adjoint_add(
-        &mut diag_sp_adjoint,
+        geometry.then_some(&mut t1_adjoint),
+        &t1,
+        &p2_adjoint,
+        0.5,
         lambda,
-        &symv_sp_adjoint,
         ao_shell,
         ao_atom,
     );
-    onsite_fx_symv_lambda_adjoint_add(
+    complex_onsite_diagonal_adjoint_add(
         &mut lambda_adjoint,
-        &diag_sps,
-        &symv_sps_adjoint,
-        ao_shell,
-        ao_atom,
-    );
-    let mut diag_sps_adjoint = vec![0.0; n];
-    onsite_fx_symv_x_adjoint_add(
-        &mut diag_sps_adjoint,
+        geometry.then_some(&mut k1_adjoint),
+        &k1,
+        &kbase_adjoint,
+        0.5,
         lambda,
-        &symv_sps_adjoint,
         ao_shell,
         ao_atom,
     );
-    onsite_fx_symv_lambda_adjoint_add(
+    complex_onsite_diagonal_adjoint_add(
         &mut lambda_adjoint,
-        &diag_p,
-        &symv_p_adjoint,
+        None,
+        p1,
+        &p3_adjoint,
+        0.5,
+        lambda,
         ao_shell,
         ao_atom,
     );
@@ -843,16 +846,9 @@ fn complex_unified_exchange_inner(
     // to it). `S(B)† = S(B)`, so every `S†` slot is written as `overlap` — the
     // same reading the forward pass makes; the non-Hermitian factors `t`, `t1`
     // and `p3` take a genuine `.adjoint()`.
-    //
-    // The `symv` diagonal channels feed back on the REAL channel only, because
-    // `diag_sp` and `diag_sps` were read as `Re diag(·)`.
     let geometry_adjoints = if geometry {
         let mut overlap_adjoint = t.adjoint().mul(&stage_adjoint)?;
         overlap_adjoint.add_assign(&t_adjoint.mul(&p3.adjoint())?.scaled(0.5))?;
-        for i in 0..n {
-            t1_adjoint.re[(i, i)] += diag_sp_adjoint[i];
-            k1_adjoint.re[(i, i)] += 2.0 * diag_sps_adjoint[i];
-        }
         t1_adjoint.add_assign(&k1_adjoint.mul(overlap)?.scaled(0.5))?;
         overlap_adjoint.add_assign(&t1.adjoint().mul(&k1_adjoint)?.scaled(0.5))?;
         overlap_adjoint.add_assign(&t1_adjoint.mul(&p1.adjoint())?)?;
@@ -1107,7 +1103,10 @@ fn evaluated_energy_weighted_density(
     Ok(weighted)
 }
 
-fn finite_field_metric(overlap: &ComplexMatrix, options: &ComplexScfOptions) -> Result<ComplexMetric> {
+fn finite_field_metric(
+    overlap: &ComplexMatrix,
+    options: &ComplexScfOptions,
+) -> Result<ComplexMetric> {
     if options.max_cycles == 0 {
         return Err(GxtbError::InvalidInput(
             "finite-field SCF requires at least one cycle".into(),
@@ -1243,7 +1242,8 @@ fn magnetic_occupations(energies: &[f64], electrons: f64, kt: f64) -> Result<Vec
         let weights = vec![1.; energies.len()];
         return Ok(crate::scf::weighted_fermi_occupations_with_level(
             energies, &weights, electrons, kt,
-        )?.0);
+        )?
+        .0);
     }
     Ok(crate::scf::fermi_occupations(energies, electrons, kt))
 }
@@ -1448,7 +1448,8 @@ pub fn run_complex_unrestricted_scf(
             )?;
             let alpha_occupation =
                 canonical_density_residual(&metric, &alpha_density, &canonical_alpha);
-            let beta_occupation = canonical_density_residual(&metric, &beta_density, &canonical_beta);
+            let beta_occupation =
+                canonical_density_residual(&metric, &beta_density, &canonical_beta);
             let occupation_residual = alpha_occupation.max(beta_occupation);
             let converged = stationary
                 && alpha_occupation <= options.residual_tolerance

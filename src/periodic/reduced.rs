@@ -12,12 +12,14 @@
 //! different matter: the crate keeps the 3D Ewald sum
 //! ([`super::EwaldSummation`], [`super::neighbors::lattice_translations_within_bulk`])
 //! over the padded cell, which is the energy of an infinite STACK of copies
-//! of the system separated by the vacuum. That is the standard practical
-//! approach (EW3D with vacuum) and it is NOT exact. This module measures the
-//! two things that separate the stack from the isolated system and GATES the
-//! run on them, so a reduced-periodicity energy is either within the stated
-//! tolerance of the isolated answer or refused with a typed error — never
-//! smooth, plausible and wrong.
+//! of the system separated by the vacuum. Two things separate the stack from
+//! the isolated system. For a slab the first, the depolarization term, is
+//! added to the sum, so a polar slab is computed like any other; what is left
+//! falls off exponentially with the vacuum. For a chain nothing is added.
+//! This module measures what is left and GATES the run on it, so a
+//! reduced-periodicity energy is either within the stated tolerance of the
+//! isolated answer or refused with a typed error — never smooth, plausible
+//! and wrong.
 //!
 //! # What the stack adds (derivations in THEORY.md §13.2)
 //! Write the cell charge distribution as monopoles `q_i` (Mulliken) plus,
@@ -29,33 +31,25 @@
 //!    conditions differs from the isolated slab by `−2π M_⊥²/V` (Yeh &
 //!    Berkowitz 1999, Smith 1981), `M_⊥` the dipole along the slab normal.
 //!    It decays only as `1/L_vac` (through `V = A·h`), so no practical vacuum
-//!    converges it away; a polar slab NEEDS the correction. The crate does
-//!    not implement that correction (it must enter the energy, the Fock
-//!    potential, the forces and the AES dipole channel consistently — see the
-//!    `NotImplemented` stage below), so a polar slab is refused, with the
-//!    size of the missing term quoted. For a chain the same tin-foil form
-//!    `2π M_⊥²/V` (`M_⊥` transverse to the axis) is used as an
-//!    order-of-magnitude estimate of the conditionally convergent
-//!    line-dipole lattice term (`∝ 1/L²`); it is documented as such.
+//!    converges it away. **A slab carries the missing `+2π M_⊥²/V`**: every
+//!    kernel of [`super::EwaldSummation`] built on a slab contains the pair
+//!    term `−(2π/V)(n̂·r_ij)²` (THEORY.md §13.5), so the Fock potential, the
+//!    forces, the stress and every higher derivative follow from the same
+//!    kernel as the rest of the electrostatics, and the potential is measured
+//!    from the middle of the two vacuum levels.
 //!
-//!    **Measured status of `M_⊥`.** The `1/L` coefficient of a
-//!    polar slab's energy was fitted over `L = 40, 60, 80, 120` bohr in
-//!    `tests/pbc_reduced_periodicity.rs`. With AES OFF — the model charge
-//!    density is then pure Mulliken monopoles — the fit reproduces
-//!    `c = −2π M_⊥²/A` to 0.8% (measured ratio −0.9923), so the identity, its
-//!    sign and its coefficient are CONFIRMED for the monopole channel. With
-//!    AES ON the fitted coefficient is only 0.837 of the `−2π M_⊥²/A` built
-//!    from the TOTAL cell dipole `Σ q_i r_i + Σ μ_i`: the crate's periodic
-//!    AES atomic-dipole channel does not contribute the whole tin-foil
-//!    surface term that this sum assumes. [`StackElectrostatics::
-//!    depolarization_energy`] is therefore EXACT for the monopole part and an
-//!    OVER-estimate (1.19x on that fixture) once AES is on. For a REFUSAL
-//!    gate that is the safe direction — it refuses slightly too eagerly and
-//!    never under-refuses — but the quoted number is an upper bound rather
-//!    than the measured term, and a slab whose AES dipole opposed its
-//!    monopole dipole closely enough could in principle cancel `M_⊥` while
-//!    the true term did not vanish. Deriving the AES channel's surface term
-//!    belongs to the same the Ewald structure-factor route stage as the correction itself.
+//!    The atomic dipoles of AES enter through its long-range amplitudes `a_1`
+//!    (charge–dipole) and `a_2` (dipole–dipole) and its dipole scales `S_i`,
+//!    so with `M_q = Σ q_i z_i` and `M_μ = Σ S_i μ_i,z` the term is
+//!    `(2π/V)(M_q² + 2 a_1 M_q M_μ + a_2 M_μ²)`, which
+//!    [`StackElectrostatics::depolarization_energy`] reports.
+//!    `tests/pbc_reduced_periodicity.rs` measures it as the `1/L` coefficient
+//!    of the uncorrected stack.
+//!
+//!    For a chain the tin-foil form `2π M_⊥²/V` (`M_⊥` transverse to the axis)
+//!    is an order-of-magnitude estimate of the conditionally convergent
+//!    line-dipole lattice term (`∝ 1/L²`); nothing is added and a polar chain
+//!    is refused.
 //! 2. **Replica interaction proper.** Everything else the stack adds is the
 //!    absolutely convergent interaction of the cell with its copies:
 //!    * slab — the in-plane Fourier components `G ≠ 0` of the 2D lattice
@@ -91,13 +85,13 @@
 //!    using their amplitudes and the order of the corresponding derivative.
 //!
 //! # The gate
-//! [`StackElectrostatics::gate`] refuses when the depolarization estimate
-//! exceeds the tolerance (`NotImplemented`, the Ewald structure-factor route) or when the replica
-//! bound does (`InvalidInput`: thicken the vacuum; the message says by how
-//! much). Both numbers are validated against MEASURED vacuum sweeps in
-//! `tests/pbc_reduced_periodicity.rs`: the bound must sit above the measured
-//! residual at every vacuum, the polar-slab `1/L` coefficient must match
-//! `2π M_⊥²/A`, and the sweeps must actually move (non-vacuity).
+//! [`StackElectrostatics::gate`] refuses a chain whose depolarization estimate
+//! exceeds the tolerance (`NotImplemented`, the Ewald structure-factor route)
+//! and a slab or chain whose replica bound does (`InvalidInput`: thicken the
+//! vacuum; the message says by how much). Both numbers are validated against
+//! MEASURED vacuum sweeps in `tests/pbc_reduced_periodicity.rs`: the bound
+//! must sit above the measured residual at every vacuum, for a polar and a
+//! non-polar slab, and the sweeps must actually move (non-vacuity).
 
 use super::lattice::{Lattice, Periodicity, cross, dot, norm3, scaled};
 use crate::error::{GxtbError, Result};
@@ -115,14 +109,13 @@ pub const DEFAULT_STACK_TOLERANCE: f64 = 1.0e-6;
 /// (`e^{−70} ≈ 4e−31`, far under the f64 resolution of any total).
 const EXPONENT_HORIZON: f64 = 70.0;
 
-/// The roadmap stage that owns the missing electrostatics: design §12 (the Ewald structure-factor route)
-/// (Ewald) is where a Yeh–Berkowitz slab-dipole correction or a genuine
-/// 2D/1D Ewald sum would land.
+/// The roadmap stage that owns the missing electrostatics: design §12 (the
+/// Ewald structure-factor route) is where a genuine 1D Ewald sum would land.
 fn not_implemented(feature: String) -> GxtbError {
     GxtbError::NotImplemented {
         feature,
-        stage: "the Ewald structure-factor route (design §12 Ewald: reduced-dimensional electrostatics — Yeh–Berkowitz \
-                slab-dipole correction or a 2D/1D Ewald sum)"
+        stage: "the Ewald structure-factor route (design §12 Ewald: reduced-dimensional electrostatics — a 1D Ewald sum \
+                for the polar chain)"
             .to_string(),
     }
 }
@@ -181,10 +174,16 @@ pub struct StackElectrostatics {
     /// The part of `M` along the vacuum direction(s): `(M·n̂) n̂` for a slab,
     /// `M − (M·â) â` for a chain.
     pub transverse_dipole: [f64; 3],
-    /// `2π |M_⊥|² / V`: the tin-foil depolarization energy the 3D sum lacks
-    /// relative to the isolated system (exact Yeh–Berkowitz form for a slab;
-    /// order-of-magnitude for a chain).
+    /// The tin-foil depolarization energy the plain 3D sum lacks relative to
+    /// the isolated system: for a slab the exact form with the AES amplitudes
+    /// (module docs), which the energy contains; for a chain the
+    /// order-of-magnitude `2π |M_⊥|² / V`, which it does not.
     pub depolarization_energy: f64,
+    /// `4π M_⊥/A` of a slab (Eh per unit charge): the electrostatic potential
+    /// far above it (towards the vacuum lattice vector) minus the one far
+    /// below, which is also the
+    /// difference of the work functions of its two faces. 0 for a chain.
+    pub vacuum_potential_step: f64,
     /// Upper bound on the exponentially decaying replica interaction
     /// (the `G ≠ 0` / `m ≠ 0` Fourier components).
     pub replica_bound_exponential: f64,
@@ -221,15 +220,15 @@ impl StackElectrostatics {
             )));
         }
         let kind = self.periodicity.kind_label();
-        if self.depolarization_energy > tolerance {
+        if self.periodicity.dimension() == 1 && self.depolarization_energy > tolerance {
             let m = norm3(self.transverse_dipole);
             return Err(not_implemented(format!(
                 "the electrostatics of a POLAR {kind} (pbc {}): the cell dipole along the vacuum \
                  direction is |M_perp| = {m:.4e} e*bohr, so the 3D tin-foil Ewald sum over the \
                  padded cell misses the depolarization energy 2*pi*M_perp^2/V = {:.3e} Eh per \
                  cell (tolerance {tolerance:.1e}; V = {:.1} bohr^3), a term that decays only as \
-                 1/L_vac and is not converged away by any practical vacuum. A centrosymmetric \
-                 (non-polar) {kind} does not have this term",
+                 a power of 1/L_vac and is not converged away by any practical vacuum. A \
+                 centrosymmetric (non-polar) {kind} does not have this term",
                 self.periodicity, self.depolarization_energy, self.volume
             )));
         }
@@ -271,13 +270,24 @@ impl StackElectrostatics {
     /// Multi-line human-readable report (the CLI prints it; `--scf-verbose`
     /// echoes it from the SCF).
     pub fn summary(&self) -> String {
+        let (state, step) = if self.periodicity.dimension() == 2 {
+            (
+                "the slab dipole term; in the energy",
+                format!(
+                    "\nstack.vacuum_potential_step = {:.6e} Eh/e (above minus below the slab)",
+                    self.vacuum_potential_step
+                ),
+            )
+        } else {
+            ("2*pi*M_perp^2/V; the 3D sum lacks it", String::new())
+        };
         format!(
             "periodicity = {} ({}: {} periodic axes)\n\
              stack.vacuum_thickness = {:.6} bohr\n\
              stack.cell_dipole = {:.6e} {:.6e} {:.6e} e*bohr\n\
              stack.transverse_dipole = {:.6e} e*bohr\n\
-             stack.depolarization_energy = {:.6e} Eh (2*pi*M_perp^2/V; the 3D sum lacks it)\n\
-             stack.replica_bound = {:.6e} Eh (exponential {:.3e}, algebraic {:.3e})",
+             stack.depolarization_energy = {:.6e} Eh ({state})\n\
+             stack.replica_bound = {:.6e} Eh (exponential {:.3e}, algebraic {:.3e}){step}",
             self.periodicity,
             self.periodicity.kind_label(),
             self.periodicity.dimension(),
@@ -327,7 +337,12 @@ pub fn stack_electrostatics(
     )
 }
 
-pub(crate) fn stack_electrostatics_for_state(
+/// [`stack_electrostatics`] with the long-range AES amplitudes and dipole
+/// scales of a converged state: what the SCF gate and the reports evaluate.
+///
+/// # Errors
+/// Those of [`stack_electrostatics`].
+pub fn stack_electrostatics_for_state(
     cell: &Lattice,
     positions: &[[f64; 3]],
     charges: &[f64],
@@ -395,16 +410,20 @@ fn stack_electrostatics_with_amplitudes(
     let mut dipole_norm = 0.0;
     let mut quadrupole_norm = 0.0;
     let mut cell_dipole = [0.0; 3];
+    let mut charge_moment = [0.0; 3];
+    let mut kernel_dipole = [0.0; 3];
     for (i, (r, q)) in positions.iter().zip(charges).enumerate() {
         charge_norm += q.abs();
         for axis in 0..3 {
             cell_dipole[axis] += q * r[axis];
+            charge_moment[axis] += q * r[axis];
         }
         if let Some(dipoles) = dipoles {
             let scale = dipole_scales.map_or(1.0, |s| s[i]);
             dipole_norm += scale.abs() * norm3(dipoles[i]);
             for axis in 0..3 {
                 cell_dipole[axis] += dipoles[i][axis];
+                kernel_dipole[axis] += scale * dipoles[i][axis];
             }
         }
         if let Some(quadrupoles) = quadrupoles {
@@ -449,7 +468,11 @@ fn stack_electrostatics_with_amplitudes(
             }
             let m_perp = dot(cell_dipole, n_hat);
             let transverse_dipole = scaled(n_hat, m_perp);
-            let depolarization_energy = 2.0 * std::f64::consts::PI * m_perp * m_perp / volume;
+            let (monopole, dipolar) = (dot(charge_moment, n_hat), dot(kernel_dipole, n_hat));
+            let depolarization_energy = 2.0 * std::f64::consts::PI / volume
+                * (monopole * monopole
+                    + 2.0 * amplitudes[0] * monopole * dipolar
+                    + amplitudes[1] * dipolar * dipolar);
 
             // In-plane reciprocal vectors: a_p·b_p = 2π, a_q·b_p = 0, both ⊥ n̂.
             let two_pi = 2.0 * std::f64::consts::PI;
@@ -485,6 +508,7 @@ fn stack_electrostatics_with_amplitudes(
                 cell_dipole,
                 transverse_dipole,
                 depolarization_energy,
+                vacuum_potential_step: 2.0 * two_pi * m_perp / area * dot(a_n, n_hat).signum(),
                 replica_bound_exponential: bound,
                 replica_bound_algebraic: 0.0,
                 vacuum_thickness: vacuum,
@@ -656,6 +680,7 @@ fn stack_electrostatics_with_amplitudes(
                 cell_dipole,
                 transverse_dipole,
                 depolarization_energy,
+                vacuum_potential_step: 0.0,
                 replica_bound_exponential: bound_exp,
                 replica_bound_algebraic: bound_alg,
                 vacuum_thickness: vacuum,
@@ -729,10 +754,11 @@ mod tests {
     }
 
     /// The Yeh–Berkowitz form: a charge pair separated along the normal gives
-    /// exactly 2π M_z²/V, and the gate refuses it as NotImplemented with the
-    /// The Ewald structure-factor route stage; the same pair rotated in-plane passes at a thick vacuum.
+    /// exactly 2π M_z²/V and a potential step 4π M_z/A; both the pair and the
+    /// one in the plane pass at a thick vacuum. Across a chain the same pair is
+    /// refused.
     #[test]
-    fn polar_slab_is_refused_with_the_p3_stage() {
+    fn a_polar_slab_passes_with_its_term_and_a_polar_chain_does_not() {
         let l = 10.0;
         let height = 40.0;
         let positions = [[0.0, 0.0, 0.0], [0.0, 0.0, 1.0]];
@@ -750,13 +776,51 @@ mod tests {
         let m_z = -0.3;
         let expected = 2.0 * std::f64::consts::PI * m_z * m_z / (l * l * height);
         assert!((est.depolarization_energy - expected).abs() < 1e-15);
+        let step = 4.0 * std::f64::consts::PI * m_z / (l * l);
+        assert!((est.vacuum_potential_step - step).abs() < 1e-15);
+        est.gate(DEFAULT_STACK_TOLERANCE)
+            .expect("polar slab at 40 bohr passes");
+        // Atomic dipoles count with the amplitudes and scales of the kernel in
+        // the energy, and as they are in the step.
+        let dipoles = [[0.0, 0.0, 0.2], [0.1, 0.0, -0.5]];
+        let multipoles = AesAtomicMultipoles {
+            charges: charges.to_vec(),
+            dipoles: dipoles.to_vec(),
+            quadrupoles: vec![[[0.0; 3]; 3]; 2],
+            damping: crate::formula::multipole::MultipoleDamping {
+                amplitude: [0.7, 0.4, 0.0, 0.0],
+                beta: [1.0; 4],
+            },
+            radii: vec![1.0; 2],
+            pair_radii: None,
+            dipole_kernel_scale: Some(vec![1.5, 0.8]),
+        };
+        let est = stack_electrostatics_for_state(
+            &slab_cell(l, height),
+            &positions,
+            &charges,
+            Some(&multipoles),
+        )
+        .unwrap();
+        let m_mu = 1.5 * 0.2 - 0.8 * 0.5;
+        let expected = 2.0 * std::f64::consts::PI / (l * l * height)
+            * (m_z * m_z + 2.0 * 0.7 * m_z * m_mu + 0.4 * m_mu * m_mu);
+        assert!((est.depolarization_energy - expected).abs() < 1e-15);
+        let step = 4.0 * std::f64::consts::PI * (m_z + 0.2 - 0.5) / (l * l);
+        assert!((est.vacuum_potential_step - step).abs() < 1e-15);
+
+        let across = [[0.0, 0.0, 0.0], [0.0, 0.0, 1.0]];
+        let est =
+            stack_electrostatics(&chain_cell(l, height), &across, &charges, None, None, None)
+                .unwrap();
+        assert_eq!(est.vacuum_potential_step, 0.0);
         match est.gate(DEFAULT_STACK_TOLERANCE) {
             Err(GxtbError::NotImplemented { stage, feature }) => {
                 assert!(
                     stage.starts_with("the Ewald structure-factor route"),
                     "{stage}"
                 );
-                assert!(feature.contains("POLAR"), "{feature}");
+                assert!(feature.contains("POLAR chain"), "{feature}");
             }
             other => panic!("expected NotImplemented, got {other:?}"),
         }

@@ -712,7 +712,7 @@ fn moment_family(
 ///
 /// - real ANTISYMMETRIC (`θ` and `R_μν` are antisymmetric, `H0` and `m` are
 ///   symmetric);
-/// - identically zero on every SAME-CENTRE block (`R_μν = 0` kills both legs),
+/// - identically zero on every SAME-CENTRE block (`R_μν = 0` removes both legs),
 ///   so — exactly like [`london_overlap_first_derivative`] — an atom has no
 ///   `H0` response to `B` at all;
 /// - gated against the Richardson finite difference of the FULL-phase `H0(B)`

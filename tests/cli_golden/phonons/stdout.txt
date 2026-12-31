@@ -6,7 +6,7 @@ phonons: q = ( 0.000,  0.000,  0.000)    -744.70     -0.00      0.00      0.00  
 phonons: table written to phonons_grid.dat
 
 phonons band: Gonze–Lee split interpolation, Z source = isotropic Mulliken charges (model-external approximation, static only), mode = approx-mulliken (D^NA(q̂) added at Γ), Λ = 0.5195 bohr⁻¹
-phonons band: Z ASR projection removed 2.220e-16 e (the Born-charge ASR projection: an unprojected Z would inject a fake acoustic non-analyticity)
+phonons band: Z ASR projection removed 2.220e-16 e (the Born-charge ASR projection: an unprojected Z would inject an artificial acoustic non-analyticity)
 phonons band: Z[0] diag = (+0.0000, +0.0000, +0.0000) e
 phonons band: Z[1] diag = (-0.0000, -0.0000, -0.0000) e
 phonons band: dipole model explains 0.000 of the off-site force constants (R^2; 1 = the tail IS dipolar, 0 = the kernel explains none of it)

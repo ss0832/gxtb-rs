@@ -3,7 +3,7 @@
 //! Molecular electric-dipole absorption, including thermal and Herzberg–Teller terms.
 
 use super::{
-    build_atoms, capture_solver_warnings, merge_warnings, molecular_setup, set_solve_report,
+    build_atoms, capture_solver_warnings, merge_warnings, property_setup, set_solve_report,
     to_py_err,
 };
 use crate::vibronic::{VibronicAbsorptionOptions, molecular_vibronic_absorption};
@@ -15,7 +15,7 @@ use pyo3::{
 };
 
 #[pyfunction]
-#[pyo3(signature=(numbers,positions,positions_excited,origin_cm,*,state=1,excited_state=None,n_states=1,td_method="tda",td_triplet=false,temperature_kelvin=0.0,herzberg_teller=false,initial_quanta_per_mode=4,initial_total_quanta=6,final_quanta_per_mode=4,final_total_quanta=6,minimum_frequency_cm=None,grid_cm=None,broadening_cm=100.0,charge=0,uhf=0,params=None,scf_max_cycles=None,scf_energy_tol=None,scf_density_tol=None,scf_residual_tol=None,mixer=None,etemp=None,solvent=None,solvent_params=None))]
+#[pyo3(signature=(numbers,positions,positions_excited,origin_cm,*,state=1,excited_state=None,n_states=1,td_method="tda",td_triplet=false,temperature_kelvin=0.0,herzberg_teller=false,initial_quanta_per_mode=4,initial_total_quanta=6,final_quanta_per_mode=4,final_total_quanta=6,minimum_frequency_cm=None,grid_cm=None,broadening_cm=100.0,charge=0,uhf=0,params=None,scf_max_cycles=None,scf_energy_tol=None,scf_density_tol=None,scf_residual_tol=None,mixer=None,etemp=None,solvent=None,solvent_params=None, cpcmx=None, cpcmx_mode=None, keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn vibronic_absorption<'py>(
     py: Python<'py>,
@@ -48,6 +48,11 @@ pub(super) fn vibronic_absorption<'py>(
     etemp: Option<f64>,
     solvent: Option<String>,
     solvent_params: Option<String>,
+    cpcmx: Option<String>,
+    cpcmx_mode: Option<String>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     let final_state = excited_state.unwrap_or(state);
     if state == 0 || final_state == 0 || state.max(final_state) > n_states {
@@ -60,7 +65,7 @@ pub(super) fn vibronic_absorption<'py>(
         "rpa" => crate::TdMethod::Rpa,
         _ => return Err(PyValueError::new_err("td_method must be tda or rpa")),
     };
-    let (calc, ground, mut scf) = molecular_setup(
+    let (calc, ground, mut scf) = property_setup(
         &numbers,
         &positions,
         charge,
@@ -75,6 +80,12 @@ pub(super) fn vibronic_absorption<'py>(
         etemp,
         solvent,
         solvent_params,
+        cpcmx,
+        cpcmx_mode,
+        Some("vibronic_absorption"),
+        keep_degenerate_state,
+        saddle_check.clone(),
+        descend_saddle,
     )?;
     let excited = crate::Molecule::with_charge_and_multiplicity(
         build_atoms(&numbers, &positions_excited)?,

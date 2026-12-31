@@ -102,6 +102,7 @@ pub(crate) mod metric_transport;
 pub(crate) mod orthogonal_interpolation;
 pub mod perturbation_supercell;
 pub mod phased;
+pub mod quantum_metric;
 pub mod report;
 pub mod solve_q;
 pub mod thermodynamic;

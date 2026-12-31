@@ -277,7 +277,7 @@ fn every_periodic_class_matches_the_reconverged_finite_difference() {
 /// double-counted the home cell in BOTH the energy and the adjoint would agree
 /// with it. Here the reference is a different assembly entirely.
 ///
-/// **The limit is not a zero at any finite box, and the gate does not pretend
+/// **The limit is not a zero at any finite box, and the gate does not claim it
 /// it is.** The periodic γ₂ is an Ewald long-range sum plus a short-range
 /// difference, τ₃ and the repulsion are image sums, and the MFX γ is a softmin
 /// image blend: at any finite edge the CONVERGED DENSITY itself differs from

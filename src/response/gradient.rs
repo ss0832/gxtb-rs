@@ -110,6 +110,7 @@ use crate::integrals::{GeneratedScfOptions, GeneratedScfState};
 use crate::matrix::Matrix;
 use crate::molecule::Molecule;
 
+use super::excited_geometry::{LagrangianDirections, LagrangianFunctional, spin_split_state};
 use super::kernel::{apply_singlet_kernel, apply_triplet_kernel, split_symmetric_antisymmetric};
 use super::solver::{self, Amplitude, Density, ResponseReport, ResponseSystem};
 use super::tda::OvSpace;
@@ -152,51 +153,13 @@ pub struct ExcitedStateGradient {
     pub warnings: Vec<String>,
 }
 
-/// The periodic analytic excited-state GRADIENT — DEFERRED (the excited-state Hessian).
-///
-/// Public so the CLI and the Python module return this typed refusal rather
-/// than each carrying its own string: design §11c puts the judgement in a
-/// library-side type so every surface inherits the same diagnostic. Before
-/// the library had no guard at all and returned a NUMBER for a
-/// periodic cell, while the two surfaces refused — so a Rust caller got a
-/// silently wrong answer that no surface user could reproduce.
-///
-/// # What is wrong with the number it used to return
-///
-/// Two independent things, either of which is fatal:
-///
-/// * the streamed `F_R` contraction the gradient stands on
-///   (`hessian::fock_geometry::analytic_fock_geometry_contractions`, private)
-///   skips the periodic AES `F_R` terms (`include_aes_sector = false`) and
-///   adds the MOLECULAR home-cell AES instead. MEASURED against
-///   the materialized route: 3.3e-2 relative under PBC, against 6.6e-15
-///   molecular. (The materialized periodic AES terms it skips are analytic
-///   since the periodic AES F_R ledger item closed; the streamed route has no periodic AES sector.)
-/// * `response::kernel_geometry` (private) has no periodic branch at all, so
-///   the kernel leg is the molecular one evaluated on a cell —
-///   [`crate::response::excited_hessian`]'s own refusal already says this in
-///   as many words for the excited-state Hessian.
-pub fn periodic_excited_gradient_deferral() -> GxtbError {
-    GxtbError::NotImplemented {
-        feature: "the analytic excited-state GRADIENT of a periodic cell: the streamed F_R \
-                  contraction skips the periodic AES terms and adds the molecular home-cell \
-                  AES instead (measured 3.3e-2 relative against the materialized route), and \
-                  response::kernel_geometry has no periodic branch at \
-                  all. Periodic TD itself works and reports vertical excitation energies with \
-                  velocity-gauge oscillator strengths"
-            .to_string(),
-        stage: "the excited-state Hessian (design §13 excited-state derivatives; the periodic gradient leg)".to_string(),
-    }
-}
-
 /// Run SCF + TD + Z-vector and return the analytic gradient of excited state
 /// `state_index` (0-based) together with the TD spectrum.
 ///
 /// Covers the closed-shell singlet AND triplet TDA/RPA sectors and the
-/// open-shell UHF-TDA and UHF-RPA sectors, MOLECULAR only. The typed
-/// refusals are the PERIODIC gradient
-/// ([`periodic_excited_gradient_deferral`]) and the antisym-exchange
-/// research flag.
+/// open-shell UHF-TDA and UHF-RPA sectors, on a molecule and on a periodic
+/// cell (the Γ point of the cell it is given; a k mesh is the supercell that
+/// carries it). The antisym-exchange research flag has no gradient.
 pub fn excited_state_gradient(
     calculator: &GxtbCalculator,
     molecule: &Molecule,
@@ -210,6 +173,16 @@ pub fn excited_state_gradient(
 pub(super) type TransitionSelector<'a> =
     dyn FnMut(&GeneratedScfState, Vec<Vec<Matrix>>) -> Result<usize> + 'a;
 
+/// Whether the geometry contractions come from [`LagrangianFunctional`]: in a
+/// cell, where the streamed ones see home-image pairs only.
+fn reads_the_functional(molecule: &Molecule) -> bool {
+    #[cfg(test)]
+    if tests::MOLECULES_READ_THE_FUNCTIONAL.get() {
+        return true;
+    }
+    molecule.cell().is_some()
+}
+
 /// Choose one physical root before constructing its stationary gradient.
 pub(super) fn solve_excited_state_gradient(
     calculator: &GxtbCalculator,
@@ -219,20 +192,35 @@ pub(super) fn solve_excited_state_gradient(
     default_index: usize,
     selector: Option<&mut TransitionSelector<'_>>,
 ) -> Result<(TdResult, ExcitedStateGradient)> {
-    if molecule.cell().is_some() {
-        return Err(periodic_excited_gradient_deferral());
-    }
     if td.include_antisym_exchange {
         return Err(GxtbError::InvalidInput(
             "excited_state_gradient: the antisym-exchange research flag has no gradient"
                 .to_string(),
         ));
     }
-    let mut options = scf_options.clone();
+    let mut options = crate::nn::path::fitted(scf_options, molecule)?;
     options.include_derivative_buffers = true;
     let mut generated = calculator.generate_scf_state(molecule, options.clone())?;
     let unrestricted = generated.electronic_state.alpha_density.is_some();
-    let ground = calculator.calculate(molecule, &generated.electronic_state)?;
+    let mut ground = calculator.calculate(molecule, &generated.electronic_state)?;
+    // The reference surface is the total one. The transition stays on the
+    // conductor density that the response solves are built on.
+    if crate::solvation::cpcmx_post::requested(&options) {
+        let correction = crate::solvation::cpcmx_post::correction(
+            calculator,
+            molecule,
+            &options,
+            &mut generated,
+            false,
+            &ResponseSolverConfig::default(),
+        )?;
+        ground.energy.solvation += correction.energy;
+        for (total, extra) in ground.gradient.iter_mut().zip(correction.gradient) {
+            for (total, extra) in total.iter_mut().zip(extra) {
+                *total += extra;
+            }
+        }
+    }
     let (td_result, state_index) = if let Some(select) = selector {
         let (result, transitions) =
             super::excitations_with_ao_transitions(&mut generated, &options, td)?;
@@ -468,16 +456,14 @@ pub(crate) fn excited_lagrangian(
         let state = &generated.electronic_state;
         match spin {
             TdSpin::Singlet => {
-                apply_singlet_kernel(state, &mut generated.scc_potential, options, &d_sym, false)?
+                apply_singlet_kernel(state, &mut generated.scc_potential, options, &d_sym)?
             }
             // The W-spin leg is INSIDE `apply_triplet_kernel` whenever
             // `potential.spin_coupling` is `Some`; on a multiplicity-1 SCF
             // state that table is absent today (`integrals::cycle_build`
             // builds it only for an open-shell molecule), so the closed-shell
             // triplet runs on same-spin exchange alone until that is fixed.
-            TdSpin::Triplet => {
-                apply_triplet_kernel(state, &generated.scc_potential, &d_sym, false)?
-            }
+            TdSpin::Triplet => apply_triplet_kernel(state, &generated.scc_potential, &d_sym)?,
         }
     };
     let k_oo = c_occ.transpose().mul(&k_hat)?.mul(&c_occ)?;
@@ -643,6 +629,7 @@ fn excitation_gradient_from_state(
     property_amplitudes: &[f64],
     solver_config: &ResponseSolverConfig,
 ) -> Result<(Vec<[f64; 3]>, ResponseReport)> {
+    options.refuse_moving_shifts("the gradient of an excited state")?;
     let timing = crate::diagnostics::flag("DIAG_TD_TIMING");
     let mut lap = std::time::Instant::now();
     macro_rules! lap {
@@ -673,6 +660,36 @@ fn excitation_gradient_from_state(
     // 2·Sym(C_v Z C_oᵀ) — the Z contraction density for F_R.
     let z_contract = z_sym.scaled(2.0);
     lap!("Lagrangian pieces (K_hat, K_t, g2, Z-vector, W)");
+    if reads_the_functional(molecule) {
+        // The streamed F_R contraction and `kernel_geometry` walk home-image
+        // pairs; a cell reads every contraction from the frozen functional.
+        let mut y = t_ao;
+        y.add_assign(&z_contract)?;
+        let split;
+        let (state, directions) = match spin {
+            TdSpin::Singlet => (
+                &*generated,
+                LagrangianDirections::Singlet { y: &y, d: &d_sym },
+            ),
+            TdSpin::Triplet => {
+                split = spin_split_state(generated, &density);
+                (&split, LagrangianDirections::Triplet { y: &y, d: &d_sym })
+            }
+        };
+        let gradient = LagrangianFunctional::new(
+            calculator,
+            molecule,
+            options,
+            state,
+            &density,
+            w_ao,
+            &directions,
+        )?
+        .gradient()?;
+        lap!("frozen functional contractions");
+        let _ = lap;
+        return Ok((atom_rows(&gradient), report));
+    }
     // Geometry contractions. ⟨T + 2Sym(CẐCᵀ), F_R,a⟩ is STREAMED (per
     // coordinate, no O(3N·nao²) F_R buffer; AES via the scalar fast path).
     let mut relaxed = t_ao.clone();
@@ -734,6 +751,10 @@ fn excitation_gradient_from_state(
     lap!("assembly");
     let _ = lap;
     Ok((gradient, report))
+}
+
+fn atom_rows(flat: &[f64]) -> Vec<[f64; 3]> {
+    flat.chunks_exact(3).map(|g| [g[0], g[1], g[2]]).collect()
 }
 
 fn frobenius(a: &Matrix, b: &Matrix) -> f64 {
@@ -822,7 +843,8 @@ struct SpinBlocks {
 ///
 /// `dω/dR_a = coupling[a] + fock[a] + pulay[a]`, where
 /// `fock[a] = Σ_σ ⟨Y^σ, F^σ_{R,a}⟩` with `Y^σ = T^σ + 2 Z^σ_s` and
-/// `pulay[a] = −Σ_σ ⟨W^σ, S_{R,a}⟩`.
+/// `pulay[a] = −Σ_σ ⟨W^σ, S_{R,a}⟩`. A periodic cell evaluates the three as
+/// one derivative of the frozen functional and reports their sum in `fock`.
 pub struct UhfExcitedGradientPieces {
     /// `c_R[a]`: the spin-coupling geometry gradient at `(P, D)`.
     pub coupling: Vec<f64>,
@@ -892,6 +914,7 @@ pub(crate) fn uhf_excitation_gradient_pieces_from_state(
     property_amplitudes: &[f64],
     solver_config: &ResponseSolverConfig,
 ) -> Result<UhfExcitedGradientPieces> {
+    options.refuse_moving_shifts("the gradient of an excited state")?;
     crate::hessian::cpscf::refuse_smeared_reference(
         &generated.electronic_state,
         "the open-shell excited-state / Z-vector response",
@@ -1191,17 +1214,6 @@ pub(crate) fn uhf_excitation_gradient_pieces_from_state(
     // Every kernel cache is warm; from here the state is read-only (and must
     // be, to be shared across the rayon coordinate loop).
     let generated = &*generated;
-    let coupling_gradient = super::kernel_geometry::spin_coupling_geometry_gradient(
-        calculator,
-        molecule,
-        options,
-        generated,
-        reference.densities(),
-        SpinDensities {
-            alpha: &blocks[0].d_sym,
-            beta: &blocks[1].d_sym,
-        },
-    )?;
     let relaxed: Vec<Matrix> = blocks
         .iter()
         .zip(z_contract.iter())
@@ -1211,41 +1223,78 @@ pub(crate) fn uhf_excitation_gradient_pieces_from_state(
             Ok(relaxed)
         })
         .collect::<Result<Vec<Matrix>>>()?;
-    let overlap_derivatives = generated
-        .electronic_state
-        .overlap_derivatives
-        .as_ref()
-        .ok_or_else(|| missing("overlap derivatives"))?;
+    let (coupling, fock, pulay): (Vec<f64>, Vec<f64>, Vec<f64>) = if reads_the_functional(molecule) {
+        // `kernel_geometry` walks home-image pairs; a cell reads every
+        // contraction from the frozen functional.
+        let mut density = reference.alpha_density.clone();
+        density.add_assign(&reference.beta_density)?;
+        let mut weighted = w_ao[0].clone();
+        weighted.add_assign(&w_ao[1])?;
+        let directions = LagrangianDirections::Unrestricted {
+            y: [&relaxed[0], &relaxed[1]],
+            d: [&blocks[0].d_sym, &blocks[1].d_sym],
+        };
+        let gradient = LagrangianFunctional::new(
+            calculator,
+            molecule,
+            options,
+            generated,
+            &density,
+            weighted,
+            &directions,
+        )?
+        .gradient()?;
+        let zero = vec![0.0; gradient.len()];
+        (zero.clone(), gradient, zero)
+    } else {
+        use rayon::prelude::*;
+        let coupling = super::kernel_geometry::spin_coupling_geometry_gradient(
+            calculator,
+            molecule,
+            options,
+            generated,
+            reference.densities(),
+            SpinDensities {
+                alpha: &blocks[0].d_sym,
+                beta: &blocks[1].d_sym,
+            },
+        )?;
+        let overlap_derivatives = generated
+            .electronic_state
+            .overlap_derivatives
+            .as_ref()
+            .ok_or_else(|| missing("overlap derivatives"))?;
 
-    use rayon::prelude::*;
-    let nat = molecule.len();
-    let per_coordinate: Vec<(f64, f64)> = (0..3 * nat)
-        .into_par_iter()
-        .map(|coordinate| -> Result<(f64, f64)> {
-            let (f_r_alpha, f_r_beta) = analytic_spin_fock_geometry_derivatives(
-                calculator,
-                molecule,
-                options,
-                generated,
-                &reference.alpha_density,
-                &reference.beta_density,
-                coordinate,
-            )?;
-            let f_r = [f_r_alpha, f_r_beta];
-            let ds = &overlap_derivatives[coordinate];
-            let mut fock = 0.0;
-            let mut pulay = 0.0;
-            for s in 0..2 {
-                fock += frobenius(&relaxed[s], &f_r[s]);
-                pulay -= frobenius(&w_ao[s], ds);
-            }
-            Ok((fock, pulay))
-        })
-        .collect::<Result<Vec<(f64, f64)>>>()?;
-    let (fock, pulay): (Vec<f64>, Vec<f64>) = per_coordinate.into_iter().unzip();
+        let nat = molecule.len();
+        let per_coordinate: Vec<(f64, f64)> = (0..3 * nat)
+            .into_par_iter()
+            .map(|coordinate| -> Result<(f64, f64)> {
+                let (f_r_alpha, f_r_beta) = analytic_spin_fock_geometry_derivatives(
+                    calculator,
+                    molecule,
+                    options,
+                    generated,
+                    &reference.alpha_density,
+                    &reference.beta_density,
+                    coordinate,
+                )?;
+                let f_r = [f_r_alpha, f_r_beta];
+                let ds = &overlap_derivatives[coordinate];
+                let mut fock = 0.0;
+                let mut pulay = 0.0;
+                for s in 0..2 {
+                    fock += frobenius(&relaxed[s], &f_r[s]);
+                    pulay -= frobenius(&w_ao[s], ds);
+                }
+                Ok((fock, pulay))
+            })
+            .collect::<Result<Vec<(f64, f64)>>>()?;
+        let (fock, pulay): (Vec<f64>, Vec<f64>) = per_coordinate.into_iter().unzip();
+        (coupling, fock, pulay)
+    };
     let t_ao: Vec<Matrix> = blocks.iter().map(|block| block.t_ao.clone()).collect();
     Ok(UhfExcitedGradientPieces {
-        coupling: coupling_gradient,
+        coupling,
         fock,
         pulay,
         y_ao: relaxed,
@@ -1372,8 +1421,7 @@ mod tests {
             .unwrap();
         let k_hat = {
             let state = &generated.electronic_state;
-            apply_singlet_kernel(state, &mut generated.scc_potential, &options, &d_sym, false)
-                .unwrap()
+            apply_singlet_kernel(state, &mut generated.scc_potential, &options, &d_sym).unwrap()
         };
         let k_oo = c_occ.transpose().mul(&k_hat).unwrap().mul(&c_occ).unwrap();
         let k_vv = c_virt
@@ -1745,44 +1793,59 @@ mod tests {
         );
     }
 
-    /// The LIBRARY refuses a periodic excited-state gradient, by name.
-    ///
-    /// Until it returned a NUMBER: the CLI and Python each refused
-    /// with their own string, so only a Rust caller could reach the wrong
-    /// answer, and the entry point's rustdoc said the remaining refusals were
-    /// the open-shell RPA gradient and a research flag. An audit measured the
-    /// route it stands on at 3.3e-2 relative from the materialized one under
-    /// PBC (molecular: 6.6e-15). Both guards are BEFORE any SCF, so this test
-    /// costs nothing.
+    thread_local! {
+        /// Sends a molecule through the route of a cell.
+        pub(super) static MOLECULES_READ_THE_FUNCTIONAL: std::cell::Cell<bool> =
+            const { std::cell::Cell::new(false) };
+    }
+
+    /// A cell takes the gradient from [`LagrangianFunctional`], a molecule from
+    /// the streamed contractions. On a molecule both evaluate the same
+    /// functional, so they must agree on every track.
     #[test]
-    fn a_periodic_cell_is_refused_before_any_scf() {
+    fn the_frozen_functional_reproduces_the_molecular_gradient() {
         let calculator = parameters();
-        let crystal = water().with_cell(
-            crate::periodic::Lattice::new([[12.0, 0.0, 0.0], [0.0, 12.5, 0.0], [0.0, 0.0, 13.0]])
-                .expect("cell"),
-        );
-        let options = GeneratedScfOptions::default();
-        let td = TdOptions {
-            n_states: 1,
-            ..TdOptions::default()
+        let options = GeneratedScfOptions {
+            include_derivative_buffers: true,
+            ..GeneratedScfOptions::default()
         };
-        let refused = excited_state_gradient(&calculator, &crystal, &options, &td, 0);
-        let Err(GxtbError::NotImplemented { stage, feature }) = &refused else {
-            panic!("a periodic excited-state gradient must be a typed refusal, got {refused:?}");
-        };
-        assert!(
-            stage.starts_with("the excited-state Hessian"),
-            "the refusal must name the stage that owns it, got {stage:?}"
-        );
-        assert!(
-            feature.contains("the periodic AES F_R") || feature.contains("kernel_geometry"),
-            "the refusal must say WHAT is wrong, not merely that it is: {feature}"
-        );
-        // The route underneath (`analytic_fock_geometry_contractions`) carries
-        // its own cell guard for the same measurement, so a caller that
-        // reaches it another way is not silently answered either; exercising
-        // that one needs a converged state, which this refusal-only gate
-        // deliberately does not pay for.
+        let radical = Molecule::with_charge_and_multiplicity(water().atoms().to_vec(), 1, 2)
+            .expect("the water cation");
+        for (label, molecule, spin, method) in [
+            ("TDA singlet", water(), TdSpin::Singlet, TdMethod::Tda),
+            ("RPA singlet", water(), TdSpin::Singlet, TdMethod::Rpa),
+            ("RPA triplet", water(), TdSpin::Triplet, TdMethod::Rpa),
+            ("cation RPA", radical, TdSpin::Singlet, TdMethod::Rpa),
+        ] {
+            let td = TdOptions {
+                n_states: 2,
+                spin,
+                method,
+                ..TdOptions::default()
+            };
+            let gradient = || {
+                excited_state_gradient(&calculator, &molecule, &options, &td, 0)
+                    .expect("gradient")
+                    .1
+            };
+            let shipped = gradient();
+            MOLECULES_READ_THE_FUNCTIONAL.set(true);
+            let functional = gradient();
+            MOLECULES_READ_THE_FUNCTIONAL.set(false);
+            let scale = shipped
+                .excitation_gradient
+                .iter()
+                .flatten()
+                .fold(0.0_f64, |top, value| top.max(value.abs()));
+            let worst = shipped
+                .excitation_gradient
+                .iter()
+                .flatten()
+                .zip(functional.excitation_gradient.iter().flatten())
+                .fold(0.0_f64, |top, (a, b)| top.max((a - b).abs()));
+            eprintln!("{label}: |functional - shipped| = {worst:.2e} on {scale:.2e}");
+            assert!(scale > 1.0e-3 && worst < 1.0e-10, "{label}: {worst:e} on {scale:e}");
+        }
     }
 
     fn water() -> Molecule {
@@ -2008,6 +2071,7 @@ mod tests {
                     &beta_space,
                     &half,
                     &half,
+                    None,
                     &flat,
                 )
                 .expect("uhf sigma")
@@ -2477,8 +2541,7 @@ mod tests {
             let (d_sym, _) = split_symmetric_antisymmetric(&d_tilde);
             let k_hat = {
                 let state = &generated.electronic_state;
-                apply_singlet_kernel(state, &mut generated.scc_potential, &options, &d_sym, false)
-                    .unwrap()
+                apply_singlet_kernel(state, &mut generated.scc_potential, &options, &d_sym).unwrap()
             };
             let k_oo = c_occ.transpose().mul(&k_hat).unwrap().mul(&c_occ).unwrap();
             let k_vv = c_virt

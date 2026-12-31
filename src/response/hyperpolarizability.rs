@@ -312,27 +312,6 @@ pub(super) fn require_fixed_basis_for_nonlinear_response(
     Ok(())
 }
 
-pub(super) fn require_cpcmx_electric_response(
-    scf_options: &GeneratedScfOptions,
-    observable: &str,
-) -> Result<()> {
-    if scf_options
-        .solvation
-        .as_ref()
-        .and_then(|request| request.cpcmx.as_ref())
-        .is_some_and(|cpcmx| cpcmx.mode == crate::solvation::cpcmx::CpcmxMode::PostScf)
-    {
-        return Err(GxtbError::NotImplemented {
-            feature: format!(
-                "the {observable} of the total post-SCF CPCM-X energy, including the \
-                 additive restoring free energy on the conductor density"
-            ),
-            stage: "post-SCF CPCM-X electric response".into(),
-        });
-    }
-    Ok(())
-}
-
 /// The ONE typed deferral both `β` entry points refuse a periodic cell with.
 ///
 /// `β` under PBC needs `U^{(FF)}` on the k stack: The periodic electric-field response landed the `d/dk`
@@ -427,7 +406,9 @@ pub fn analytic_hyperpolarizability_with_options(
     beta_options: &BetaOptions,
 ) -> Result<Hyperpolarizability> {
     analytic_beta_applies(molecule, options)?;
+    let options = &crate::nn::path::fitted(options, molecule)?;
     let mut generated = calculator.generate_scf_state(molecule, options.clone())?;
+    crate::response::degenerate_shell::warn_derivatives(&generated, "first hyperpolarizability");
     if crate::solvation::cpcmx_post::requested(options) {
         return static_post_scf_beta_from_state(&mut generated, options, beta_options);
     }
@@ -840,7 +821,6 @@ pub fn field_difference_hyperpolarizability(
             "hyperpolarizability field step must be positive, got {field_step}"
         )));
     }
-    require_cpcmx_electric_response(scf_options, "first hyperpolarizability")?;
 
     // A tighter SCF than the default: β differences two polarizabilities whose
     // difference is small, so the SCF's convergence noise must sit well below
@@ -858,7 +838,7 @@ pub fn field_difference_hyperpolarizability(
     let mut iterations = 0usize;
     let mut warnings = Vec::new();
     let (tensor, resolution) = beta_from_field_samples(base_field, field_step, |field| {
-        let mut shifted = options.clone();
+        let mut shifted = crate::nn::path::fitted(&options, molecule)?;
         shifted.electric_field = Some(field);
         let mut generated = calculator.generate_scf_state(molecule, shifted.clone())?;
         let polarizability = static_polarizability_from_state(&mut generated, &shifted)?;

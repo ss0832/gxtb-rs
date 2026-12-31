@@ -4,6 +4,7 @@
 
 use super::{
     MolecularGksHessian, MolecularGksResult, TotalSpinAnalysis, invalid, nuclear, stationary_point,
+    stationary_stress,
 };
 use crate::calculator::GxtbCalculator;
 use crate::error::Result;
@@ -39,6 +40,8 @@ pub struct PeriodicGksResult {
     pub supercell: MolecularGksResult,
     /// Cartesian gradient per primitive cell, in Hartree per bohr.
     pub gradient: Option<Vec<[f64; 3]>>,
+    /// Stress tensor `σ = (1/V) dA/dε`, in Hartree per cubic bohr.
+    pub stress: Option<[[f64; 3]; 3]>,
     /// Cartesian Hessian per primitive cell, in Hartree per bohr squared.
     pub hessian: Option<Matrix>,
     /// Maximum orbital response residual of the supercell solve.
@@ -92,6 +95,52 @@ pub fn periodic_gks(
     site_rotations: Option<&[SpinRotation]>,
     soc_model: Option<&ZetaModel>,
 ) -> Result<PeriodicGksResult> {
+    evaluate(
+        calculator,
+        primitive,
+        options,
+        order,
+        false,
+        site_rotations,
+        soc_model,
+    )
+}
+
+/// [`periodic_gks`] with the analytic stress tensor of the free energy at
+/// fixed electron count and temperature. Atoms and lattice vectors follow the
+/// strain, as in the collinear stress.
+///
+/// # Errors
+/// As [`periodic_gks`], and NN parameter shifts, which the analytic stress
+/// does not read.
+pub fn periodic_gks_with_stress(
+    calculator: &GxtbCalculator,
+    primitive: &Molecule,
+    options: GeneratedScfOptions,
+    order: GksDerivativeOrder,
+    site_rotations: Option<&[SpinRotation]>,
+    soc_model: Option<&ZetaModel>,
+) -> Result<PeriodicGksResult> {
+    evaluate(
+        calculator,
+        primitive,
+        options,
+        order,
+        true,
+        site_rotations,
+        soc_model,
+    )
+}
+
+fn evaluate(
+    calculator: &GxtbCalculator,
+    primitive: &Molecule,
+    options: GeneratedScfOptions,
+    order: GksDerivativeOrder,
+    stress: bool,
+    site_rotations: Option<&[SpinRotation]>,
+    soc_model: Option<&ZetaModel>,
+) -> Result<PeriodicGksResult> {
     let PeriodicInput {
         axes,
         grid,
@@ -117,6 +166,9 @@ pub fn periodic_gks(
         replicas,
         supercell: reference,
         gradient: None,
+        stress: stress
+            .then(|| stationary_stress(calculator, &torus, &point))
+            .transpose()?,
         hessian: None,
         response_residual: None,
         spin_rotation_nullity: None,

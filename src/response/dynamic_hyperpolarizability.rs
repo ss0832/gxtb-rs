@@ -138,7 +138,7 @@ use crate::response::polarizability::field_coupling_operators;
 use crate::response::second_hyperpolarizability::analytic_second_hyperpolarizability_scope;
 use crate::response::second_order::{
     FirstOrderLeg, SignedFirstOrder, SignedPair, frozen_pair_objects,
-    second_order_pair_response_at_frequency, signed_second_order_multiplier,
+    second_order_pair_response_time_odd, signed_second_order_multiplier,
 };
 use crate::response::solver::{Amplitude, Density, ResponseSystem, solve};
 use crate::response::solver_config::ResponseSolverConfig;
@@ -403,6 +403,13 @@ pub struct DynamicGammaOptions {
     /// Positive adiabatic line width in Hartree per incident field.
     /// None selects the undamped off-resonant equations.
     pub damping: Option<f64>,
+    /// Include the time-odd exchange kernel
+    /// (`DynamicPolarizabilityOptions::time_odd_exchange`): every leg and
+    /// pair solves with `(A−B) = Δ + K⁻`, the antisymmetric Focks enter the
+    /// second-order equations and multipliers, and the `2n+2` table gains the
+    /// odd energy's terms (`response::time_odd_exchange`). `false` (the
+    /// default) keeps the real-symmetric extension `E(Sym P)`.
+    pub time_odd_exchange: bool,
 }
 
 impl DynamicGammaOptions {
@@ -430,6 +437,7 @@ impl Default for DynamicGammaOptions {
             assembly: AssemblyOptions::default(),
             near_resonance_window: DynamicPolarizabilityOptions::default().near_resonance_window,
             damping: None,
+            time_odd_exchange: false,
         }
     }
 }
@@ -768,13 +776,8 @@ pub fn dynamic_second_hyperpolarizability(
     frequencies.validate()?;
     // Ahead of the SCF: an inadmissible request must cost nothing.
     options.validate()?;
-    if crate::solvation::cpcmx_post::requested(scf_options) {
-        crate::solvation::cpcmx_post::electric::require_undamped_static(
-            frequencies.is_static(),
-            options.damping,
-        )?;
-    }
     analytic_second_hyperpolarizability_scope(molecule, scf_options)?;
+    let scf_options = &crate::nn::path::fitted(scf_options, molecule)?;
     let mut generated = calculator.generate_scf_state(molecule, scf_options.clone())?;
     dynamic_gamma_from_state(&mut generated, scf_options, frequencies, options)
 }
@@ -830,6 +833,61 @@ pub fn dynamic_gamma_from_state(
         "third",
     )?;
     let post = crate::solvation::cpcmx_post::requested(options_scf);
+    if options.time_odd_exchange {
+        crate::response::time_odd_exchange::refuse_unsupported(
+            generated,
+            "the frequency-dependent second hyperpolarizability",
+            false,
+            post,
+            options.damping,
+        )?;
+    }
+    if post
+        && crate::solvation::cpcmx_post::electric::is_driven(
+            frequencies.is_static(),
+            options.damping,
+        )
+    {
+        use crate::solvation::cpcmx_post::electric;
+        let conductor = electric::conductor_options(options_scf);
+        let mut result = dynamic_gamma_from_state(generated, &conductor, frequencies, options)?;
+        let correction = electric::driven_corrections(
+            generated,
+            options_scf,
+            &[&frequencies.input],
+            options.damping,
+            &options.solver,
+        )?
+        .remove(0);
+        correction
+            .status
+            .check("post-SCF CPCM-X quasi-energy response", &options.assembly)?;
+        for (index, value) in correction.values.iter().enumerate() {
+            result.tensor[index / 27][index / 9 % 3][index / 3 % 3][index % 3] += value.re;
+            if let Some(imaginary) = result.tensor_imaginary.as_mut() {
+                imaginary[index / 27][index / 9 % 3][index / 3 % 3][index % 3] += value.im;
+            }
+        }
+        let values: Vec<faer::c64> = (0..correction.values.len())
+            .map(|index| {
+                faer::c64::new(
+                    result.tensor[index / 27][index / 9 % 3][index / 3 % 3][index % 3],
+                    result
+                        .tensor_imaginary
+                        .map_or(0.0, |imaginary| imaginary[index / 27][index / 9 % 3][index / 3 % 3][index % 3]),
+                )
+            })
+            .collect();
+        let symmetry = damped::symmetry(&values, &frequencies.leg_frequencies());
+        result.kleinman_dispersion = symmetry.dispersion;
+        result.intrinsic_asymmetry = symmetry.intrinsic;
+        result.overall_permutation_residual = symmetry.overall;
+        result.converged &= correction.status.converged;
+        result.max_cg_residual = result.max_cg_residual.max(correction.status.max_residual);
+        result.solve_count += correction.count;
+        result.warnings.push(electric::DRIVEN_NOTE.into());
+        return Ok(result);
+    }
     let equilibrium = frequencies.is_static()
         && options.damping.is_none()
         && generated
@@ -838,12 +896,6 @@ pub fn dynamic_gamma_from_state(
             .is_some_and(|kt| kt > 0.0);
     if post || equilibrium {
         use crate::response::second_hyperpolarizability::{GammaOptions, static_gamma_from_state};
-        if post {
-            crate::solvation::cpcmx_post::electric::require_undamped_static(
-                frequencies.is_static(),
-                options.damping,
-            )?;
-        }
         analytic_second_hyperpolarizability_scope(&generated.scc_potential.molecule, options_scf)?;
         let static_options = GammaOptions {
             solver: options.solver,
@@ -908,6 +960,12 @@ pub fn dynamic_gamma_from_state(
         };
         let omega_1 = if thermal {
             crate::response::dynamic_polarizability::ensemble::lowest_excitation(
+                generated,
+                options_scf,
+                &dynamic,
+            )?
+        } else if options.time_odd_exchange {
+            crate::response::time_odd_exchange::lowest_excitation_of_state(
                 generated,
                 options_scf,
                 &dynamic,
@@ -1086,6 +1144,16 @@ fn restricted_gamma_tensor(
     let sc = overlap.mul(&propagator.orbital_coefficients)?;
     let sc_t = sc.transpose();
     let scale = frequency_shift_scale(&propagator)?;
+    let odd = if options.time_odd_exchange {
+        Some(
+            crate::response::time_odd_exchange::TimeOddExchange::restricted(
+                generated,
+                &propagator,
+            )?,
+        )
+    } else {
+        None
+    };
 
     let mut solve_count = 0usize;
     let mut converged = true;
@@ -1094,7 +1162,7 @@ fn restricted_gamma_tensor(
     for omega in &plan.groups {
         let mut group_legs = Vec::with_capacity(3);
         for axis in 0..3 {
-            let (leg, report) = field_leg_at_frequency(
+            let (leg, report) = field_leg_at_frequency_with(
                 generated,
                 options_scf,
                 &propagator,
@@ -1106,6 +1174,7 @@ fn restricted_gamma_tensor(
                 axis,
                 *omega,
                 &options.solver,
+                odd.as_ref(),
             )?;
             solve_count += 1;
             converged &= report.0;
@@ -1124,15 +1193,53 @@ fn restricted_gamma_tensor(
         .map(|slot| {
             (0..3)
                 .map(|axis| {
-                    SignedFirstOrder::time_even(
-                        &propagator,
-                        &legs[plan.slot_group[slot]][axis].rotation,
-                        plan.slot_frequency[slot],
-                    )
+                    let rotation = &legs[plan.slot_group[slot]][axis].rotation;
+                    let omega = plan.slot_frequency[slot];
+                    match &odd {
+                        None => SignedFirstOrder::time_even(&propagator, rotation, omega),
+                        Some(odd) => Ok(SignedFirstOrder {
+                            parity: crate::response::perturbation::OperatorParity::Hermitian,
+                            omega,
+                            even: rotation.clone(),
+                            odd: odd
+                                .odd_half(omega, std::slice::from_ref(rotation))?
+                                .remove(0),
+                        }),
+                    }
                 })
                 .collect::<Result<Vec<_>>>()
         })
         .collect::<Result<Vec<_>>>()?;
+    // The odd objects of every slot leg and the leg charge responses
+    // (time-odd exchange only).
+    let odd_legs: Vec<Vec<crate::response::time_odd_exchange::OddLeg>> = match &odd {
+        None => Vec::new(),
+        Some(odd) => (0..4)
+            .map(|slot| {
+                (0..3)
+                    .map(|axis| odd.leg(0, &signed[slot][axis].even, &signed[slot][axis].odd))
+                    .collect::<Result<Vec<_>>>()
+            })
+            .collect::<Result<Vec<_>>>()?,
+    };
+    let leg_charges: Vec<Vec<Vec<f64>>> = match &odd {
+        None => Vec::new(),
+        Some(odd) => (0..4)
+            .map(|slot| {
+                (0..3)
+                    .map(|axis| {
+                        odd.shell_charge_response(
+                            &generated.scc_potential,
+                            &legs[plan.slot_group[slot]][axis].density,
+                        )
+                    })
+                    .collect::<Result<Vec<_>>>()
+            })
+            .collect::<Result<Vec<_>>>()?,
+    };
+    // Per stored pair: the odd leg of the variation (filled after the
+    // variations are built).
+    let mut pair_slots: Vec<(usize, usize, usize, usize)> = Vec::new();
 
     // ---- the second-order pairs of the three pairings ----------------------
     // `fourth_derivative` reads `variations[p]` for the FIRST pair of
@@ -1166,7 +1273,41 @@ fn restricted_gamma_tensor(
                 let (signed_a, signed_b) = (&signed[slot_i][ai], &signed[slot_j][aj]);
                 let frozen_pair =
                     frozen_pair_objects(None, leg_a.id, leg_b.id, &leg_a.density, &leg_b.density)?;
-                let response = second_order_pair_response_at_frequency(
+                let odd_pair = match &odd {
+                    None => None,
+                    Some(odd) => {
+                        let (oa, ob) = (&odd_legs[slot_i][ai], &odd_legs[slot_j][aj]);
+                        let potential = &generated.scc_potential;
+                        let base = &generated.shell_charges;
+                        let mut derivative = odd.kernel_charge_derivative(
+                            potential,
+                            base,
+                            &leg_charges[slot_i][ai],
+                            &ob.density,
+                        )?;
+                        derivative.add_assign(&odd.kernel_charge_derivative(
+                            potential,
+                            base,
+                            &leg_charges[slot_j][aj],
+                            &oa.density,
+                        )?)?;
+                        Some(crate::response::time_odd_exchange::OddPair {
+                            odd,
+                            channel: 0,
+                            leg_a: oa,
+                            leg_b: ob,
+                            symmetric_fock_ao: odd.symmetric_cross_fock(
+                                0,
+                                potential,
+                                base,
+                                &oa.density,
+                                &ob.density,
+                            )?,
+                            kernel_derivative_ao: derivative,
+                        })
+                    }
+                };
+                let response = second_order_pair_response_time_odd(
                     generated,
                     options_scf,
                     &options.solver,
@@ -1182,6 +1323,7 @@ fn restricted_gamma_tensor(
                         sc_t: &sc_t,
                         scale: &scale,
                     }),
+                    odd_pair.as_ref(),
                 )?;
                 solve_count += 1;
                 converged &= response.even.report.converged;
@@ -1201,15 +1343,34 @@ fn restricted_gamma_tensor(
                 // Hermitian form is replaced by the KET multiplier (24.23),
                 // whose symmetric half is the even variation's and whose
                 // antisymmetric half travels with the odd rotation.
-                let odd = if signed_a.is_static() && signed_b.is_static() {
+                let odd_variation = if signed_a.is_static() && signed_b.is_static() {
                     None
                 } else {
-                    let fock_mo = propagator.fock_to_mo(&objects.fock_ao)?;
+                    let mut fock_mo = propagator.fock_to_mo(&objects.fock_ao)?;
+                    // With the time-odd exchange the multiplier takes the FULL
+                    // Focks: the symmetric cross potential of the odd energy,
+                    // and the antisymmetric first- and second-order Focks.
+                    let (full_a, full_b);
+                    let (leg_a_full, leg_b_full) = match &odd_pair {
+                        None => (leg_a, leg_b),
+                        Some(pair) => {
+                            fock_mo.add_assign(&propagator.fock_to_mo(&pair.symmetric_fock_ao)?)?;
+                            fock_mo
+                                .add_assign(&pair.second_order_fock_mo(&response.odd_rotation)?)?;
+                            let mut a = leg_a.clone();
+                            a.fock_mo.add_assign(&pair.leg_a.fock_mo)?;
+                            let mut b = leg_b.clone();
+                            b.fock_mo.add_assign(&pair.leg_b.fock_mo)?;
+                            full_a = a;
+                            full_b = b;
+                            (&full_a, &full_b)
+                        }
+                    };
                     let ket_multiplier = signed_second_order_multiplier(
                         &propagator,
-                        leg_a,
+                        leg_a_full,
                         signed_a,
-                        leg_b,
+                        leg_b_full,
                         signed_b,
                         &objects.rotation,
                         &response.odd_rotation,
@@ -1224,7 +1385,8 @@ fn restricted_gamma_tensor(
                 };
                 pair_index.insert(key, pair_store.len());
                 pair_store.push(objects);
-                odd_store.push(odd);
+                odd_store.push(odd_variation);
+                pair_slots.push((slot_i, slot_j, ai, aj));
             }
         }
     }
@@ -1279,6 +1441,51 @@ fn restricted_gamma_tensor(
         }
         (uu_blocks, variation_store)
     };
+
+    // ---- the time-odd objects of the variations and UU blocks -------------
+    let odd_variations: Vec<(crate::response::time_odd_exchange::OddLeg, Vec<f64>)> = match &odd {
+        None => Vec::new(),
+        Some(odd) => variation_store
+            .iter()
+            .zip(&odd_store)
+            .map(|(variation, odd_half)| {
+                let norb = propagator.num_orbitals();
+                let zero = Matrix::zeros(norb, norb);
+                let d = odd_half.as_ref().map_or(&zero, |o| &o.rotation);
+                Ok((
+                    odd.leg(0, &variation.rotation, d)?,
+                    odd.shell_charge_response(&generated.scc_potential, &variation.density)?,
+                ))
+            })
+            .collect::<Result<Vec<_>>>()?,
+    };
+    let _ = &pair_slots;
+    let mut odd_uu_cache: HashMap<
+        (usize, usize, usize, usize),
+        crate::response::time_odd_exchange::OddUuBlock,
+    > = HashMap::new();
+    let mut uu_charge_cache: HashMap<UuKey, Vec<f64>> = HashMap::new();
+    if let Some(odd) = &odd {
+        for ((i, j), _) in SLOT_PAIRS.iter() {
+            for axis_i in 0..3 {
+                for axis_j in 0..3 {
+                    odd_uu_cache.insert(
+                        (*i, *j, axis_i, axis_j),
+                        odd.uu_block(0, &odd_legs[*i][axis_i], &odd_legs[*j][axis_j])?,
+                    );
+                    let key = plan.uu_key(*i, *j, axis_i, axis_j);
+                    if let std::collections::hash_map::Entry::Vacant(entry) =
+                        uu_charge_cache.entry(key)
+                    {
+                        entry.insert(odd.shell_charge_response(
+                            &generated.scc_potential,
+                            &uu_blocks[&key].density,
+                        )?);
+                    }
+                }
+            }
+        }
+    }
 
     // ---- the component loop ------------------------------------------------
     let state = &generated.electronic_state;
@@ -1393,6 +1600,37 @@ fn restricted_gamma_tensor(
                             &signed_k.odd,
                             component_legs[l],
                             &signed_l.odd,
+                        )?;
+                    }
+                    if let Some(odd) = &odd {
+                        let legs_odd: [&crate::response::time_odd_exchange::OddLeg; 4] =
+                            std::array::from_fn(|slot| &odd_legs[slot][axes[slot]]);
+                        let charges: [&[f64]; 4] =
+                            std::array::from_fn(|slot| leg_charges[slot][axes[slot]].as_slice());
+                        let uu_odd: [&crate::response::time_odd_exchange::OddUuBlock; 6] =
+                            std::array::from_fn(|p| {
+                                let ((i, j), _) = SLOT_PAIRS[p];
+                                &odd_uu_cache[&(i, j, axes[i], axes[j])]
+                            });
+                        let uu_q: [&[f64]; 6] = std::array::from_fn(|p| {
+                            let ((i, j), _) = SLOT_PAIRS[p];
+                            uu_charge_cache[&plan.uu_key(i, j, axes[i], axes[j])].as_slice()
+                        });
+                        let variations: [(&crate::response::time_odd_exchange::OddLeg, &[f64]); 3] =
+                            std::array::from_fn(|p| {
+                                let (leg, q) = &odd_variations[pair_of[p]];
+                                (leg, q.as_slice())
+                            });
+                        e4 += crate::response::time_odd_exchange::gamma_correction(
+                            odd,
+                            0,
+                            potential,
+                            &generated.shell_charges,
+                            legs_odd,
+                            charges,
+                            uu_odd,
+                            uu_q,
+                            variations,
                         )?;
                     }
                     tensor[alpha][beta][gamma][delta] = -e4;
@@ -1619,6 +1857,40 @@ pub(crate) fn field_leg_at_frequency(
     omega: f64,
     config: &ResponseSolverConfig,
 ) -> Result<(FirstOrderLeg, (bool, f64, Vec<String>))> {
+    field_leg_at_frequency_with(
+        generated,
+        options_scf,
+        propagator,
+        system,
+        sc,
+        sc_t,
+        scale,
+        field_operators,
+        axis,
+        omega,
+        config,
+        None,
+    )
+}
+
+/// [`field_leg_at_frequency`] with an optional time-odd exchange operator:
+/// with `Some(odd)` the paired shift is `−ω² (Δ + K⁻)⁻¹`. The leg's density,
+/// Fock and multiplier are the even objects either way.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn field_leg_at_frequency_with(
+    generated: &mut GeneratedScfState,
+    options_scf: &GeneratedScfOptions,
+    propagator: &OccVirtResponsePropagator,
+    system: &ResponseSystem<f64>,
+    sc: &Matrix,
+    sc_t: &Matrix,
+    scale: &Matrix,
+    field_operators: &[Matrix; 3],
+    axis: usize,
+    omega: f64,
+    config: &ResponseSolverConfig,
+    odd: Option<&crate::response::time_odd_exchange::TimeOddExchange>,
+) -> Result<(FirstOrderLeg, (bool, f64, Vec<String>))> {
     let omega_squared = omega * omega;
     let rhs = project_occ_virt(propagator, &field_operators[axis])?.scaled(-1.0);
     let solution = {
@@ -1628,7 +1900,18 @@ pub(crate) fn field_leg_at_frequency(
             let dp_ao = dp.single()?;
             let mut image = cpscf_analytic_kernel_apply(state, potential, options_scf, dp_ao)?;
             if omega_squared != 0.0 {
-                image.add_assign(&frequency_shift_ao(sc, sc_t, scale, omega_squared, dp_ao)?)?;
+                match odd {
+                    Some(odd) => {
+                        image.add_assign(&odd.frequency_shift_ao(omega_squared, &[dp_ao])?[0])?
+                    }
+                    None => image.add_assign(&frequency_shift_ao(
+                        sc,
+                        sc_t,
+                        scale,
+                        omega_squared,
+                        dp_ao,
+                    )?)?,
+                }
             }
             Ok(Density::restricted(image))
         };
@@ -1695,6 +1978,7 @@ mod tests {
     use crate::response::second_hyperpolarizability::{
         GammaOptions, static_second_hyperpolarizability_with_options,
     };
+    use crate::response::second_order::second_order_pair_response_at_frequency;
 
     /// WATER, not H2.
     ///

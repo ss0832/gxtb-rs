@@ -934,7 +934,7 @@ fn tag_fields(comment: &str, key: &str) -> std::result::Result<Option<Vec<String
 
 /// The raw value of the `energy=` tag, or `None` when the tag is absent.
 /// Parsing happens at the caller so a malformed value gets its own honest
-/// error instead of masquerading as a missing tag.
+/// error instead of reading as a missing tag.
 fn parse_energy(comment: &str) -> Option<&str> {
     comment
         .split_whitespace()
@@ -2342,7 +2342,16 @@ pub fn evaluate_model_sample(
             )?,
         };
         let mut correction = vec![[0.0; 3]; sample.molecule.len()];
-        model.backward_positions(&sample.molecule, &cache, &slopes, &mut correction)?;
+        super::driver::network_chain(
+            model,
+            &sample.molecule,
+            &cache,
+            &slopes,
+            &shifts,
+            &state,
+            &mut correction,
+            &mut [[0.0; 3]; 3],
+        )?;
         for (g, chain) in values.gradient.iter_mut().zip(correction.iter().flatten()) {
             *g += chain;
         }
@@ -2567,6 +2576,57 @@ fn evaluate_sample_state(
         None
     };
     Ok((values, kept))
+}
+
+/// Mulliken charge and spin moment (`α − β` electrons) of every atom of a
+/// converged state: what the density head of a network reads. A closed shell
+/// has zero moments.
+///
+/// # Errors
+/// A state without the populations.
+pub(crate) fn atomic_populations(state: &GeneratedScfState) -> Result<(Vec<f64>, Vec<f64>)> {
+    let electronic = &state.electronic_state;
+    let missing = || GxtbError::InvalidInput("the SCF state carries no atomic populations".into());
+    let charges = electronic.atomic_charges.clone().ok_or_else(missing)?;
+    let mut moments = vec![0.0; charges.len()];
+    if let Some(shells) = &electronic.spin_moments {
+        let atoms = electronic.charge_shell_atoms.as_ref().ok_or_else(missing)?;
+        if atoms.len() != shells.len() {
+            return Err(missing());
+        }
+        for (&atom, &moment) in atoms.iter().zip(shells) {
+            moments[atom] += moment;
+        }
+    }
+    Ok((charges, moments))
+}
+
+/// One SCF at `shifts`: the enabled values, every class's `E_x`, and the
+/// atomic charges and spin moments, all from it.
+#[allow(clippy::type_complexity)]
+pub(crate) fn values_and_slopes(
+    calculator: &GxtbCalculator,
+    sample: &Sample,
+    scf_options: &GeneratedScfOptions,
+    options: &TrainOptions,
+    shifts: &NnParameterShifts,
+    classes: &[&'static str],
+) -> Result<(SampleValues, NnParameterShifts, (Vec<f64>, Vec<f64>))> {
+    let (values, kept) =
+        evaluate_sample_state(calculator, sample, scf_options, options, shifts, true)?;
+    let (state_options, state, captured) =
+        kept.ok_or_else(|| GxtbError::InvalidInput("the SCF state was not kept".into()))?;
+    let slopes = energy_slopes(
+        calculator,
+        &sample.molecule,
+        &state_options,
+        &state,
+        captured.as_ref(),
+        shifts,
+        classes,
+    )?;
+    let populations = atomic_populations(&state)?;
+    Ok((values, slopes, populations))
 }
 
 /// `∂E/∂(raw output)` of the analytic energy classes from a state converged
@@ -4629,7 +4689,7 @@ pub fn split_samples(
 /// (`build_generated_cycle`: "generated restricted/unrestricted SCF did not
 /// converge", `generate_scf_state`: "generated q-vSZP SCC did not converge";
 /// `nn::force_training`: "… deployed-force path did not converge").
-fn is_convergence_failure(error: &GxtbError) -> bool {
+pub(crate) fn is_convergence_failure(error: &GxtbError) -> bool {
     matches!(error, GxtbError::InvalidInput(message)
         if message.contains("SCF did not converge")
             || message.contains("SCC did not converge")
@@ -4691,7 +4751,7 @@ fn shuffled_split(count: usize, fraction: f64, seed: u64) -> (Vec<usize>, Vec<us
     }
     // `as usize` saturates (NaN → 0, negative → 0), and the `.min` clamps a
     // fraction > 1: without it `count - held` underflows and panics instead of
-    // reporting the nonsense fraction gracefully.
+    // reporting the out-of-range fraction gracefully.
     let held = (((count as f64) * fraction).round() as usize).min(count);
     let holdout = indices[..held].to_vec();
     let train = indices[held..].to_vec();
@@ -4787,6 +4847,7 @@ mod tests {
             readout_mode: crate::nn::model::ReadoutMode::FinalIndependent,
             avg_neighbors: 4.0,
             global_heads: true,
+            density_head: false,
         }
     }
 
@@ -4799,6 +4860,7 @@ mod tests {
         let without = NnModel::with_species(
             Architecture {
                 global_heads: false,
+                density_head: false,
                 ..tiny_architecture()
             },
             &[1, 8],
@@ -7316,6 +7378,71 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    /// The default denominator against the same closed form, at every step:
+    /// `m` and `v` are summed anew over the whole history of gradients.
+    #[test]
+    fn epsilon_adam_matches_independent_history_and_resumes_exactly() {
+        for weight_decay in [0.0, 0.07] {
+            let options = TrainOptions {
+                learning_rate: 0.003,
+                weight_decay,
+                adam_denominator: AdamDenominator::Epsilon,
+                ..TrainOptions::default()
+            };
+            let mut optimizer = AdamW::with_denominator(
+                4,
+                options.learning_rate,
+                options.weight_decay,
+                options.adam_denominator,
+            );
+            // The last gradient is as small as the epsilon in the denominator.
+            let mut actual = [0.3, -0.1, 1.0, 0.2];
+            let mut expected = actual;
+            let mut history: Vec<[f64; 4]> = Vec::new();
+            for step in 1..=20 {
+                let wave = (step as f64).sin();
+                let gradient = [
+                    if step % 4 == 0 { 0.0 } else { 0.02 * wave },
+                    if step == 1 { -0.01 } else { 0.0 },
+                    0.0,
+                    3.0e-8 * wave,
+                ];
+                history.push(gradient);
+                for i in 0..4 {
+                    let sum = |beta: f64, power: i32| -> f64 {
+                        history
+                            .iter()
+                            .rev()
+                            .enumerate()
+                            .map(|(age, g)| (1.0 - beta) * beta.powi(age as i32) * g[i].powi(power))
+                            .sum::<f64>()
+                            / (1.0 - beta.powi(step))
+                    };
+                    let direction = sum(0.9, 1) / (sum(0.999, 2).sqrt() + 1.0e-8);
+                    expected[i] -= options.learning_rate * (direction + weight_decay * expected[i]);
+                }
+                optimizer.update(&mut actual, &gradient);
+                for i in 0..4 {
+                    assert!(
+                        (actual[i] - expected[i]).abs() < 1.0e-14,
+                        "decay {weight_decay}, step {step}, coordinate {i}: {} vs {}",
+                        actual[i],
+                        expected[i]
+                    );
+                }
+            }
+            let mut metadata = super::super::checkpoint::CheckpointMetadata::default();
+            optimizer.store(&mut metadata);
+            let mut resumed = AdamW::restore(4, &options, &metadata).unwrap();
+            let mut continued = actual;
+            for gradient in [[0.0, -0.5, 1e-9, 2.0], [0.1, 0.0, 0.0, -1.0]] {
+                optimizer.update(&mut actual, &gradient);
+                resumed.update(&mut continued, &gradient);
+                assert_eq!(actual, continued);
+            }
+        }
     }
 
     /// Include the smallest subnormal and near-MAX finite gradient: a raw

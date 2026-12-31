@@ -310,7 +310,11 @@ pub(crate) fn supercell_state(
         )));
     }
     let supercell = crate::phonon::supercell::build_supercell(primitive, replication)?;
-    let mut options = scf_options.clone();
+    let mut options = super::ground_state::bloch_reference_options(
+        &supercell.molecule,
+        replication,
+        crate::nn::path::fitted(scf_options, &supercell.molecule)?,
+    );
     // The `d/dk` stack reads `∂S/∂R` and the `F_R` columns off the state.
     options.include_derivative_buffers = true;
     let state = calculator.generate_scf_state(&supercell.molecule, options.clone())?;
@@ -1345,8 +1349,7 @@ pub struct QuantumHallReport {
 ///
 /// The magnetic bands are the PEIERLS spectrum of the converged ZERO-FIELD
 /// Hamiltonian; the density is not re-converged in the field
-/// ([`crate::magnetic::commensurate::periodic_magnetic_scf`] refuses that by
-/// name). For an open-shell reference the orbital coupling is applied per
+/// ([`crate::magnetic::commensurate::periodic_magnetic_scf`] does that). For an open-shell reference the orbital coupling is applied per
 /// channel and the spin-Zeeman term is the exact rigid shift the collinear
 /// basis makes it.
 ///

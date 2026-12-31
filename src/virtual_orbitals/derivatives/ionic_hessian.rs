@@ -276,7 +276,7 @@ pub fn ionic_energy_hessian(
         mut retained,
         energy,
         coefficient,
-    } = prepare_ionic_root(calculator, molecule, &opts, options, root)?;
+    } = prepare_ionic_root(calculator, molecule, &opts, options, root, false)?;
     let ground = |m: &Molecule| -> Result<_> {
         let hessian = analytic_hessian_report_with_solver(calculator, m, &opts, solver)?;
         if !hessian.converged || hessian.provenance != Provenance::Analytic {

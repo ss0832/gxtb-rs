@@ -529,7 +529,7 @@ fn nacl_dd_split_interpolation_cross_gate_against_denser_grid() {
     } else {
         assert!(
             fitted_worst < 2.0 * raw_worst,
-            "the split made interpolation catastrophically worse: fitted \
+            "the split made interpolation much worse: fitted \
              {fitted_worst:.3} vs raw {raw_worst:.3} cm⁻¹"
         );
     }

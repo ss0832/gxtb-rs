@@ -61,6 +61,7 @@ fn streaming_preserves_legacy_checkpoint_bytes_and_the_next_adam_update() {
             radial_depth: 2,
             readout_hidden: 9,
             global_heads: true,
+            density_head: false,
             ..Architecture::lite()
         },
         &[1, 6, 8],

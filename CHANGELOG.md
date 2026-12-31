@@ -4,7 +4,825 @@ All notable changes to this project are recorded here. Versions follow
 [Semantic Versioning](https://semver.org/); the "unofficial implementation"
 caveat in the README applies to every release.
 
-## [Unreleased]
+## [0.6.0] - 2026-12-31
+
+### Correction and apology
+
+Earlier releases listed three papers with wrong author names in the README
+references. We apologize to the authors for these errors. The correct
+references are:
+
+- Y. Xia, A. Thie, J. Soon and G. M. J. Barca, *NN-xTB: density functional
+  accuracy at semi empirical speed with neural network extended tight
+  binding*, Nat. Commun. **17**, 7302 (2026),
+  doi:10.1038/s41467-026-73184-z. The initials of A. Thie and J. Soon and the
+  title were wrong.
+- P. Pracht, L. B. Dittmer, A. J. Müller and L. S. Rindt, *Reduced-Scaling
+  g-xTB for Large Molecular Systems through a Divide-and-Conquer Approach*,
+  ChemRxiv (2026), doi:10.26434/chemrxiv.15007156/v1. The initials of
+  L. B. Dittmer, A. J. Müller and L. S. Rindt and the title were wrong.
+- M. Nishida, K. Fujiwara, T. Taketsugu and M. Kobayashi,
+  *Divide-And-Conquer Extended Tight-Binding Molecular Dynamics: A
+  General-Purpose, Very Large-Scale Quantum Molecular Dynamics Method*,
+  J. Comput. Chem. **46**, e70255 (2025), doi:10.1002/jcc.70255. The initial
+  of M. Nishida was wrong, and the title and the co-authors were missing.
+
+### Missing from 0.6.0-alpha.6 and 0.6.0-alpha.7
+
+Seven commits of the open-shell strain work were not in the 0.6.0-alpha.6
+and 0.6.0-alpha.7 archives, and neither were their CHANGELOG entries: the
+periodic hydrogen fourth-derivative step window, `--mixed-derivatives`, the
+exact divide-and-conquer stress of unrestricted runs, the clamped-ion
+elastic constants of unrestricted references, and the open-shell fourth
+derivatives with one or two strain slots. They were left out when those
+archives were assembled; a later check of every work bundle found no other
+commit missing. This release contains them; the entries below describe
+them.
+
+### Added
+
+- Add the k-point SCF of collinear open shells: `--kpoints N1 N2 N3` with
+  `--uhf N` or `--multiplicity M`, the Python `periodic_single_point`,
+  `bands` and `dos` with `uhf=` and `kpoints=`, and the ASE `uhf=` with
+  `kpts=`. Each spin channel is filled over the mesh with its own Fermi
+  level, at zero or finite electronic temperature. Energies, spin densities,
+  forces and stress agree with those of the explicit supercell at Gamma (to
+  1e-9 Eh or better for NH2, O2, MnO, a CH3 layer and an NH2 chain) and with
+  differences of the mesh energy to 2e-8. `--bands` and `--dos` report the
+  two channels; the Python report holds the beta channel under `beta`.
+- Solve D(q) of a gapped open shell per q, both spins together, instead of
+  folding the analytic Hessian of the supercell. The two agree to 1e-11
+  Eh/bohr² on NH2, O2, MnO and H2O. A smeared open shell folds the
+  Hessian as before, through `folded_open_shell_dynamical_matrix_q`.
+- A trained NN-xTB model of 0.21 MB, off by default: `--nn bundled`,
+  `nn_model="bundled"`, `load_model("bundled")`. On reactions like those of its
+  training the mean error falls from 2.67 to 1.83 kcal/mol; on kinds it has not
+  seen it does not improve g-xTB, and some become much worse. The tables are in
+  [docs/nn-xtb.md](docs/nn-xtb.md#the-bundled-model).
+- `WARNING [nn-xtb]` on the command line, in Python (`UserWarning`) and in ASE
+  when a result with a model has not been confirmed by an independent
+  calculation: its values are likely to be wrong. `docs/nn-xtb.md`, section
+  11.4, lists them.
+- `gxtb-rs-train eval --report rows.csv`: the error of every reaction from real
+  SCFs, with the model and without it. `eval` runs its structures in parallel.
+  A structure whose SCF does not converge is named and left out with its
+  reactions; it ended the evaluation before.
+- TDA and RPA excitations with the exchange of the antisymmetric part of the
+  transition density: `--time-odd-exchange` with `--td`,
+  `time_odd_exchange=True` in `excitations`, `td_ecd`, `GxTB.get_excitations`
+  and `GxTB.get_td_ecd`, and `TdOptions::include_antisym_exchange`. TDA then
+  holds the whole electron–hole attraction. Closed and open shells, energies
+  and strengths. Off by default. The results are likely
+  wrong (not compared with reference data), and every run warns so.
+- `TdState::velocity_amplitudes`, the vector `X − Y` of an RPA state.
+- Excitations with diffuse functions and without two-electron integrals:
+  `--td N --diffuse`, `diffuse=True` in `excitations` and
+  `GxTB.get_excitations`, and `response::diffuse::diffuse_excitations`.
+  Energies and strengths of singlets and triplets, TDA and RPA, for isolated
+  closed-shell molecules of H, C, N and O. The parameters are those of the
+  polarizability. The results are likely wrong, and every run warns so.
+- `--polarizability --diffuse` and `--td N --diffuse` take `--nn` (`nn_model=`):
+  the ground state is then that of NN-xTB with the given weights, and a warning
+  says that the result is likely wrong.
+  `--polarizability --diffuse --nn` was refused before. The Raman derivative
+  still refuses it.
+- Numbers per shell that change these excitations and not the ground state, the
+  place for a learned correction, and the derivatives of the energies with
+  respect to them: `--excitation-shifts`, `--shift-derivatives-save`,
+  `excitation_shifts=`, `ExcitationShifts`.
+- The analytic gradient of such an excited state: `--td N --diffuse
+  --td-state K`, `gradient_state=K` with `diffuse=True`, and
+  `response::diffuse::diffuse_excited_gradient`, for singlets and triplets, TDA
+  and RPA, with and without `--time-odd-exchange`. Shifts, `--nn` and degenerate
+  states are refused.
+
+### Removed
+
+- `gxtb_rs::nn::checkpoint::no_bundled_weights`. The name `bundled` was refused
+  before and now loads the model above.
+
+### Fixed
+
+- Measure the residual of the finite-q conjugate-gradient solve in a positive
+  norm. The norm in use before vanishes identically at some zone-boundary q
+  and ended the iteration early there.
+- The exchange within one f shell had the coefficient 6 in place of 5
+  (`2l - 1`), so the energy of a molecule with occupied f orbitals depended on its
+  orientation (CeCl3: up to 2e-3 Eh). Energies, forces and all derived
+  properties of systems with an f shell change (UF6: 5e-7 Eh; up to 7e-5 Eh in
+  the lanthanide and actinide halides of the test set for one state) and agree
+  better with the reference program. s, p and d shells keep their values.
+- The on-site exchange of an imaginary density had the wrong sign: the
+  exchange integral `(uv|uv)` multiplied the conjugate of the density element
+  with exchanged indices instead of the element, and the imaginary diagonal of
+  `S·P` was dropped. Results on a real density do not change. These do:
+  magnetizabilities and their nuclear derivatives, hypermagnetizabilities,
+  nuclear shieldings, energies in a magnetic field, Cotton–Mouton constants,
+  g-tensors, the paramagnetic part of J couplings, VCD, London ECD and MCD, the
+  periodic magnetic responses, `full_complex` Floquet states, and
+  polarizabilities and hyperpolarizabilities with `--time-odd-exchange`. The
+  operator is now the one of the excitation, spin–orbit and phonon modules,
+  and the tests fix its sign with the permutation symmetry of the integrals.
+- Magnetic responses of a linear or single-atom state with orbital angular
+  momentum (OH, NCO, B) are refused as orbitally degenerate from the symmetry
+  of the state. Before, the refusal depended on a curvature that the wrong sign
+  had made zero.
+- `TdOptions::include_antisym_exchange = true` had the opposite sign in the
+  closed-shell TDA of `excitations`: it took the electron–hole attraction out
+  of the Tamm–Dancoff matrix instead of completing it. The Rust option was not
+  reachable from the command line or Python. It now also serves RPA and
+  open shells, which refused it.
+
+### Changed
+
+- Restart an open-shell mesh from a turned start on the supercell and keep a
+  lower state. Ferromagnetic NiO on a 2x2x1 mesh first converges to a metal
+  0.018 Eh per cell above the insulating state. A lower state whose order
+  differs from cell to cell cannot be held by the mesh; it is reported in a
+  warning, as is a band filled at some k points only at zero temperature.
+  `--keep-degenerate-state` turns the restart off.
+- Converge the open-shell reference of the dielectric tensor, Born charges,
+  phonons, D(q) and the other torus properties on the k-point mesh of their
+  torus. Before, the supercell at Gamma was used, whose spin densities can
+  differ from cell to cell. Crystals where they do not differ keep their
+  values within the SCF tolerance.
+- Refuse analytic third and fourth nuclear derivatives of an open shell on a
+  k-point mesh; run the explicit supercell without `--kpoints`.
+- Check the SCF state for a saddle of the energy in the orbital rotations.
+  - Periodic Gamma cells: after the SCF, the occupied orbitals are turned by
+    0.01 rad along a fixed pseudo-random direction and re-converged with a
+    direct minimiser; a state that comes out lower by 1e-6 Eh or more is
+    taken and probed again. The default SCF stopped on saddles with no
+    warning for rock-salt MgO at a = 4.21 Å (lowest eigenvalue of the
+    electronic Hessian -0.353 Eh; a minimum 0.085 Eh lower) and LiH at
+    a = 4.08 Å (-0.0151 Eh), and a small shear sent LiH to another
+    stationary point, so its stress did not follow its energy. This changes
+    the energy and every derivative of such cells (MgO: from -6.6905398 to
+    -6.7759645 Eh). The probe costs 2.4 to 3 times the SCF time on 2- to
+    54-atom cells. Linear and nearly linear cells are not probed.
+  - Molecules: the state the SCF reached is kept, so energies stay those of
+    the reference g-xTB program, and a saddle is reported with a
+    `RESULT LIKELY WRONG` line on the energy and on every derivative. By
+    default (`--saddle-check transition-metals`) only molecules with a d- or
+    f-block element are checked, by the lowest eigenvalue of the electronic
+    Hessian (below -1e-5 Eh is a saddle). Against the 487 records of
+    `validation/oracle/official-v2.0.1`, the state is a saddle in 17 of 158
+    records with such an element (FeCl2, CuCl2, ten lanthanide trichlorides,
+    PuF6, BkCl3, FmCl3, MdCl3, W(CH3)6), in none of the 44 with main-group
+    metals only, and in one of the 285 organic records (the benzene cation);
+    ferrocene (-0.241 Eh), cobaltocene (-0.113 Eh) and UCl4 (-6.7e-3 Eh) in
+    `parity_cases` are saddles too. The check adds 0.1 to 0.8 s per SCF on
+    the molecules measured (cisplatin 0.01 to 0.15 s, ferrocene 0.13 to
+    0.72 s, cobaltocene 0.10 to 0.87 s, GdCl3 0.03 to 0.81 s).
+    `--saddle-check all` checks every molecule, `--saddle-check off` none;
+    `--descend-saddle` (`descend_saddle=True`) follows the lowest mode down
+    to a minimum, which is then not the reference program's state
+    (ferrocene: from -20.7656605 to -20.8995117 Eh).
+  - Not checked: closed-shell k-point stacks, smeared references and runs in
+    an electric or magnetic field.
+  `--keep-degenerate-state` (`keep_degenerate_state=True`) keeps the state of
+  a cell as the SCF leaves it and prints one `RESULT MAY BE WRONG` line
+  saying that it was not checked. New `GeneratedScfOptions` fields
+  `saddle_check` and `descend_saddle`, new `GeneratedScfState` field
+  `saddle_reference`; the Python functions and the ASE calculator take
+  `saddle_check=` and `descend_saddle=`.
+- Retry a non-converging SCF with a direct minimiser whenever the caller
+  named no mixer, at integer occupation and in no magnetic field. Before,
+  only open-shell molecules with a degenerate shell were retried; the
+  default mixers of ferrocene, cobaltocene and UCl4 stopped after 500 cycles
+  at tight tolerances.
+  The retry also runs with `--keep-degenerate-state` (before, that flag
+  turned it off and such an SCF stopped with an error); the SCFs inside the
+  settling steps choose their own mixer and are not retried.
+  A molecule converged this way prints one `RESULT MAY DIFFER FROM THE
+  REFERENCE PROGRAM` line: the reference program converges with its own
+  mixer and may reach another solution.
+- Document that the default settling of a degenerate shell reaches a lower
+  state than the reference g-xTB program for some open-shell molecules
+  (validation/oracle structures: NdCl3 -0.129 Eh, FmCl3 -3.1e-3, PmCl3
+  -1.8e-3, DyCl3 -1.6e-3, HoCl3 -1.2e-3, CuCl2 -6.4e-4, PrCl3 -6.7e-5, the
+  benzene cation -5.6e-5).
+  `--keep-degenerate-state` keeps the SCF's own state, which matches the
+  reference program within 2e-7 Eh for these. The oracle energy comparison
+  (`tests/oracle_energies.rs`) now runs with that setting, so it compares
+  the same states; its tolerance (1e-6 Eh) is unchanged.
+- Retry and settle the SCF of an open-shell molecule with a degenerate shell
+  in a uniform electric field. In a field of 1e-4 a.u., CH3O distorted by
+  0.01 or 0.03 Å stopped after 500 cycles of the default mixer, and at the
+  symmetric geometry the state depended on the mixer by 3.2e-7 Eh.
+- Choose the step window of the periodic hydrogen fourth-derivative test
+  from the data instead of always using the two finest steps. The finest
+  step sits on the rounding floor there, so the test failed by 8.9e-5 on
+  either route. It now takes the finest three steps whose differences fall
+  by the expected factor of 4, and passes on both routes: the analytic
+  values agree with the extrapolation to 2.4e-6 on a scale of 10.
+- Add `--mixed-derivatives`, the Python `analytic_mixed_derivatives` and the
+  ASE `get_analytic_mixed_derivatives` for mixed analytic third and fourth
+  derivatives over displacement, strain and field slots, on molecules and
+  cells, closed or open shell. Before, these were reachable only from Rust.
+  On H2 a Cartesian quadruple matches `analytic_quartic_force_constants`.
+- Report the exact divide-and-conquer stress for unrestricted runs as well
+  as restricted ones. The periodic DC report now uses it for an open-shell
+  cell; before, it used the assembly stress with a warning. On a periodic
+  chain of waters capped by a CH3 radical it agrees with free-energy strain
+  differences to 1.5e-9 Eh/bohr³, where the assembly stress was off by
+  4.7e-7.
+- Compute the clamped-ion elastic constants of an unrestricted (open-shell)
+  cell analytically. `--elastic`, `--christoffel`, the moduli report and the
+  Python `elastic` call now take the analytic route for such a cell; before,
+  they fell back to stress differences. This changes which route runs by
+  default for open-shell cells, and the printed route says so. On an
+  NH2-radical cell all 36 entries agree with the frame-corrected stress
+  difference to 1.5e-8 Eh/bohr³ on a scale of 2.6e-3, and a closed-shell
+  cell run through the unrestricted loop reproduces the restricted tensor
+  to 3.6e-11.
+- Compute the relaxed-ion elastic constants of an unrestricted (open-shell)
+  cell analytically: `--elastic --elastic-relax-ions`, `--elastic-moduli`,
+  `--christoffel` and the Python `relax_ions=True` relax the reference once
+  and subtract the internal-strain term, as for a closed shell. Before, they
+  relaxed the atoms at twelve strained cells and differenced the stress. This
+  changes the default route, and at a cell under stress also the tensor:
+  the analytic one is the second energy derivative, the difference is that
+  of the Cauchy stress, and the two differ by the stress terms given in
+  `src/elastic/mod.rs`. `--elastic-fd` keeps the difference. On an NH2-radical
+  cell all 36 entries, the shear ones included, agree with stress
+  differences at relaxed strained cells to 1.4e-7 Eh on a scale of 0.46 Eh
+  (times the cell volume).
+- Compute the analytic third derivatives of an unrestricted (open-shell) cell
+  with two strain slots, all strain pairs including the shears
+  (`--mixed-derivatives "c0,e0,e4"`, Python `analytic_mixed_derivatives`).
+  Before, a second strain slot was refused. On an NH2-radical cell the 36
+  ordered pairs agree with displacement differences of the analytic elastic
+  tensor to 2.3e-8 relative. Three and more strain slots per tuple are still
+  refused by name.
+- Warn when an open-shell mixed derivative holds strain slots whose values have
+  not been compared with finite differences: third order with one strain other
+  than xx, fourth order with one strain other than xx or with a pair other than
+  xx, yy. The values themselves are unchanged.
+- Speed up the analytic elastic constants and internal strain of a cell. The
+  potential of the anisotropic electrostatics is built only for the moment
+  coefficients up to half the order (the interaction is symmetric), the
+  moments about the second centre of a shell pair follow from those about the
+  first, the strain Focks are built once, and the internal strain evaluates
+  two strains at a time in parallel. For the 3-atom NH2-radical cell on 4
+  cores the clamped-ion tensor takes 8.0 s instead of 13.5 s and the
+  relaxed-ion one 19.5 s instead of 43.5 s. The printed tensors are the same.
+- Compute analytic fourth derivatives with one or two strain slots on an
+  unrestricted (open-shell) periodic cell. Before, any strain slot there was
+  refused. On an NH2-radical cell, one strain slot agrees with the strain
+  difference of the analytic cubic to 3.6e-8 on a scale of 0.092, and two
+  strain slots agree with the displacement difference of the two-strain
+  cubic to 2.9e-9 on a scale of 0.071.
+
+### Documentation
+
+- Correct the DOI of the Olsen and Jørgensen response-function paper to
+  10.1063/1.448223.
+- Correct the authors of *Formulation of magnetically perturbed
+  time-dependent density functional theory* to Seth and Ziegler.
+- Correct the source of the two-dimensional Ewald sum used in the slab test to
+  Parry (1975) and Grzybowski, Gwóźdź and Bródka (2000).
+- Add the missing references for the implemented methods and the NN-xTB
+  training data, and the published versions of preprints.
+
+### Planned for 0.6.1
+
+These are not in this release; the requests that need them are refused
+with a message that names what is missing.
+
+- Analytic third and fourth derivatives of open-shell cells with three or
+  more strain slots. Tuples with one or two strain slots are carried; a
+  warning names the strains whose values have not been compared with finite
+  differences.
+- Shifted (not Gamma-centered) k-point grids.
+
+## [0.6.0-alpha.7] - 2026-12-31
+
+### Added
+
+- Slabs with a dipole across them (`pbc="T T F"`), which were refused. The
+  lattice sum of a slab contains the slab dipole term
+  ([Yeh and Berkowitz 1999](https://doi.org/10.1063/1.479595)) as a pair kernel
+  for charges, dipoles and quadrupoles, so it enters the energy, the orbital
+  energies and every derivative. Results no longer depend on the vacuum beyond
+  an exponentially small rest. The report and
+  `periodic_single_point()["vacuum_potential_step"]` (ASE:
+  `calc.vacuum_potential_step`, in V) give the difference of the potential on
+  the two sides. Polar chains are still refused.
+- Derivatives of the NN-xTB energy with the shifts that follow the structure,
+  for closed and open shells, molecules and cells, and for models that read
+  charges and spins: forces, stress, Hessians, third and fourth derivatives,
+  VPT2, IR, Raman and hyper-Raman tensors, anharmonic intensities, elastic
+  constants, equations of state, phonons, Grüneisen parameters, Born charges
+  and piezoelectric constants. The tests compare each with differences
+  (`docs/nn-xtb.md`, section 11.4), and the warnings of 0.6.0-alpha.6 are gone.
+- Linear response with an NN-xTB model: polarizabilities at any frequency and in
+  a magnetic field, hyperpolarizabilities, excitation energies (TDA and
+  Casida), stability, magnetizabilities, nuclear shieldings, spin
+  susceptibilities, dielectric tensors and Berry-phase polarizations. `--nn`,
+  `nn_model=` (69 Python functions) and `GxTB(nn_model=...)` take a model there.
+- Hessians of NN-xTB in ALPB, in CPCM-X (both modes) and in a uniform field for
+  every kind of model, and IR and Raman tensors in ALPB, self-consistent CPCM-X
+  and a uniform field.
+- The dipole spectrum at every frequency from one Krylov space
+  (`--lanczos-spectrum`, `lanczos_spectrum`, `get_lanczos_spectrum`).
+- The quantum metric of the occupied bands of an insulator and the conductivity
+  sum rule it fixes (`--quantum-metric`, `quantum_metric`,
+  `get_quantum_metric`).
+- Extend the script that builds a training subset from SPICE 2.0.1. The subset
+  covers all ten kinds of SPICE data, from ion pairs of 2 atoms to solvated
+  molecules of 110. The earlier sample stopped at 36 atoms, and a fault in the
+  reader left out every molecule of fewer than eight.
+- Add `tools/scripts/prepare_nn_corpus_reactions.py`: training manifests of
+  reaction barriers and energies from RDB7 and of atomization energies from
+  MSR-ACC/TAE25, from the authors' deposits. `gxtb-rs-train fit` takes
+  `force_seed`, so that the force frames of an epoch can be drawn anew without
+  changing the initial weights.
+- `gxtb-rs-train fit --continue` goes on with a fit that was stopped, after its
+  last whole epoch, to the same weights bit for bit. The state is in a file
+  beside the checkpoint (`model.state`) while the run is unfinished.
+
+### Changed
+
+- Third and fourth nuclear derivatives (cubic and quartic force constants) and
+  VPT2 in ALPB, CPCM or CPCM-X print one `WARNING [solvation]` line each: the
+  cavity of ALPB is smooth only to the first derivative and that of CPCM and
+  CPCM-X only to the second, so these values can jump where a cavity point
+  crosses a switching edge. The values are unchanged; the Hessian and the gas
+  phase print nothing.
+- Derivatives of an open-shell state that fills one component of a degenerate
+  shell (CH3O, C5H5, C6H6+, CH4+ near their symmetric geometry) print one
+  `WARNING [degenerate-shell]` line: the Hessian (also in its `warnings`), the
+  static and frequency-dependent polarizabilities, the dipole derivatives, the
+  Raman tensor, the first and second hyperpolarizabilities and the cubic and
+  quartic constants. They are the exact derivatives of that state, but the
+  states that fill the other components lie close by, so differences of
+  energies and finite-field runs follow them only over a range about as large
+  as the distance from the symmetric geometry, and the values grow without
+  bound there (the polarizability trace of symmetric CH3O is 4150 bohr^3). The
+  values are unchanged. The warning comes when the SCF settles such a state and
+  goes, once, as the geometry moves away (CH3O: up to 0.06 Å, not from 0.1 Å).
+- The settling of open-shell states on a degenerate shell no longer runs on a
+  cell: its symmetry operations and spin moments are those of a molecule.
+- `--keep-degenerate-state` prints one line saying that it was taken.
+
+- For slabs without a dipole the energy, forces and stress are unchanged. Their
+  orbital energies shift by one constant (they are now measured from the middle
+  of the two vacuum levels), and Hessians and phonons change for motion along the
+  normal, which makes a dipole: the former values belonged to a stack of slabs.
+  `pbc="T T T"` over the same cell still gives the stack.
+- Periodic calculations are faster: on four cores the forces of 64 NaCl atoms
+  take 3.7 s (87 s before), those of 64 urea atoms 1.8 s (56 s), the stress of
+  16 urea atoms 0.9 s (60 s) and the energy of 216 NaCl atoms 21 s (101 s).
+  Images are summed before the spherical transform and response sets, the
+  lattice sums of the multipole and dispersion interactions are formed once per
+  geometry, three-body dispersion visits each triangle once, and the k-point SCF
+  multiplies its matrices per k point. Energies, forces and stresses change in
+  the last digits (about 1e-13); a k-point SCF stops within its convergence
+  threshold of the former result (5e-11 Eh in the total energy).
+- Molecular calculations take the same integral kernels: the energy and gradient
+  of imatinib (68 atoms) take 1.1 s (3.9 s before). Values change in the last
+  digits (about 1e-14 in gradients). `DIAG_GENERAL_IMAGE_INTEGRALS=1` restores
+  the former integral route.
+- Vectorized loops use AVX2 where the CPU has it, chosen at run time. The result
+  has the same bits with and without it. `GXTB_RS_SIMD=baseline` turns it off;
+  `gxtb_rs::simd` in Rust and `gxtb_rs.simd_instruction_set()` in Python name the
+  route in use.
+- The gradient of a cell no longer builds its derivative matrices in memory: 64
+  NaCl atoms need 0.14 GB (2.2 GB before). `DIAG_MATERIALIZED_GRADIENT=1`
+  restores the former route.
+- The analytic Hessian of a cell sums the second derivatives of its integrals,
+  multipoles, dispersion, repulsion and reference charges over the images first
+  and applies the chain rule once: 2 NaCl atoms take 0.4 s (56 s before), a BN
+  layer 0.07 s (10 s). Molecules take the same kernels. Values change in the last
+  digits (at most 1e-13 Eh/bohr² in these cells). In Rust the `step` argument of
+  `DispersionSecondDerivatives::atm_frozen_density_hessian` has no effect any
+  more.
+- The third and fourth derivatives and the strain derivatives of a cell evaluate
+  the three-body dispersion once per triangle and its damping once per pair: the
+  cubic force constants test of an NH2 crystal takes 77 s, against 249 s without
+  this change.
+- Forces on a k-point grid no longer store derivative matrices of the supercell
+  and evaluate the atom pairs of one cell only.
+- **Values of cells change.** The dispersion sums of a cell stopped at a distance
+  (pairs at 60 bohr, triangle edges at 25), so the energy jumped when neighbours
+  crossed it: by up to 6e-5 Eh in CsI. They now fade out beyond that distance, to
+  70 and 32 bohr, with a switch that is four times differentiable, in energies,
+  forces, stress, Hessians and all higher derivatives. The energy changes by
+  +9e-6 Eh for NaCl, +3e-5 for CsI, −6e-6 for a BN layer (2 atoms each) and
+  +2.8e-5 for urea (16 atoms), pressures by up to 0.005 GPa. Molecules do not
+  change. The Rust structure `D4SRevParameters` has the new field `periodic`.
+- The IR and Raman tensors of NN-xTB are analytic. They were differences over
+  displaced structures.
+- Rust API: `nn::consistent_hessian` has no `step` argument, and the
+  `step_bohr` option of the NN-xTB spectra has no effect.
+- Optimizers: `initial_step` sets the length of the first step only. It scaled
+  every quasi-Newton step before, so the relaxation of the ions behind
+  `--elastic-relax-ions` could stop at its 100 iterations, and
+  `optimize_periodic` in Python (default 0.05) took many more steps than it
+  needed. The minima are the same.
+- With a model, derivatives that hold the shifts fixed are refused by name:
+  gradients and Hessians of excited states, the geometry derivatives of the
+  magnetizability and the optical rotation, and vibronic couplings.
+
+### Fixed
+
+- Python and ASE say with a `UserWarning` when a structure holds elements that
+  the NN-xTB model was not trained on. The command line said so already. The
+  text names the elements and also says how the atoms beside them are treated.
+- `GeneratedScfOptions::periodic_matrix_free_ewald` (Rust only, off by default):
+  the energy of the converged state lacked the second-order charge term without a
+  word (0.03 Eh for a layer of HF).
+- Settle open-shell states on a degenerate shell, so the energy, gradient,
+  Hessian and responses no longer depend on how the molecule is oriented or
+  where the SCF started:
+  - Nearly linear π radicals (NCO, CO₂⁺, N₂O⁺, NCS, HCCH⁺, NCCN⁺ and others)
+    are put on the lower of the two symmetric orientations of the π shell.
+    The soft turn of the shell is solved in the response (by block
+    elimination) where its curvature is resolved, from bends of 1e-4 Å up.
+    Below that the result is returned with `WARNING [reference] RESULT
+    LIKELY WRONG` and `converged = false`, as in alpha.6. Values change from
+    alpha.6 where alpha.6 kept another orientation: HCCH⁺ bent by 1e-2 Å has
+    its bend at 563.2 cm⁻¹ (728 before), and NCCN⁺ no longer stops.
+  - Open-shell states that fill one component of a shell degenerate in the
+    symmetry of their geometry (CH₃O, C₅H₅, C₆H₆⁺, CH₄⁺ and others with a C₃
+    to C₈ axis or an S₄, S₆, S₈ axis, at or up to about 0.2 bohr from the
+    symmetry) are converged tightly, followed down from a saddle in the
+    orbital rotations, and compared with their neighbouring minima. The
+    lowest is kept. Before, CH₃O's polarizability ranged from 3566 to 8894
+    bohr³ (once 199215) between orientations with no warning, and a start
+    on a saddle was refused. Where the default open-shell mixer does not
+    converge on such a molecule, the SCF is solved again by direct
+    minimisation (GDM); the state's `scc_options` shows the mixer used.
+  - These molecules need more SCFs: CH₃O's SCF takes 0.26 s (0.016 s before),
+    its Hessian 0.74 s. Molecules that break no symmetry pay only a
+    permutation test of the frame and are bit-identical to before (water,
+    CO₂, CH₃, HCN, NO₂, NH₃⁺, benzene, allyl), in the same time.
+  - New option `GeneratedScfOptions::settle_degenerate_shell` (default
+    `true`; replaces `orient_pi_shell`, which no release had), CLI
+    `--keep-degenerate-state`, Python `keep_degenerate_state=` on every
+    molecular entry point and in the ASE calculator: keep the state where
+    the SCF stopped. New report fields `GeneratedScfState::pi_orientation`
+    and `GeneratedScfState::degenerate_shell`.
+  - The decision rules are proved with Kani (13 properties, each checked to
+    fail when its rule is broken on purpose; `validation/kani/orientation`).
+- NN-xTB: a trained atom no longer reads a neighbour whose element was not in
+  the training data. It read an untrained row of weights, so energies and
+  derivatives of such structures depended on the initial weights: by up to
+  6 kcal/mol for TiCl4 with a test model. The energies of structures that hold
+  an element outside the training change; all others keep every bit.
+- NN-xTB with post-SCF CPCM-X: the Hessian holds the network's share of the
+  restoring free energy. It was missing, by up to 3e-3 Eh/bohr^2 for water
+  with a test model, and with it the frequencies were off.
+- ASE: `efield=` of the calculator is refused by the 29 `get_*` methods that
+  have no field (magnetic, Floquet, conceptual-DFT and X-ray properties among
+  them). They returned the values without the field. `get_stability` and
+  `get_magnon` now hand the field on.
+- ASE: `get_conceptual_dft` returns `ionisation_potential` and
+  `electron_affinity` in eV and the softnesses in 1/eV, and
+  `get_spin_conceptual_dft` returns `chemical_potential`, the hardnesses, the
+  charge-spin coupling, the softnesses and the densities of states in eV units.
+  They were in hartree beside chemical potentials in eV.
+- ASE: `get_electron_phonon` returns `omega_log`, the frequency grid, the
+  phonon smearing and the area under the spectral function in eV and the
+  density of states in states/eV, and `nearest_band_offset` as the multiple of
+  the smearing that it is. The first four were in atomic units, and the last
+  was multiplied by the hartree in eV.
+- ASE: the terms of the energy in `get_magnetic_field_state` (`charge_terms`)
+  and `get_magnetic_field_gradient` (`energy_breakdown`), and the orbital
+  energies and Fermi levels in `get_electronic_structure`, are in eV like the
+  energies beside them. They were in hartree.
+- ASE: `get_cotton_mouton` uses the solvent, field, temperature, model and SCF
+  settings of the calculator. It returned the gas-phase value whatever they
+  were. `cotton_mouton` in Python takes them too.
+- Command line: 46 options that only configure another request, such as
+  `--elastic-relax-ions` for `--elastic` or `--bfield-no-tmag` for `--bfield`,
+  are refused when that request is missing. The message names the request. They
+  were ignored.
+- Free energy at an electronic temperature: `free_energy` of a periodic
+  calculation from Python and ASE holds the entropy term (it was the internal
+  energy, and `electronic_entropy` was 0). The optimization of a molecule,
+  the equation of state, the quasi-harmonic volume scan and forces by
+  differences use the free energy, whose derivative the forces are. Without an
+  electronic temperature nothing changes.
+- Electronic temperature: the occupations of a molecule hold the number of
+  electrons to rounding. They were accepted within 1.5e-8 electrons, which left
+  steps of up to 5e-9 Eh in the energy and 1e-6 in differences of it.
+- A calculation in a process that Python made with `fork` (the default of
+  `multiprocessing` on Linux before Python 3.14) waited without end, because the
+  threads of the parent do not exist there. Such a process now starts its own.
+- The response solvers refused a reference with a flat direction only if
+  its curvature rounded to a negative number. A curvature below 1e-12 Eh is now
+  refused whatever its sign.
+- After a panic in another thread the divide-and-conquer SCF no longer
+  named a limit cycle of the charges.
+- Fix a panic ("RefCell already borrowed") when SCF densities are built on
+  several rayon threads at once, as a finite-difference Hessian or a caller's
+  own parallel loop does: the work buffer of the density product was held
+  across faer's parallel product, and a waiting worker could start another
+  density on the same thread. Values do not change.
+- Fix a possible deadlock in the analytic Hessian with self-consistent CPCM-X:
+  the shared value cache was filled under a `OnceLock` initialization guard
+  from inside the per-coordinate parallel loop, and its fill runs parallel
+  solves. It is now built outside the guard (racing callers may build it more
+  than once and all use the first). Values do not change.
+
+## [0.6.0-alpha.6] - 2026-12-30
+
+- Add `--diffuse` for `--polarizability` and `--raman`: the linear response with
+  added diffuse functions on the unchanged g-xTB ground state, without
+  two-electron integrals, with analytic nuclear derivatives. It covers isolated
+  closed-shell molecules of H, C, N and O in the gas phase and is experimental.
+  Python and ASE take `diffuse=True` and `memory_limit_mib=` in
+  `polarizability` / `get_polarizability` and `vibrational_spectra` /
+  `get_vibrational_spectra`. Rust has the module `response::diffuse`, and
+  `VibrationalOptions` has the new field `diffuse`. Results without the option
+  do not change. [Model and accuracy](docs/diffuse-response.md)
+- Remove the fixed size limits of the extended-basis (`--extended-tda`,
+  `--extended-rpa`, their gradients and Hessians), ionic and guide-CI
+  calculations: 64 AOs, 768 particle-hole pairs and 256 augmented AOs. A
+  calculation now compares its estimated memory with the available memory, or
+  with a limit given by `--ionic-memory-limit MIB`, `memory_limit_mib=` in
+  Python and ASE, or `memory_limit_bytes` in `ExtendedTdOptions` and
+  `IonicVirtualOptions`. The two Rust option structures have this new field.
+  Building the packed integrals takes half the peak memory it took before.
+- UNVERIFIED: derivatives of the NN-xTB energy along the path of the
+  network's shifts. The Hessian of open shells and cells, the forces and stress
+  of open-shell cells, the third and fourth nuclear derivatives and VPT2 now run
+  with `--nn` (and, except for the third and fourth derivatives, with
+  `nn_model=` in Python and ASE). They print a warning: the code is unfinished
+  and most of it has not been compared with differences. Models that read
+  charges and spins are refused there. See `docs/nn-xtb.md`, section 11.4.
+- The parameter slopes of a closed-shell cell with an NN-xTB model come from
+  one converged SCF for all classes. Four classes took differences of 14 SCFs
+  per atom before. Forces and stress agree within the error of those differences.
+- Fix the analytic Hessian of linear molecules with a partly filled π shell
+  (radicals such as OH, NO, CN and NCO, triplet O₂, and singlets such as O₂
+  and NH, restricted or not). The rotation of the shell about the axis is
+  free, and the response solves now run in its complement. Before, the
+  Hessian failed in about half of the orientations of the molecule, and more
+  often when the SCF started from another geometry's density (a scan, an
+  optimization step, `--stab-follow`). It now gives one Hessian in every
+  orientation. Molecules without such a shell get bit-identical Hessians.
+- Decide whether a molecule is linear the way the vibrational analysis does
+  (by its moments of inertia), so the response and the projection of the
+  frequencies agree. A bend of 1e-6 Å used to count as linear in one and bent
+  in the other, which mixed the two bending frequencies of a π radical.
+- Flag the Hessian of a NEARLY linear molecule with a partly filled π shell
+  whose turn about the axis is soft (curvature below 1e-3 Eh). The result is
+  still returned, with a `WARNING [reference] RESULT LIKELY WRONG` line that
+  says which values are affected (the bending block and everything built on
+  it) and what to do (start the SCF fresh, without a density from another
+  geometry), and the Hessian is reported as not converged (`converged =
+  false`, provenance `Unconverged`, "UNCONVERGED" on the command line). This
+  release errs on the safe side: a correct result gets the warning too.
+  Before, such a run could return a wrong bending frequency with no warning
+  (655 cm⁻¹ for NCO bent by 1e-6 Å, against 567.5 and 668.2 for the two
+  orientations of the shell; 600 to 657 against 542.9 for CO₂⁺). When a
+  response solve stops on negative curvature, so there is no value, the error
+  says why.
+
+## [0.6.0-alpha.5] - 2026-12-28
+
+- Complete the derivatives of the additive CPCM-X mode (`--cpcmx-mode
+  post-scf`). Dipole moments, IR and Raman intensities, frequency-dependent
+  polarizabilities and hyperpolarizabilities, mixed nuclear and field
+  derivatives, magnetizabilities, nuclear shieldings, excited-state surfaces,
+  and the Hessians of RO-g-xTB, GKS and MRSF-TDA references include the
+  response of the restoring free energy, for closed and open shells and at a
+  finite electronic temperature where the reference has one. Energies,
+  gradients, dipole moments and polarizabilities in a magnetic field do too.
+  Some of these were refused before, and some left the restoring part out.
+- Differentiate the surface term of the SMD model analytically for every
+  solvent, the pair tensions included.
+- Speed up solvated derivatives: the cavity equations are solved in the nuclear
+  variables alone. The post-SCF CPCM-X Hessian of water takes 12 s where it
+  took 106 s, and its IR intensities 13 s where they took 152 s.
+- Take `cpcmx=` and `cpcmx_mode=` in every Python function that takes
+  `solvent=`, and in the ASE methods on them. The functions that describe the
+  density of the conductor in the post-SCF mode warn about it, and the command
+  line prints the same line.
+- Report the origin of a GKS Hessian in Python as `hessian_provenance`.
+- Serve the mixed nuclear and field third derivative of open shells
+  (`analytic_third_derivatives_along`), with and without a solvent. The
+  anharmonic IR intensities of an open shell (`--anharm-intensities` and
+  `anharmonic_intensities` in Python) were refused before.
+- Correct the dipole moment of the post-SCF CPCM-X mode. It was the moment of
+  the conductor density and is now the field derivative of the energy.
+- Correct NN-xTB in the post-SCF CPCM-X mode. The gradient left the density
+  response out of the network's part, and `nn::consistent_energy` returned the
+  energy without the free energy of the solvent or the electronic entropy.
+- Record two changes of 0.6.0-alpha.1 that change values and that its entry
+  left out. The full-operator London phase (`FullOperator`) scales the diatomic
+  overlap with the projectors of the bond, so its energies no longer depend on
+  the azimuth of the bond frame; values change for systems with p or d shells
+  in a magnetic field. The smooth `erf` partition of DC-g-xTB uses the
+  full-precision error function in place of a fit with an error of 1.5e-7, so
+  its energies change by about 1e-7 Eh.
+- Take three SCF snapshots of the tests again (closed-shell water, a water
+  crystal and cobaltocene). The earlier files came from before 0.5.0 and were
+  less converged; new tests check the stored states for convergence. No
+  calculation changes.
+- Rust API: `cosmors::geometry_gradient` is removed, and
+  `NonElectrostaticReport` holds the surface term in `cds` with its gradient in
+  `cds_gradient`.
+- Let the NN-xTB network read charge and spin. A model trained with `[model]
+  density_head = true` adds an energy that depends on the atomic charges and
+  spin moments of the SCF, at most 0.05 Eh per atom. It is part of the SCF
+  functional, so gradients, stress, polarizabilities and excitation energies
+  include it. `--nn`, `nn_model=` and `GxTB(nn_model=...)` run such a model
+  without a further option. Older weight files give the results they gave.
+- Refuse damaged NN-xTB weight files: cut or extended files, sizes that do not
+  match the header, weights that are not finite and stored responses with
+  numbers that are not finite.
+- Add `[fit] subset_weights` and `[output] report` to `gxtb-rs-train fit`: an
+  extra weight for chosen data sets, and a table of the error of every training
+  and validation row with and without the correction.
+- Add scripts that build a training subset from SPICE 2.0.1 and grouped
+  cross-validation folds.
+- Compute analytic quartic force constants several times faster, with the
+  same values. Each density-carrying term of the frozen functional now builds
+  its integrals only to the geometry order it reads, and the terms on four
+  (three) Cartesian slots use the polarization identity over one-variable
+  Jets. On eight methanol quadruples the quadruple stage went from 9.0 s to
+  0.9 s; on four CH2F-radical quadruples the whole run went from 5.8 s to
+  1.2 s (4 threads). The largest change in any value is 2e-15 absolute. The
+  old route stays reachable with `DIAG_QUARTIC_UNSTAGED=1` and
+  `DIAG_QUARTIC_UNPOLARIZED=1`.
+- Report the exact divide-and-conquer gradient for unrestricted runs as well
+  as restricted ones: one adjoint per spin channel, coupled through the
+  unrestricted response kernel. On a water chain capped by a CH3 radical it
+  agrees with the free-energy difference to 3.6e-11 Eh/bohr, where the
+  previous assembly gradient was off by 1.2e-4. The stress of an unrestricted
+  DC run still uses the assembly route and says so.
+- Compute the mixed analytic third derivatives with one strain slot on an
+  unrestricted (open-shell) periodic cell. The new per-spin strain response
+  supplies the first-order strain legs. On an NH2-radical cell the third derivatives
+  Φ(R,R,ε_xx) agree with the strain difference of the analytic Hessian to
+  2.5e-7 on a scale of 1.1. Open-shell fourth derivatives with a strain
+  slot, third derivatives with more than one, the open-shell elastic
+  constants and the open-shell DC stress are still refused by name.
+
+## [0.6.0-alpha.4] - 2026-12-27
+
+- Compute forces and stress of periodic cells on the NN-xTB energy. The
+  parameter shifts follow the atoms and the cell in both. The command line
+  (`--nn`, also with `--opt`, `--stress` and `--cell-opt`), Python
+  (`periodic_single_point` and `optimize_periodic` with `nn_model=`) and ASE
+  (`GxTB(nn_model=...)` with energy, forces and stress) take cells.
+- Correct `--nn --stress` and `--nn --cell-opt`. The stress they used left the
+  parameter shifts out.
+- Compute IR and Raman spectra on the NN-xTB energy (`--nn` with `--ir` or
+  `--raman`, `vibrational_spectra(nn_model=)`, ASE `get_vibrational_spectra`).
+  The parameter shifts follow the atoms in the dipole and polarizability
+  derivatives.
+- Refuse `--nn` with drivers that displace or strain the structure at the
+  shifts of the input geometry (`--elastic`, `--phonons`, `--eos`, `--toec`,
+  `--cubic-fc`, `--born-charges`, `--piezo` and related options). Their results
+  did not belong to the NN-xTB energy.
+- Add `gxtb-rs-train fit`: train an NN-xTB model on stored electronic
+  responses. One SCF per structure is kept in a file that later runs share, and
+  an epoch then costs network passes only. It trains reaction energies and
+  forces, for closed and open shells, and re-anchors on real SCFs. `[fit]
+  classes` restricts the correction to chosen parameter classes.
+- Add `gxtb-rs-train compact`, which writes a finished checkpoint in single
+  precision at half the size.
+- Speed up small networks: the activation no longer calls the C library's
+  exponential. Forward passes of the `lite` size take an eighth of the time and
+  reverse passes a quarter.
+
+## [0.6.0-alpha.3] - 2026-12-26
+
+- Compute the analytic excited-state gradient and Hessian of periodic cells and
+  optimize excited states in a fixed cell, for singlets, triplets and open
+  shells, TDA and RPA. The command line (`--td-state`, `--td-hessian`,
+  `--opt-excited`), Python (`excitations` and `optimize_excited_state` with
+  `cell` and `kpoints`) and ASE (`get_excitations`,
+  `get_optimized_excited_state`, and `excited_state=` for energy and forces at
+  the Γ point) take them.
+- Extend the analytic excited-state Hessian to triplet roots above the lowest
+  and to RPA roots of molecules with degenerate orbitals.
+- Extend the Herzberg–Teller transition-dipole derivatives to RPA, to every
+  root and to open shells.
+- Sum the EXAFS Debye–Waller factors of a crystal over its phonons on a q grid
+  (`--exafs-qgrid`, `qgrid=`). Supplied values keep working.
+- Analyse the stability of an unrestricted reference against complex and
+  spin-mixed orbitals (`external-complex`, `external-generalized`). Both are
+  now part of the default analysis of an open shell, whose `stable` verdict
+  covers them.
+- Follow an external instability into the complex noncollinear spinor SCF on
+  request (`--stab-follow-external`, `follow_external=True`).
+- Convert `lowest` and `resolution` of the ASE method `get_stability` to eV,
+  like its other energies. They were in Hartree.
+- Extend RO-g-xTB (`--roks`, `roks`, `get_roks`, `GxTB(roks=True)`) to cells on
+  a k mesh with the analytic gradient, stress (`--roks-stress`, `stress=True`)
+  and Hessian of cell-periodic displacements, to static electric fields, and to
+  the gradient in every CPCM-X mode. The Hessian now covers thermal
+  occupations, a field, ALPB and variational CPCM-X.
+- Report the dipole moment, static polarizability, atomic polar tensors and IR
+  intensities of the ROKS and noncollinear GKS references. With
+  `GxTB(roks=True)` the ASE frequencies, IR spectrum, dipole moment and
+  polarizability follow the ROKS surface.
+- Include the derivative of the network shifts in the ROKS gradient under an
+  NN model. `--roks --nn` and `--roks --opt --nn` use it. The former gradient
+  held the shifts fixed.
+- Extend MRSF-g-xTB to static electric fields and cells at Γ, and its gradient
+  and Hessian to ALPB and CPCM-X. Python and ASE accept these settings.
+- Add the analytic stress of noncollinear GKS (`--gks-stress`, `stress=True`),
+  CPCM-X solvation, and geometry optimization on the GKS surface
+  (`--gks --opt`).
+- Add an optional stability analysis of the spinor reference that follows an
+  unstable mode to a lower state (`--gks-follow-instabilities`,
+  `follow_instabilities=True`).
+- Improve the convergence of ROKS and GKS. Thermal references use a
+  trust-region Newton step for orbitals and occupations together, and k-mesh
+  references keep the translation symmetry. A thermal spin–orbit case takes 42
+  cycles in place of 314 to 416.
+- Compute the GKS Hessian of linear radicals such as OH, whose spatial
+  degeneracy does not couple to the displacements.
+- Add machine-checked proofs of selected functions with the Z3 theorem prover:
+  packed and periodic indices, determinant signs, the k-point reduction, the
+  hand-written derivatives of the interaction kernels, switching functions and
+  the Taylor-jet algebra. They read the Rust source and are development tools;
+  no user needs Z3. See `validation/formal/README.md` for their limits.
+- Refuse a k-point grid whose number of points does not fit the address space,
+  such as `--kpoints 4194304 2097152 2097152`. The product used to wrap around,
+  and the program could run out of memory instead of reporting the input.
+- Pair every point of an even Monkhorst-Pack grid with its negative in
+  `time_reversal_reduce`. Shifted grids used to combine points that are not
+  related by time reversal. The command line and Python only use grids that
+  contain the zone centre, whose results do not change.
+- Return 0 from `eeqbc_vdw_rad_pair` when an atomic number is 0, as it does
+  beyond the table. It used to return the radius of another pair, or to
+  panic in debug builds.
+- Return the coupling `alpha` from `mfx_offsite_gamma_deriv_w` at zero
+  distance, where it used to return 0. No calculation evaluates it there.
+
+## [0.6.0-alpha.2] - 2026-12-25
+
+- Convert every dimensional field of the ASE Floquet results. The Cartesian
+  Hessians and gradients, path derivatives, nuclear forces, multitone
+  quasienergy shifts and complex harmonics were still in atomic units, although
+  the ASE surface is documented in eV and angstrom. The Rust, native Python and
+  command-line values do not change.
+- Bring the remaining Python tests up to date with the ASE units used since
+  0.5.1, and check the CPCM-X second hyperpolarizability against field
+  differences of the first.
+- Add the magnetic response of periodic insulators: the magnetizability and its
+  nuclear derivative, the hypermagnetizability, nuclear shieldings, magnetic
+  circular dichroism and London-orbital circular dichroism. Extensive values
+  are per primitive cell. The command line, Python and ASE report them.
+- Extend the self-consistent field in a commensurate magnetic flux to general
+  flux directions, momentum meshes, the complete model with multipoles and
+  semilocal potentials, and thermal occupations.
+- Expose the nuclear derivative of the magnetizability as
+  `--magnetizability-gradient`, `magnetizability_gradient` and
+  `get_magnetizability_gradient`.
+- Evaluate the periodic nuclear-dipole integrals with an Ewald split. The
+  result no longer depends on the wave-vector cutoff, whose default is now
+  8 bohr⁻¹. Periodic nuclear shieldings change where the former cutoff was too
+  short for compact orbitals such as those of oxygen.
+- Make the opt-in time-odd exchange of the dynamic polarizability and the first
+  and second hyperpolarizabilities available from the command line
+  (`--time-odd-exchange` with `--alpha-omega`, `--beta` and `--gamma`) and from
+  Python (`time_odd_exchange=True` on `dynamic_polarizability`,
+  `hyperpolarizability`, `second_hyperpolarizability` and the matching ASE
+  methods). The default is unchanged. Damped response, smeared occupations,
+  iterated basis charges and post-SCF CPCM-X are refused with the reason.
+- Run the frozen Floquet spectrum of an unrestricted reference from the command
+  line (`--floquet` with `--uhf`) and from Python (`floquet_spectrum` and
+  `floquet_multitone` with `uhf`), with each spin channel and the spin-summed
+  harmonics in the result.
+- Add the molecular two-component ionic-core spectrum to the command line
+  (`--ionic-two-component-excitations N`) and to Python
+  (`ionic_two_component_excitations`, `GxTB.get_ionic_two_component_excitations`).
+- Report the number of discarded metric directions and the cutoff margin of the
+  frozen ionic-core gradient on the command line and in Python.
+
+## [0.6.0-alpha.1] - 2026-12-25
+
+This is a preview of 0.6.0. Interfaces can still change before the release.
+
+- Add mixed nuclear-strain analytic fourth derivatives for closed-shell
+  references.
+- Add the exact DC-g-xTB gradient and stress, including the density response of
+  the divide-and-conquer map. The command line and Python report them for
+  restricted runs.
+- Strengthen Floquet and ionic-core excitations.
+- Add the nuclear gradient of the full-operator London phase and the analytic
+  nuclear derivative of the magnetizability.
+- Extend London ECD to the Tamm-Dancoff approximation, triplets and general
+  references, and extend MCD to triplets.
+- Add opt-in time-odd exchange to the dynamic polarizability and first and
+  second hyperpolarizabilities. It is available from Rust only in this preview.
+- Update PyO3 and numpy to 0.30, and update the dependencies that had security
+  advisories or yanked releases. Add a cargo-deny policy.
+- Keep the crates.io package under its 10 MB limit by leaving out files that a
+  build does not read.
+- Attribute the EEQ-BC implementation to multicharge (Apache-2.0) and record the
+  EEQ 2019 coefficients and average coordination numbers that are bit-identical
+  to its public 0.6.0 tables. This replaces the statement that multicharge was
+  inspected but not imported. No numerical value or calculation changes.
 
 ## [0.5.2] - 2026-11-29
 
@@ -710,7 +1528,7 @@ clippy (`--all-targets` and `--features python --lib`, `-D warnings`); lib `peri
 - **The two validation refusals, root-caused and fixed**:
   - **CsCl (non-finite)**: the kernel geometry's `dispersion.d4_scf` channel. The D4 pairwise reference weights of chlorine against a chlorine partner (CN 7.343 against references `[0, 0.998]`, width 6, dominant exponent 241.6) had `N = 1.19e-105` — inside the old `sqrt(MIN_POSITIVE)` guard, yet `2/N³ = ∞` in the order-2 Jet reciprocal. Fixed at the root by the dominant-exponent (log-sum-exp) shift, `N ≥ 1` by construction (d39fdb6, gated at the chlorine and at a generic point; the bitparity cobaltocene fixture re-pinned with the measured attribution).
   - **MgO (not a minimum)**: an electronic internal instability of the Γ-only 2-atom torus (`InternalReal` −0.3526 Eh, triply degenerate; `ExternalSpin` +0.069, `ExternalComplex` +0.164; the `[2,2,2]` reference is stable at +0.214 in every channel). Followed inside RHF (`stabilize` + `options_for_stabilized_reference`, never a class change): 2 descents, energy drop 8.542e-2 Eh, lowest eigenvalues → [+0.0131, +0.0881, +0.1570]. The stabilized basin breaks the lattice symmetry (α^cell anisotropy 0.979) and its `Γ` modes carry 3 imaginary modes (lowest −1503.6 cm⁻¹), which the report names and the tensor proceeds past (a negative wave-function curvature is followed by the stability analysis). The physical row is `[2,2,2]`.
-- **Gates** (measured before the branch-tip run; the whole suite is re-run there): the [R12] discretization identity (30.13) on distorted NaCl `[2,2,2]` — the Richardson grid derivative of `α^cell` equals (30.10) − Δ to 1.97e-8 on 12.28 (1.6e-9 relative; ratios 3.97–4.00; Δ is 36–53 % of the tensor there, so the identity is tested where it bites; FD step cap 6e-3 bohr, where the h⁴ term stays below the h² term — at 1.54e-2 the ratio read 5.26); the AES term at the ground density is the Born-charge AES term (9.7e-16); the multi-potential AES switch is bit-identical (12168 entries); the acoustic sum rule 9e-14 on NaCl `[2,2,2]`.
+- **Gates** (measured before the branch-tip run; the whole suite is re-run there): the [R12] discretization identity (30.13) on distorted NaCl `[2,2,2]` — the Richardson grid derivative of `α^cell` equals (30.10) − Δ to 1.97e-8 on 12.28 (1.6e-9 relative; ratios 3.97–4.00; Δ is 36–53 % of the tensor there, so the identity is tested where it matters; FD step cap 6e-3 bohr, where the h⁴ term stays below the h² term — at 1.54e-2 the ratio read 5.26); the AES term at the ground density is the Born-charge AES term (9.7e-16); the multi-potential AES switch is bit-identical (12168 entries); the acoustic sum rule 9e-14 on NaCl `[2,2,2]`.
 - **15-system validation** (`dfpt::field_raman::validation`, `#[ignore]`; the pre-run on the tree before the D4 fix, 5862 s): NaCl, LiF, KBr Γ tori `|T|` 1e-11 / 2e-14 / 8e-14 (zero by inversion), CaF2 19.1 (the Ca site 7e-14), Si 328 (closed-shell limit 2.7e-9), ZnS 1077, distorted NaCl 2724, the LiH chain 62.8, H2O / NH2 / CH3 / O2 / H2O+ in 12-bohr boxes 3.9–19.8; ASR ≤ 1.2e-12 (1.14e-12 on distorted NaCl; this entry read "≤ 1e-12" until 0.4.1), `|T_ab − T_ba|` ≤ 1.6e-12 (1.53e-12 on Si; read "≤ 1.5e-12"), covariance under every symmetry of the 48 signed permutations about the sites and pair midpoints ≤ 2.4e-11; the two refusals are the CsCl and MgO items above. The Im check is 1e-10 relative with the table's `max(scale, 1)` floor for a tensor that vanishes by symmetry (MgO `[2,2,2]`), and a NON-vanishing tensor at complex `k` (distorted NaCl `[2,2,2]`) carries it under the plain relative bar. The branch-tip run (17 rows) is reported with the release checks.
 - **design §12 (the heavy-gate backlog) entry 8**: the `[3,3,3]` refinement arm of the discretization gate is registered, not run — the `[2,2,2]` tensor measured 934 s (AES 415 s over 144 calls, the frozen-kernel Jet 352 s over 9 calls, pairs 81 s, columns 53 s, legs 32 s), extrapolating to ≈2.5–3 h per tensor and ≈4 h for the gate. The AES term now goes through main's multi-potential entry (ad73db0; one moment-block build for the three dipole potentials, `to_bits`-gated in `the_multi_potential_aes_derivative_is_the_single_potential_route_bit_for_bit`).
 
@@ -2163,7 +2981,7 @@ covered too.
 **NN-xTB, the first attribution (design §12 (NN-xTB performance)).** `src/nn/model.rs` is
 instrumented and `tests/nn_cost_probe.rs` is the `#[ignore]`d probe.
 `profiler::record_batch` was added for it: a `ProfileScope` costs a mutex and a
-map lookup per interval, which is nothing at hundreds of calls and ruinous at
+map lookup per interval, which is nothing at hundreds of calls and prohibitive at
 the millions a per-edge loop sees, so such a loop times itself and reports the
 count and the total once. Measured, molecular `faithful`, 192 atoms, 5328
 edges: **the radial MLP is 87.2 % of the forward pass** (42 624 evaluations,
@@ -2283,7 +3101,7 @@ exactly the two fields a `GeometryResponseColumn` holds. What was missing:
 3. the OPEN-SHELL Pulay leg. `W = P F P / 2` holds because a doubly occupied
    `P` carries the factor 2; per spin the occupations are 1, so the identity
    is `W_s = P_s F_s P_s` with no half and `W = W_alpha + W_beta`. This is a
-   Distinct object from (1) and (2) and would have bitten second: the
+   Distinct object from (1) and (2) and would have shown next: the
    restricted check is certified against a measured residual and refuses an
    open shell in its own right. It is now certified the same way, at
    `8.211e-12` on the doublet (corrected: the 9.9e-13 first reported was
@@ -3007,7 +3825,7 @@ model — quantified (H2 FC-only `J = 1.16e3` Hz against an experimental ~280 Hz
 `|K^FC(O,H)|` 16× smaller than `|K^FC(H,H)|` on water) and pushed into
 `warnings` by both entry points. The FC–SD cross term is the largest single
 component of the water tensor. DSO has no finite-field oracle and none was
-fabricated.
+made up.
 
 **Fixed — seven order-dependent rayon reductions.** Six periodic virials and
 adjoints plus the matrix-free Ewald reciprocal sum, which runs every SCC cycle,
@@ -3527,10 +4345,10 @@ PARAMETRIZATION. For a real `X` (Hermitian sector) `X + Xᴴ = 2 Sym(X)` and the
 constraint fixes the symmetric part; for `X = iY` with `Y` real (the
 anti-Hermitian sector a `(B,F)` product lives in) `X + Xᴴ = 2i Anti(Y)` and it
 fixes the antisymmetric part. **The constrained and the free halves swap**, so
-`U^{(BF)}_oo = −½T^{(BF)}_oo` written with a complex `T` is true but useless:
+`U^{(BF)}_oo = −½T^{(BF)}_oo` written with a complex `T` is true but does not apply here:
 in the production variables the rule is `Anti(Ũ_oo) = −½T̃_oo`. The metric
 terms of §3.3's right-hand side also lose their `(a,b)`-symmetric partner,
-because the field leg has no metric response at all, which kills one member of
+because the field leg has no metric response at all, which removes one member of
 each pair and leaves the surviving sign to come from `Σ̃ᵀ = −Σ̃` alone.
 
 **The Cotton-Mouton mixed pair built and gated** (`src/magnetic/mixed_pair.rs`, driven by
@@ -3988,7 +4806,7 @@ own propagators). `TdState::transition_dipole` is reused verbatim; only the
 velocity and angular moments are built here, from a global gauge origin
 (`MomentOrigin::Global`), not the pair midpoint the magnetic track uses.
 `R^length = −(1/2c)·d·ℓ` and `R^velocity = +(1/(2cω))·w·ℓ`, with the magnetic
-transition moment stored as its imaginary part rather than as a fake real
+transition moment stored as its imaginary part rather than as an artificial real
 vector.
 
 Every sign was pinned by a measurement, not by inspection: the velocity
@@ -5747,7 +6565,7 @@ stress from `periodic_stress` and difference it raw, so one frame error lands
 on both, and two independent-looking references agreeing on a wrong number is
 not corroboration.
 
-Two rival hypotheses were killed by measurement rather than by argument. The
+Two rival hypotheses were ruled out by measurement rather than by argument. The
 reference's own inner FD is inert — sweeping the inner stress step over
 `2e-3 / 1e-3 / 5e-4` left the residual BIT-IDENTICAL at `2.526655e-5`, because
 the stress is analytic on this path. And the "real discontinuity in the
@@ -6051,7 +6869,7 @@ byte-identical.
 `generated.scf` — the ZERO-FIELD spectrum — while reporting `E(B)`. At `kT > 0`
 the variational quantity is `A = E − T·S_el`, so that would have been a free
 energy the gradient beside it is not the derivative of; at the default `kT = 0`
-the term is exactly `0.0`, which is why it had never bitten. `InvalidInput`,
+the term is exactly `0.0`, which is why it had no effect so far. `InvalidInput`,
 naming both alternatives (run at `kT = 0`, or read `E(B)` off
 `GeneratedScfState::magnetic_field` without claiming a gradient).
 
@@ -6429,7 +7247,7 @@ switch established. It costs no second solve: the leg is an additive term in
 the MO-diagonal identity, so the frozen answer is a subtraction, asserted
 bitwise so the seam cannot quietly stop being the seam.
 
-**L3 — the perfect-impostor constructor, again.** The displaced-geometry helper
+**L3 — the look-alike constructor, again.** The displaced-geometry helper
 rebuilt through `Molecule::new(atoms, charge)`, which drops the multiplicity
 And the cell. Harmless on water, and verbatim the pattern that produced a
 Richardson-clean (ratio 4.0000) finite difference disagreeing with the analytic
@@ -6997,7 +7815,7 @@ row is per atom while a frequency row is per q.
 Gated by identities, not values (`tests/phonon.rs`): unit normalization,
 pairwise orthogonality across every non-degenerate pair (skipped by frequency
 splitting, so a real failure inside a multiplet is never excused by its own
-symptom), and — the one that bites — the three acoustic branches at Γ
+symptom), and — the one that matters — the three acoustic branches at Γ
 reproducing the rigid translations `√m_a ê_α` to 1e-6 of their norm. A
 scrambled atom/axis map inside the emitter passes the first two and fails the
 third.
@@ -7242,7 +8060,7 @@ refuses outside the sector.
 One real defect surfaced, in a test rather than in the kernel. The gate
 asserting that a real-phase `q` keeps a real probe real built its probe through
 `q_partner` and demanded exact reality, but `e^{iπ}` in floating point is
-`−1 + 1.22e-16 i`, so 1e-19 of rubbish rode along. The probe is now built from
+`−1 + 1.22e-16 i`, so 1e-19 of rounding came along. The probe is now built from
 the integer sign `(−1)^{2q·n}` with no trigonometry, and the gate additionally
 asserts that the kernel's own trigonometric `e^{iq·T}` agrees with that sign to
 1e-15 (0 at `q = 0`, 1.5e-18 relative at `q = ½`). No kernel code changed and
@@ -7535,7 +8353,7 @@ recorded artifact.
   The deviation it measured was the SCF's own residual (the orbitals are
   eigenvectors of the stored Fock; the SCF density is the mixed one), which
   tracks whatever tolerance requested: 2.2e-9 at the default 2e-5
-  RMS, 1.4e-6 at 1e-3, 7e-4 at 1e-2 — and the message blamed the electronic
+  RMS, 1.4e-6 at 1e-3, 7e-4 at 1e-2 — and the message named the electronic
   temperature of a `kt = 0` run.
 - Fixed in three moves. (i) A density mismatch is a verdict on the report,
   not an error: `orbital_report` returns `converged = false`, the measured
@@ -7840,8 +8658,8 @@ derivative and the energy strain derivative against the hand-written routes
 and the production stress (≤1e-12); gate3 Cartesian orders 3–4 and the second
 strain derivative against Richardson with the [3.5, 4.5] ratio window; gate4
 α invariance of the energy, its derivatives, and the finite-q kernel's real
-And imaginary parts (the reference implementation's 2D sign bug lived in the
-fourth digit of `Im Φ_q` for months because only the energy was checked);
+And imaginary parts (a check of the energy alone does not see a sign error in the
+fourth digit of `Im Φ_q`);
 gate5 mixed second derivatives against two one-sided routes and rigid-rotation
 invariance of the energy; gate6 mixed subsets against the nested-dual cross
 engine; gate7 the reciprocal phase `G·r` is exactly strain-invariant under a
@@ -8851,7 +9669,7 @@ library — its text output is byte-identical to before this change.
   finite-difference-gated through the switching seam, and the full-chain
   gates hold at ≤5e-6 Eh/bohr (forces, RHF+UHF) and ≤5e-6 Eh/bohr² (Hessian
   vs a 2.5e-3-bohr numerical reference whose own truncation was measured and
-  subtracted from blame). Shares the ALPB Fock-coupling / charge-response /
+  subtracted from the attribution). Shares the ALPB Fock-coupling / charge-response /
   CPSCF-kernel path through a `SolvationState` dispatch.
 - Not implemented (deferred, reported): the COSMO-RS restoring free energy of
   full CPCM-X — absolute solvation free energies from the electrostatic core

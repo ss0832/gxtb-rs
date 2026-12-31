@@ -33,6 +33,7 @@
 //! reported, and the gates assert it.
 
 use crate::error::{GxtbError, Result};
+use crate::integrals::roks::thermal::{ThermalResponse, pcg};
 use crate::matrix::Matrix;
 
 /// The ROKS analytic Hessian and the first-order orbital legs it solved.
@@ -50,6 +51,9 @@ pub struct RoksHessian {
     pub gradient: Vec<[f64; 3]>,
     /// The worst orbital-response residual `max |Hκ^b + g^{(b)}|`.
     pub max_residual: f64,
+    /// Dipole moment, static polarizability and atomic polar tensors of the
+    /// same reference; `None` for a cell.
+    pub electric: Option<crate::response::apt::ElectricResponse>,
 }
 
 /// The per-coordinate first-order ROKS legs (MO basis unless stated).
@@ -61,6 +65,18 @@ pub(crate) struct RoksLegs {
     /// `F^{σ(b)} + 𝒦^σ[P^{(b)}]` (AO): the total first derivative of the
     /// Fock at the moving orbitals, in the AO basis.
     pub(crate) fock_total: Vec<[Matrix; 2]>,
+}
+
+/// The first-order response beside the legs: what the reference Hessian
+/// contracts and the gradient and MRSF routes do not read.
+pub(crate) struct RoksFirstOrder {
+    /// `F^{σ(a)}|_P` (AO).
+    fock_explicit: Vec<[Matrix; 2]>,
+    /// `W^{(b)}` (AO).
+    weighted: Vec<Matrix>,
+    max_residual: f64,
+    /// The total density along a uniform field in `x`, `y`, `z`, on request.
+    pub(crate) field_density: Vec<Matrix>,
 }
 
 /// `X f` with `f` a diagonal.
@@ -85,11 +101,15 @@ fn frobenius(a: &Matrix, b: &Matrix) -> f64 {
     a.data().iter().zip(b.data()).map(|(x, y)| x * y).sum()
 }
 
-/// `C(Δf + fΔᵀ)Cᵀ`: the first-order density of the orbital variation `CΔ`.
-fn orbital_density(c: &Matrix, delta: &Matrix, f: &[f64]) -> Result<Matrix> {
+/// `C(Δf + fΔᵀ + diag φ)Cᵀ`: the first-order density of the orbital variation
+/// `CΔ` and the occupation variation `φ`.
+fn orbital_density(c: &Matrix, delta: &Matrix, f: &[f64], phi: &[f64]) -> Result<Matrix> {
     let df = times_diagonal(delta, f);
     let mut mo = df.clone();
     mo.add_assign(&df.transpose())?;
+    for (p, &value) in phi.iter().enumerate() {
+        mo[(p, p)] += value;
+    }
     c.mul(&mo)?.mul(&c.transpose())
 }
 
@@ -101,45 +121,14 @@ pub(crate) fn roks_pcg(
     label: &str,
 ) -> Result<(Vec<f64>, usize, f64)> {
     let diagonal = hessian.diagonal();
-    let scale = b.iter().fold(0.0_f64, |m, v| m.max(v.abs())).max(1.0e-300);
-    let dot = |a: &[f64], c: &[f64]| a.iter().zip(c).map(|(x, y)| x * y).sum::<f64>();
-    let mut x = vec![0.0; b.len()];
-    if b.iter().all(|v| *v == 0.0) {
-        return Ok((x, 0, 0.0));
-    }
-    let mut r = b.to_vec();
-    let mut z: Vec<f64> = r.iter().zip(&diagonal).map(|(v, d)| v / d).collect();
-    let mut p = z.clone();
-    let mut rz = dot(&r, &z);
-    for iteration in 1..=500 {
-        let hp = hessian.apply(&p)?;
-        let curvature = dot(&p, &hp);
-        if !(curvature > 0.0) {
-            return Err(GxtbError::InvalidInput(format!(
-                "{label}: the ROKS Hessian has a non-positive curvature {curvature:.3e} (the \
-                 reference is not a minimum over the orbital rotations)"
-            )));
-        }
-        let alpha = rz / curvature;
-        for k in 0..x.len() {
-            x[k] += alpha * p[k];
-            r[k] -= alpha * hp[k];
-        }
-        let residual = r.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
-        if residual <= tolerance * scale {
-            return Ok((x, iteration, residual));
-        }
-        z = r.iter().zip(&diagonal).map(|(v, d)| v / d).collect();
-        let rz_next = dot(&r, &z);
-        let beta = rz_next / rz;
-        rz = rz_next;
-        for k in 0..p.len() {
-            p[k] = z[k] + beta * p[k];
-        }
-    }
-    Err(GxtbError::InvalidInput(format!(
-        "{label}: PCG on the ROKS Hessian did not converge in 500 iterations"
-    )))
+    pcg(
+        &mut |p: &[f64]| hessian.apply(p),
+        &|_: &mut [f64]| {},
+        &diagonal,
+        b,
+        tolerance,
+        label,
+    )
 }
 
 /// A converged ROKS point, as the Hessian reads it.
@@ -154,39 +143,45 @@ pub(crate) struct RoksStationaryPoint<'a> {
     pub(crate) gradient: &'a crate::integrals::RoksGradient,
 }
 
-/// The ROKS analytic Hessian at a converged reference (theory §31.10), with
-/// the legs the MRSF Hessian reuses.
+/// The sum of `matrices[k]` over `k ≡ b (mod period)`, for each `b`.
+fn collective(matrices: &[Matrix], period: usize) -> Result<Vec<Matrix>> {
+    let mut out = matrices[..period].to_vec();
+    for (k, matrix) in matrices.iter().enumerate().skip(period) {
+        out[k % period].add_assign(matrix)?;
+    }
+    Ok(out)
+}
+
+/// The first-order response of a converged ROKS reference to every nuclear
+/// coordinate (theory §31.10, and §31.10a at `kT > 0`, where the occupations
+/// respond beside the orbitals at fixed `N_σ`), and with `electric` to a
+/// uniform electric field.
+///
+/// With `replicas > 1` the molecule is a torus of that many primitive cells
+/// and a coordinate moves an atom in all of them at once. The response then
+/// stays translation invariant, so a mode that breaks the translations does
+/// not enter it even where the torus is unstable against that mode.
 ///
 /// # Errors
-/// A smeared reference (the occupation response is not derived), an orbital
-/// response that does not converge, anything the frozen Hessian, the Fock
-/// derivatives or the kernel return.
-pub(crate) fn roks_hessian_with_legs(
+/// An orbital response that does not converge; anything the Fock derivatives
+/// or the kernel return.
+pub(crate) fn roks_first_order_legs(
     calculator: &crate::calculator::GxtbCalculator,
     molecule: &crate::molecule::Molecule,
     options: &crate::integrals::GeneratedScfOptions,
-    point: RoksStationaryPoint<'_>,
+    generated: &mut crate::integrals::GeneratedScfState,
+    refilled: &crate::integrals::GeneratedScfState,
+    reference: &crate::integrals::RoksReference,
     tolerance: f64,
-) -> Result<(RoksHessian, RoksLegs)> {
-    let RoksStationaryPoint {
-        generated,
-        refilled,
-        reference,
-        gradient,
-    } = point;
-    if reference.kt > 0.0 {
-        return Err(GxtbError::NotImplemented {
-            feature: "the ROKS Hessian of a smeared reference (the occupation response of the \
-                      restricted Mermin functional)"
-                .to_string(),
-            stage: "the ROKS/MRSF Hessians (theory §31.10: the integer reference)".to_string(),
-        });
-    }
+    electric: bool,
+    replicas: usize,
+) -> Result<(RoksFirstOrder, RoksLegs)> {
+    options.refuse_moving_shifts("the restricted open-shell geometry response")?;
     let c = reference.coefficients.clone();
     let ct = c.transpose();
     let n = c.ncols();
-    let nat = molecule.len();
-    let ndof = 3 * nat;
+    let total = 3 * molecule.len();
+    let ndof = total / replicas;
     let f = [
         reference.alpha_occupations.clone(),
         reference.beta_occupations.clone(),
@@ -199,12 +194,13 @@ pub(crate) fn roks_hessian_with_legs(
         .electronic_state
         .overlap_derivatives
         .as_ref()
-        .ok_or_else(|| GxtbError::InvalidInput("ROKS Hessian: overlap derivatives".to_string()))?;
+        .ok_or_else(|| GxtbError::InvalidInput("ROKS response: overlap derivatives".to_string()))?;
+    let overlap_derivatives = collective(overlap_derivatives, ndof)?;
 
     // F^{σ(a)} for every coordinate.
-    let fock_explicit: Vec<[Matrix; 2]> = {
+    let mut fock_explicit: Vec<[Matrix; 2]> = {
         use rayon::prelude::*;
-        (0..ndof)
+        let single = (0..total)
             .into_par_iter()
             .map(|coordinate| -> Result<[Matrix; 2]> {
                 let (a, b) =
@@ -219,21 +215,25 @@ pub(crate) fn roks_hessian_with_legs(
                     )?;
                 Ok([a, b])
             })
-            .collect::<Result<Vec<[Matrix; 2]>>>()?
+            .collect::<Result<Vec<[Matrix; 2]>>>()?;
+        let (alpha, beta): (Vec<Matrix>, Vec<Matrix>) =
+            single.into_iter().map(|[a, b]| (a, b)).unzip();
+        collective(&alpha, ndof)?
+            .into_iter()
+            .zip(collective(&beta, ndof)?)
+            .map(|(a, b)| [a, b])
+            .collect()
     };
-
-    // The frozen-(P, W) part at the ROKS densities and W.
-    let frozen = crate::hessian::frozen_total::frozen_density_hessian(
-        calculator,
-        molecule,
-        options,
-        &refilled.electronic_state,
-        1.0e-3,
-    )?;
-
-    let mut half_eps = reference.multipliers.clone();
-    half_eps.add_assign(&reference.multipliers.transpose())?;
-    let half_eps = half_eps.scaled(0.5);
+    if electric {
+        for axis in 0..3 {
+            let mut direction = [0.0; 3];
+            direction[axis] = 1.0;
+            let h = generated.scc_potential.field_coupling_fock(direction)?;
+            fock_explicit.push([h.clone(), h]);
+        }
+    }
+    let fixed_metric = Matrix::zeros(n, n);
+    let half_eps = half_sum(&reference.multipliers)?;
 
     let input = crate::integrals::roks::roks_scf_input(generated, reference)?;
     let mut hessian = crate::integrals::roks::RoksOrbitalHessian::new(
@@ -242,38 +242,62 @@ pub(crate) fn roks_hessian_with_legs(
         reference,
     )?;
     let pairs = hessian.pairs().to_vec();
+    let thermal = (reference.kt > 0.0).then(|| ThermalResponse::new(&f, reference.kt, pairs.len()));
+    let still = vec![0.0; n];
     let mut deltas = Vec::with_capacity(ndof);
     let mut densities = Vec::with_capacity(ndof);
     let mut weighted = Vec::with_capacity(ndof);
     let mut fock_total = Vec::with_capacity(ndof);
     let mut max_residual = 0.0_f64;
-    for b in 0..ndof {
-        let s_tilde = ct.mul(&overlap_derivatives[b])?.mul(&c)?;
+    for b in 0..fock_explicit.len() {
+        let s_tilde = ct
+            .mul(overlap_derivatives.get(b).unwrap_or(&fixed_metric))?
+            .mul(&c)?;
         let metric = s_tilde.scaled(-0.5);
         // G^b along Δ = −½S̃^b plus the explicit Fock derivative.
         let metric_density = [
-            orbital_density(&c, &metric, &f[0])?,
-            orbital_density(&c, &metric, &f[1])?,
+            orbital_density(&c, &metric, &f[0], &still)?,
+            orbital_density(&c, &metric, &f[1], &still)?,
         ];
         let k_metric = hessian.kernel_images(&metric_density)?;
         let mut g_matrix = Matrix::zeros(n, n);
+        let mut levels = [vec![0.0; n], vec![0.0; n]];
         for s in 0..2 {
             let mut varied = ct.mul(&fock_explicit[b][s])?.mul(&c)?;
             varied.add_assign(&metric.transpose().mul(&mo_focks[s])?)?;
             varied.add_assign(&mo_focks[s].mul(&metric)?)?;
             varied.add_assign(&ct.mul(&k_metric[s])?.mul(&c)?)?;
+            for p in 0..n {
+                levels[s][p] = -varied[(p, p)];
+            }
             g_matrix.add_scaled_assign(&times_diagonal(&varied, &f[s]), 2.0)?;
         }
         let rhs: Vec<f64> = pairs
             .iter()
             .map(|&(p, q)| -(g_matrix[(p, q)] - g_matrix[(q, p)]))
             .collect();
-        let (kappa, _, _) = roks_pcg(&mut hessian, &rhs, tolerance, "ROKS orbital response")?;
-        let applied = hessian.apply(&kappa)?;
-        let residual = applied
-            .iter()
-            .zip(rhs.iter())
-            .fold(0.0_f64, |m, (a, r)| m.max((a - r).abs()));
+        let (kappa, phi, residual) = match &thermal {
+            Some(thermal) => {
+                let diagonal = hessian.diagonal();
+                thermal.solve(
+                    &mut |t: &[f64], phi: [&[f64]; 2]| hessian.apply_joint(t, phi),
+                    &diagonal,
+                    &rhs,
+                    &levels,
+                    tolerance,
+                )?
+            }
+            None => {
+                let (kappa, _, _) =
+                    roks_pcg(&mut hessian, &rhs, tolerance, "ROKS orbital response")?;
+                let residual = hessian
+                    .apply(&kappa)?
+                    .iter()
+                    .zip(rhs.iter())
+                    .fold(0.0_f64, |m, (a, r)| m.max((a - r).abs()));
+                (kappa, [still.clone(), still.clone()], residual)
+            }
+        };
         max_residual = max_residual.max(residual);
         let mut delta = metric;
         for (&(p, q), &value) in pairs.iter().zip(kappa.iter()) {
@@ -281,8 +305,8 @@ pub(crate) fn roks_hessian_with_legs(
             delta[(q, p)] -= value;
         }
         let density = [
-            orbital_density(&c, &delta, &f[0])?,
-            orbital_density(&c, &delta, &f[1])?,
+            orbital_density(&c, &delta, &f[0], &phi[0])?,
+            orbital_density(&c, &delta, &f[1], &phi[1])?,
         ];
         let k_density = hessian.kernel_images(&density)?;
         let mut eps_b = Matrix::zeros(n, n);
@@ -294,6 +318,7 @@ pub(crate) fn roks_hessian_with_legs(
             varied.add_assign(&delta.transpose().mul(&mo_focks[s])?)?;
             varied.add_assign(&mo_focks[s].mul(&delta)?)?;
             eps_b.add_assign(&times_diagonal(&varied, &f[s]))?;
+            eps_b.add_assign(&times_diagonal(&mo_focks[s], &phi[s]))?;
             totals.push(total);
         }
         let beta_total = totals.pop().expect("two spins");
@@ -306,12 +331,132 @@ pub(crate) fn roks_hessian_with_legs(
         deltas.push(delta);
         densities.push(density);
     }
-    let mut matrix = frozen.matrix.clone();
+    let field_density = densities
+        .split_off(ndof)
+        .into_iter()
+        .map(|[mut alpha, beta]| -> Result<Matrix> {
+            alpha.add_assign(&beta)?;
+            Ok(alpha)
+        })
+        .collect::<Result<_>>()?;
+    fock_explicit.truncate(ndof);
+    weighted.truncate(ndof);
+    deltas.truncate(ndof);
+    fock_total.truncate(ndof);
+    Ok((
+        RoksFirstOrder {
+            fock_explicit,
+            weighted,
+            max_residual,
+            field_density,
+        },
+        RoksLegs {
+            delta: deltas,
+            density: densities,
+            fock_total,
+        },
+    ))
+}
+
+/// The ROKS analytic Hessian at a converged reference (theory §31.10), with
+/// the legs the MRSF Hessian reuses. At `kT > 0` it is the Hessian of the
+/// restricted Mermin free energy at fixed `N_α`, `N_β`. On a torus of
+/// `replicas` primitive cells it is the Hessian per cell of the displacements
+/// that repeat from cell to cell.
+///
+/// The options must describe a variational energy: the entries take the
+/// restoring part of post-SCF CPCM-X apart.
+///
+/// # Errors
+/// A frozen term without an analytic second derivative; an
+/// orbital response that does not converge; anything the frozen Hessian, the
+/// Fock derivatives or the kernel return.
+pub(crate) fn roks_hessian_with_legs(
+    calculator: &crate::calculator::GxtbCalculator,
+    molecule: &crate::molecule::Molecule,
+    options: &crate::integrals::GeneratedScfOptions,
+    point: RoksStationaryPoint<'_>,
+    tolerance: f64,
+    replicas: usize,
+) -> Result<(RoksHessian, RoksLegs)> {
+    let RoksStationaryPoint {
+        generated,
+        refilled,
+        reference,
+        gradient,
+    } = point;
+    let ndof = 3 * molecule.len() / replicas;
+    let scale = 1.0 / replicas as f64;
+    // The frozen-(P, W) part at the ROKS densities and W.
+    let frozen = crate::hessian::frozen_total::frozen_density_hessian(
+        calculator,
+        molecule,
+        options,
+        &refilled.electronic_state,
+        1.0e-3,
+    )?;
+    if let Some((_, names)) = frozen.finite_difference_rows() {
+        return Err(GxtbError::InvalidInput(format!(
+            "ROKS Hessian: nonanalytic frozen terms: {}",
+            names.join(", ")
+        )));
+    }
+    // The split-exchange path is a diagnostic route: the open-shell exchange of
+    // the production functional is the unified one, whose frozen part is wired.
+    if let Some(term) = frozen
+        .pending_terms()
+        .find(|term| term.name != "MFX/BOCORR exchange (open-shell SPLIT path)")
+    {
+        return Err(GxtbError::InvalidInput(format!(
+            "ROKS Hessian: the frozen part of {} has no analytic second derivative here",
+            term.name
+        )));
+    }
+    let electric = molecule.cell().is_none();
+    let (first, legs) = roks_first_order_legs(
+        calculator, molecule, options, generated, refilled, reference, tolerance, electric,
+        replicas,
+    )?;
+    let electric = if electric {
+        let nuclear = legs
+            .density
+            .iter()
+            .map(|[alpha, beta]| {
+                let mut total = alpha.clone();
+                total.add_assign(beta)?;
+                Ok(total)
+            })
+            .collect::<Result<Vec<Matrix>>>()?;
+        Some(crate::response::apt::electric_response(
+            calculator,
+            molecule,
+            options,
+            refilled,
+            &nuclear,
+            &first.field_density,
+        )?)
+    } else {
+        None
+    };
+    let overlap_derivatives = refilled
+        .electronic_state
+        .overlap_derivatives
+        .as_ref()
+        .ok_or_else(|| GxtbError::InvalidInput("ROKS Hessian: overlap derivatives".to_string()))?;
+    let overlap_derivatives = collective(overlap_derivatives, ndof)?;
+    let mut frozen_matrix = Matrix::zeros(ndof, ndof);
+    for a in 0..frozen.matrix.nrows() {
+        for b in 0..frozen.matrix.ncols() {
+            frozen_matrix[(a % ndof, b % ndof)] += scale * frozen.matrix[(a, b)];
+        }
+    }
+    let mut matrix = frozen_matrix.clone();
     for a in 0..ndof {
         for b in 0..ndof {
-            matrix[(a, b)] += frobenius(&fock_explicit[a][0], &densities[b][0])
-                + frobenius(&fock_explicit[a][1], &densities[b][1])
-                - frobenius(&weighted[b], &overlap_derivatives[a]);
+            matrix[(a, b)] += scale
+                * (frobenius(&first.fock_explicit[a][0], &legs.density[b][0])
+                    + frobenius(&first.fock_explicit[a][1], &legs.density[b][1])
+                    - frobenius(&first.weighted[b], &overlap_derivatives[a]));
         }
     }
     let mut asymmetry = 0.0_f64;
@@ -323,37 +468,40 @@ pub(crate) fn roks_hessian_with_legs(
     Ok((
         RoksHessian {
             matrix,
-            frozen: frozen.matrix,
+            frozen: frozen_matrix,
             asymmetry,
             energy_total: gradient.energy_total,
             gradient: gradient.gradient.clone(),
-            max_residual,
+            max_residual: first.max_residual,
+            electric,
         },
-        RoksLegs {
-            delta: deltas,
-            density: densities,
-            fock_total,
-        },
+        legs,
     ))
 }
 
 /// The ROKS analytic Hessian of `molecule` (theory §31.10; MRSF the ROKS/MRSF Hessians's
 /// reference part): the ROKS reference, its gradient (the ROKS gradient) and the Hessian.
-/// Molecules at `kT = 0`, the gas-phase functional without NN shifts.
+/// Molecules and Γ-point cells at `kT ≥ 0`, with or without a solvent, NN
+/// shifts (held fixed) and, for a molecule, a uniform electric field. The
+/// restoring part of a post-SCF CPCM-X Hessian is the derivative of the
+/// self-consistent one in the strength of the free energy.
 ///
 /// # Errors
-/// A cell, `kT > 0`, a solvent or NN shifts (refused by name); a reference
-/// or an orbital response that does not converge; anything the pieces
-/// return.
+/// A reference or an orbital
+/// response that does not converge; anything the pieces return.
 pub fn restricted_open_shell_hessian(
     calculator: &crate::calculator::GxtbCalculator,
     molecule: &crate::molecule::Molecule,
     options: &crate::integrals::GeneratedScfOptions,
     gradient_tolerance: f64,
 ) -> Result<RoksHessian> {
-    refuse_hessian_scope(molecule, options)?;
+    if crate::solvation::cpcmx_post::requested(options) {
+        return post_scf_solvated_hessian(calculator, molecule, options, gradient_tolerance);
+    }
     let mut options = options.clone();
     options.include_derivative_buffers = true;
+    options.derivative_streaming = false;
+    options.need_hessian = true;
     let (mut generated, reference) = crate::integrals::restricted_open_shell_reference(
         calculator,
         molecule,
@@ -380,35 +528,106 @@ pub fn restricted_open_shell_hessian(
             gradient: &gradient,
         },
         1.0e-10,
+        1,
     )?;
     Ok(hessian)
 }
 
-/// The scope of the ROKS/MRSF Hessians: molecules, `kT = 0`, the gas-phase
-/// functional without NN shifts.
-pub(crate) fn refuse_hessian_scope(
+/// The restoring part of the post-SCF CPCM-X ROKS Hessian: the matrix, row by
+/// row, then the electric response.
+fn restoring_hessian_slope(
+    calculator: &crate::calculator::GxtbCalculator,
     molecule: &crate::molecule::Molecule,
     options: &crate::integrals::GeneratedScfOptions,
-) -> Result<()> {
-    if molecule.cell().is_some() {
-        return Err(GxtbError::NotImplemented {
-            feature: "the ROKS / MRSF Hessian of a periodic cell".to_string(),
-            stage: "the ROKS/MRSF Hessians (theory §31.10: molecules)".to_string(),
-        });
+    gradient_tolerance: f64,
+) -> Result<crate::solvation::restoring_strength::StrengthSlope> {
+    crate::solvation::restoring_strength::slope(options, |options| {
+        let hessian =
+            restricted_open_shell_hessian(calculator, molecule, options, gradient_tolerance)?;
+        let mut values = hessian.matrix.data().to_vec();
+        if let Some(electric) = &hessian.electric {
+            values.extend(electric.values());
+        }
+        Ok(values)
+    })
+}
+
+fn largest_asymmetry(matrix: &Matrix) -> f64 {
+    let n = matrix.nrows();
+    let mut largest = 0.0_f64;
+    for a in 0..n {
+        for b in 0..a {
+            largest = largest.max((matrix[(a, b)] - matrix[(b, a)]).abs());
+        }
     }
-    if options.scf.resolved_electronic_kt() > 0.0 {
-        return Err(GxtbError::NotImplemented {
-            feature: "the ROKS / MRSF Hessian of a smeared reference".to_string(),
-            stage: "the ROKS/MRSF Hessians (theory §31.10: the integer reference)".to_string(),
-        });
+    largest
+}
+
+fn post_scf_solvated_hessian(
+    calculator: &crate::calculator::GxtbCalculator,
+    molecule: &crate::molecule::Molecule,
+    options: &crate::integrals::GeneratedScfOptions,
+    gradient_tolerance: f64,
+) -> Result<RoksHessian> {
+    use crate::solvation::restoring_strength;
+    let mut hessian = restricted_open_shell_hessian(
+        calculator,
+        molecule,
+        &restoring_strength::conductor(options),
+        gradient_tolerance,
+    )?;
+    let slope = restoring_hessian_slope(calculator, molecule, options, gradient_tolerance)?;
+    let electric = hessian.electric.iter_mut().flat_map(|electric| electric.values_mut());
+    restoring_strength::add_to(
+        hessian.matrix.data_mut().iter_mut().chain(electric),
+        &slope.values,
+    );
+    let mut buffered = options.clone();
+    buffered.include_derivative_buffers = true;
+    let (_, gradient) = crate::integrals::restricted_open_shell_gradient(
+        calculator,
+        molecule,
+        &buffered,
+        gradient_tolerance,
+        crate::integrals::RoksDriver::Both,
+    )?;
+    hessian.asymmetry = largest_asymmetry(&hessian.matrix);
+    hessian.energy_total = gradient.energy_total;
+    hessian.gradient = gradient.gradient;
+    crate::diagnostics::warning_sink::emit(&restoring_strength::note("ROKS Hessian", &slope));
+    Ok(hessian)
+}
+
+/// The MRSF energy of post-SCF CPCM-X adds the free energy of the ROKS
+/// density to the conductor's state energy, so its Hessian adds the restoring
+/// part of the ROKS Hessian.
+fn post_scf_solvated_mrsf_hessian(
+    calculator: &crate::calculator::GxtbCalculator,
+    molecule: &crate::molecule::Molecule,
+    options: &crate::integrals::GeneratedScfOptions,
+    request: &super::gradient::MrsfGradientRequest,
+) -> Result<MrsfHessian> {
+    use crate::solvation::restoring_strength;
+    let mut hessian =
+        mrsf_hessian(calculator, molecule, &restoring_strength::conductor(options), request)?;
+    let reference = super::tda::mrsf_reference_molecule(molecule)?;
+    let slope = restoring_hessian_slope(
+        calculator,
+        &reference,
+        options,
+        request.base.reference_tolerance,
+    )?;
+    for matrix in [&mut hessian.matrix, &mut hessian.reference] {
+        restoring_strength::add_to(matrix.data_mut().iter_mut(), &slope.values);
     }
-    if options.solvation.is_some() || options.nn_shifts.is_some() {
-        return Err(GxtbError::NotImplemented {
-            feature: "the ROKS / MRSF Hessian with a solvent or NN shifts".to_string(),
-            stage: "the ROKS/MRSF Hessians (theory §31.10: the gas-phase functional)".to_string(),
-        });
-    }
-    Ok(())
+    let mut buffered = options.clone();
+    buffered.include_derivative_buffers = true;
+    let gradient = super::gradient::mrsf_gradient(calculator, molecule, &buffered, request)?;
+    hessian.asymmetry = largest_asymmetry(&hessian.matrix);
+    hessian.energy_total = gradient.energy_total;
+    hessian.gradient = gradient.gradient;
+    hessian.warnings.push(restoring_strength::note("ROKS Hessian", &slope));
+    Ok(hessian)
 }
 
 // ---------------------------------------------------------------------------
@@ -585,7 +804,7 @@ impl super::tda::SpinFlipKernelMap for DerivativeKernel<'_, '_> {
 /// (W)` along the same path.
 ///
 /// # Errors
-/// The MRSF gradient and the ROKS/MRSF Hessians scope refusals; a state within 1e-6 Eh of another root of
+/// The scope refusals of the MRSF gradient; a state within 1e-6 Eh of another root of
 /// its channel; anything the pieces return.
 pub fn mrsf_hessian(
     calculator: &crate::calculator::GxtbCalculator,
@@ -594,7 +813,9 @@ pub fn mrsf_hessian(
     request: &super::gradient::MrsfGradientRequest,
 ) -> Result<MrsfHessian> {
     use super::tda::MrsfOperator;
-    refuse_hessian_scope(molecule, options)?;
+    if crate::solvation::cpcmx_post::requested(options) {
+        return post_scf_solvated_mrsf_hessian(calculator, molecule, options, request);
+    }
     // A singlet input runs on the triplet of the same electron count (§31.1);
     // every piece below must see that one molecule.
     let reference_molecule = super::tda::mrsf_reference_molecule(molecule)?;
@@ -643,6 +864,7 @@ pub fn mrsf_hessian(
             gradient: &roks,
         },
         1.0e-10,
+        1,
     )?;
     let overlap_derivatives = refilled
         .electronic_state

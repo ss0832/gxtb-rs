@@ -1788,7 +1788,7 @@ fn verify_export(
                     value += written[(a, i)] * sc[(a, j)];
                 }
                 let target = if i == j { 1.0 } else { 0.0 };
-                // `total_cmp`, not `f64::max`: a NaN coefficient must poison
+                // `total_cmp`, not `f64::max`: a NaN coefficient must carry through to
                 // `CᵀSC − I` rather than leave it reading as orthonormal.
                 let deviation = (value - target).abs();
                 if deviation.total_cmp(&orthonormality_max_deviation).is_gt() {

@@ -112,6 +112,19 @@ pub mod warning_sink {
         }
     }
 
+    /// Whether a capture is active on this thread.
+    pub fn is_capturing() -> bool {
+        CAPTURE.with(|cell| cell.borrow().is_some())
+    }
+
+    /// Whether a capture is active on this thread and already holds a line
+    /// that starts with `prefix`.
+    pub fn captured_with_prefix(prefix: &str) -> bool {
+        CAPTURE.with(|cell| {
+            cell.borrow().as_ref().is_some_and(|buffer| buffer.iter().any(|seen| seen.starts_with(prefix)))
+        })
+    }
+
     /// Run `f` with this thread's emissions buffered; returns its value and
     /// the lines emitted, restoring any outer capture afterwards.
     pub fn capture<T>(f: impl FnOnce() -> T) -> (T, Vec<String>) {
@@ -145,6 +158,18 @@ pub mod warning_sink {
                     "WARNING [test] two".to_string()
                 ]
             );
+        }
+
+        #[test]
+        fn a_captured_prefix_is_seen_only_inside_its_capture() {
+            assert!(!captured_with_prefix("WARNING [test]"));
+            let ((), _) = capture(|| {
+                assert!(!captured_with_prefix("WARNING [test]"));
+                emit("WARNING [test] seen");
+                assert!(captured_with_prefix("WARNING [test]"));
+                assert!(!captured_with_prefix("WARNING [other]"));
+            });
+            assert!(!captured_with_prefix("WARNING [test]"));
         }
     }
 }

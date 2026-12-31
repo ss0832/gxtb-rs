@@ -1534,7 +1534,7 @@ mod tests {
     /// grid, zero on every diagonal component (`Tr[U^{aᴴ}U^a]` is real) and
     /// zero in the dense-`k` limit — and by nothing else. Measured component
     /// by component on two grids; the residue is asserted NON-vacuous so the
-    /// identity is tested where it bites; the two arms of the old gate stay
+    /// identity is tested where it matters; the two arms of the old gate stay
     /// (the routes agree with the covariant pieces dropped; the symmetric
     /// tensor is Kleinman symmetric to machine precision).
     #[test]
@@ -1616,7 +1616,7 @@ mod tests {
             assert!(scale > 1.0e-2, "vacuous: |β| {scale:.3e}");
             assert!(
                 gap > 1.0e-2 * scale,
-                "the residue does not bite here: {gap:.3e}"
+                "the residue does not matter here: {gap:.3e}"
             );
             // 1e-5: the routes agree to 6.0e-6 relative WITHOUT the covariant
             // pieces (measured, the floor of the pair solves' images), and the

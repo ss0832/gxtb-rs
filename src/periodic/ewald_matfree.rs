@@ -114,7 +114,8 @@ struct RealEntry {
 ///
 /// The kernel realised is EXACTLY [`EwaldSummation::coulomb_matrix`]'s, term
 /// for term: real-space `erfc` images, the reciprocal sum, the `−2α/√π` self
-/// term on the diagonal and the `−π/(α²V)` uniform background on every entry.
+/// term on the diagonal, the `−π/(α²V)` uniform background on every entry and,
+/// for a slab, its `−(2π/V)(z_i − z_j)²`.
 /// See the [module documentation](self) for the ordering caveat.
 #[derive(Clone, Debug)]
 pub struct EwaldKernelOperator {
@@ -140,6 +141,49 @@ pub struct EwaldKernelOperator {
     /// over in the table's favour from there.
     phase_cos: Vec<f64>,
     phase_sin: Vec<f64>,
+    /// The slab term of the evaluator, for a slab.
+    slab: Option<SlabMoments>,
+}
+
+/// The slab term `−(2π/V)(z_i − z_j)²` of every pair through the moments of
+/// the charges along the normal.
+#[derive(Clone, Debug)]
+struct SlabMoments {
+    normal: [f64; 3],
+    /// `4π/V`.
+    strength: f64,
+    /// `z_i = n̂·r_i` of the atoms as given.
+    heights: Vec<f64>,
+}
+
+impl SlabMoments {
+    /// `Σ q`, `Σ q z`, `Σ q z²`.
+    fn moments(&self, charges: &[f64]) -> [f64; 3] {
+        let mut out = [0.0; 3];
+        for (q, z) in charges.iter().zip(&self.heights) {
+            out[0] += q;
+            out[1] += q * z;
+            out[2] += q * z * z;
+        }
+        out
+    }
+
+    fn add_potential(&self, charges: &[f64], potential: &mut [f64]) {
+        let [charge, first, second] = self.moments(charges);
+        for (value, z) in potential.iter_mut().zip(&self.heights) {
+            *value -= 0.5 * self.strength * (z * (z * charge - 2.0 * first) + second);
+        }
+    }
+
+    fn add_forces(&self, charges: &[f64], forces: &mut [[f64; 3]]) {
+        let [charge, first, _] = self.moments(charges);
+        for ((force, q), z) in forces.iter_mut().zip(charges).zip(&self.heights) {
+            let scale = self.strength * q * (z * charge - first);
+            for (value, n) in force.iter_mut().zip(self.normal) {
+                *value += scale * n;
+            }
+        }
+    }
 }
 
 impl EwaldKernelOperator {
@@ -173,6 +217,14 @@ impl EwaldKernelOperator {
             .map(|image| (image.translation, image.is_home()))
             .collect();
         let alpha = ewald.alpha();
+        let slab = ewald.slab_term().map(|(normal, strength)| SlabMoments {
+            normal,
+            strength,
+            heights: positions
+                .iter()
+                .map(|r| r[0] * normal[0] + r[1] * normal[1] + r[2] * normal[2])
+                .collect(),
+        });
         let positions = ewald.bulk_representatives(positions);
         let mut real_rows = vec![Vec::new(); positions.len()];
         let grid = NeighborGrid::new(&images, &positions, real_cutoff);
@@ -216,6 +268,7 @@ impl EwaldKernelOperator {
             real_rows,
             phase_cos,
             phase_sin,
+            slab,
         })
     }
 
@@ -377,6 +430,9 @@ impl EwaldKernelOperator {
                 }
                 *value += real - background - self.self_term * charges[atom];
             });
+        if let Some(slab) = &self.slab {
+            slab.add_potential(charges, &mut potential);
+        }
         Ok(potential)
     }
 
@@ -406,7 +462,7 @@ impl EwaldKernelOperator {
         let inv_sqrt_pi = 1.0 / std::f64::consts::PI.sqrt();
         let alpha = self.alpha;
         let grid = NeighborGrid::new(&self.images, &self.positions, self.real_cutoff);
-        let forces: Vec<[f64; 3]> = self
+        let mut forces: Vec<[f64; 3]> = self
             .positions
             .par_iter()
             .enumerate()
@@ -437,6 +493,9 @@ impl EwaldKernelOperator {
                 [-gradient[0], -gradient[1], -gradient[2]]
             })
             .collect();
+        if let Some(slab) = &self.slab {
+            slab.add_forces(charges, &mut forces);
+        }
         Ok(forces)
     }
 
@@ -854,6 +913,49 @@ mod tests {
             "the Ewald structure-factor route gate3 matrix-free forces vs field_kernel: {compared} components, worst \
              relative {worst:.3e}, largest component {largest:.3e}"
         );
+    }
+
+    #[test]
+    fn a_slab_has_the_dense_matrix_and_forces() {
+        let rows = [[7.0, 0.3, 0.0], [1.1, 6.4, 0.2], [0.5, -0.4, 24.0]];
+        for (rows, mask) in [
+            (rows, [true, true, false]),
+            ([rows[2], rows[0], rows[1]], [false, true, true]),
+        ] {
+            let mask = crate::periodic::Periodicity::new(mask).unwrap();
+            let cell = Lattice::with_periodicity(rows, mask).unwrap();
+            // One atom outside the home cell, one below the plane.
+            let positions = [
+                [0.1, 0.2, 0.3],
+                [3.0, 2.0, 5.5],
+                [-9.0, 13.5, -4.0],
+                [2.0, 5.0, 1.0],
+            ];
+            let ewald = EwaldSummation::new(&cell, positions.len(), 1.0e-12).unwrap();
+            let operator = EwaldKernelOperator::new(&ewald, &positions).unwrap();
+            let dense = ewald.coulomb_matrix(&positions);
+            for charges in [[0.4, -0.7, 0.5, -0.2], [0.4, 0.7, 0.5, -0.2]] {
+                let potential = operator.apply(&charges).unwrap();
+                let forces = operator.forces(&charges).unwrap();
+                for i in 0..positions.len() {
+                    let expected: f64 = (0..4).map(|j| dense[i][j] * charges[j]).sum();
+                    assert!((potential[i] - expected).abs() < 1.0e-12);
+                    for c in 0..3 {
+                        let expected: f64 = (0..4)
+                            .filter(|&j| j != i)
+                            .map(|j| {
+                                let r = std::array::from_fn(|c| positions[i][c] - positions[j][c]);
+                                -charges[i] * charges[j] * ewald.field_kernel(r, false)[c]
+                            })
+                            .sum();
+                        assert!((forces[i][c] - expected).abs() < 1.0e-12);
+                    }
+                }
+            }
+            for (i, value) in operator.diagonal().into_iter().enumerate() {
+                assert!((value - dense[i][i]).abs() < 1.0e-12);
+            }
+        }
     }
 
     /// The Ewald structure-factor route gate 4: the operator is LINEAR in the charges (the property the

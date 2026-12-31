@@ -32,7 +32,9 @@
 //! layer carries `(ν + 1)`-body features. The element dependence of the
 //! contraction and skip weights is MACE's: an atom's weights are the row of
 //! its SPECIES (the model's element list, plus one shared row for any other
-//! element). Every layer is a residual block (mace-torch's
+//! element, which only an atom without neighbours and without output reads:
+//! `NnModel::build_edges` leaves elements outside the training out of the
+//! graph). Every layer is a residual block (mace-torch's
 //! `RealAgnosticResidualInteractionBlock`): in the first one the skip carries
 //! the species embedding into the scalars, so an atom's own element reaches
 //! the readout directly and not only through its neighbours' messages.
@@ -123,7 +125,10 @@
 mod coordinate;
 pub use coordinate::NuclearOutputDerivatives;
 mod tangent;
+mod taylor;
 pub use tangent::{ContractedHessian, OutputTangents};
+pub(crate) use taylor::{TaylorNetwork, compose_multilinear};
+pub use taylor::{MAX_NETWORK_ORDER, NetworkDirection};
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -132,6 +137,7 @@ use crate::error::{GxtbError, Result};
 use crate::molecule::Molecule;
 
 use super::clebsch::CgTable;
+use super::density::{self, DensityFunctional, DensityReverse, Neighbour};
 use rayon::prelude::*;
 
 use super::layers::{Linear, Mlp, MlpRowsCache, SplitMix64};
@@ -146,6 +152,12 @@ pub const ANGSTROM_TO_BOHR: f64 = 1.0 / 0.52917726;
 
 /// Highest atomic number an atom may have.
 pub const MAX_ELEMENT: usize = 103;
+
+/// Largest width (channels, radial functions, hidden units) of a network.
+pub const MAX_WIDTH: usize = 1 << 16;
+
+/// Largest number of interaction layers, and of radial hidden layers.
+pub const MAX_DEPTH: usize = 64;
 
 /// Shells per atom in the `AtomShell` layout, matching the `ps_*` tables
 /// (412 = 103 × 4).
@@ -201,6 +213,9 @@ pub struct Architecture {
     /// three-layer head per slot of every [`Layout::Global`] class, fed by
     /// `(Q, M, Σ_i z_i)`. On in every preset; `false` is the v004 layout.
     pub global_heads: bool,
+    /// The head that reads the SCF's atomic charges and spin moments
+    /// ([`super::density`]).
+    pub density_head: bool,
 }
 
 impl Architecture {
@@ -221,6 +236,7 @@ impl Architecture {
             readout_mode: ReadoutMode::FinalIndependent,
             avg_neighbors: 10.0,
             global_heads: true,
+            density_head: false,
         }
     }
 
@@ -251,6 +267,7 @@ impl Architecture {
             readout_mode: ReadoutMode::FinalIndependent,
             avg_neighbors: 10.0,
             global_heads: true,
+            density_head: false,
         }
     }
 
@@ -335,6 +352,20 @@ impl Architecture {
             if value == 0 {
                 return Err(GxtbError::InvalidInput(format!("{name} must be non-zero")));
             }
+            // Far above any usable network, and low enough that the weight
+            // count of the largest architecture still fits a `usize`.
+            if value > MAX_WIDTH {
+                return Err(GxtbError::InvalidInput(format!(
+                    "{name} must be at most {MAX_WIDTH}, got {value}"
+                )));
+            }
+        }
+        for (name, value) in [("layers", self.layers), ("radial_depth", self.radial_depth)] {
+            if value > MAX_DEPTH {
+                return Err(GxtbError::InvalidInput(format!(
+                    "{name} must be at most {MAX_DEPTH}, got {value}"
+                )));
+            }
         }
         if !(self.cutoff > 0.0) || !self.cutoff.is_finite() {
             return Err(GxtbError::InvalidInput(
@@ -351,6 +382,11 @@ impl Architecture {
                 "global heads need the independent final heads; the legacy layer-sum readout \
                  (v003) has none"
                     .to_string(),
+            ));
+        }
+        if self.density_head && self.readout_mode == ReadoutMode::LegacyLayerSum {
+            return Err(GxtbError::InvalidInput(
+                "the density head needs the independent final heads".into(),
             ));
         }
         Ok(())
@@ -420,6 +456,14 @@ struct InteractionLayer {
     readout: Readout,
 }
 
+/// Where the density head's weights stand in the parameter vector.
+#[derive(Clone, Debug, PartialEq)]
+struct DensityHead {
+    /// `[species][q, μ][radial function]`.
+    source_offset: usize,
+    head: Mlp,
+}
+
 /// The network.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NnModel {
@@ -441,6 +485,7 @@ pub struct NnModel {
     global_outputs: Vec<(&'static str, usize)>,
     /// One head per global slot, in `global_outputs` order.
     global_heads: Vec<Mlp>,
+    density_head: Option<DensityHead>,
     /// Elements the checkpoint may speak for. Atoms outside get zero shift.
     pub covered_elements: Vec<u8>,
     cg: CgTable,
@@ -619,6 +664,21 @@ impl NnModel {
                 head += 1;
             }
         }
+        if let Some(density) = &self.density_head {
+            let basis = self.architecture.radial_basis;
+            specs.push((
+                TensorSpec {
+                    name: "density.source".to_string(),
+                    shape: vec![self.species.len(), 2, basis],
+                    offset: density.source_offset,
+                    len: self.species.len() * 2 * basis,
+                },
+                InitRule::Normal(1.0),
+            ));
+            for (n, map) in density.head.layers.iter().enumerate() {
+                linear(&mut specs, &format!("density.{n}"), map, n == 2);
+            }
+        }
         specs
     }
 
@@ -632,19 +692,27 @@ impl NnModel {
     /// `species` (plus one row shared by every other element), initialized so
     /// the output is EXACTLY zero.
     pub fn with_species(architecture: Architecture, species: &[u8], seed: u64) -> Result<Self> {
-        Self::build_with_species(architecture, species, Some(seed))
+        Self::build_with_species(architecture, species, Some(seed), None)
     }
 
     /// A checkpoint overwrites every parameter. Build and validate the same
     /// layout without drawing millions of normal variates to discard them.
-    pub(crate) fn for_checkpoint(architecture: Architecture, species: &[u8]) -> Result<Self> {
-        Self::build_with_species(architecture, species, None)
+    ///
+    /// `parameters` is the number of weights the file declares: a layout that
+    /// needs another number is refused before its weights are allocated.
+    pub(crate) fn for_checkpoint(
+        architecture: Architecture,
+        species: &[u8],
+        parameters: usize,
+    ) -> Result<Self> {
+        Self::build_with_species(architecture, species, None, Some(parameters))
     }
 
     fn build_with_species(
         architecture: Architecture,
         species: &[u8],
         seed: Option<u64>,
+        declared: Option<usize>,
     ) -> Result<Self> {
         architecture.validate()?;
         let mut species: Vec<u8> = species.to_vec();
@@ -796,7 +864,30 @@ impl NnModel {
             }
         }
 
+        // Last, so that a model without it is a prefix of one with it.
+        let density_head = architecture.density_head.then(|| {
+            let basis = architecture.radial_basis;
+            let source_offset = cursor;
+            cursor += species.len() * 2 * basis;
+            let h = architecture.readout_hidden;
+            let inputs = density::head_inputs(k, basis);
+            let (head, next) = Mlp::new(&[inputs, h, h, 1], cursor);
+            cursor = next;
+            DensityHead {
+                source_offset,
+                head,
+            }
+        });
+        if let Some(declared) = declared.filter(|&count| count != cursor) {
+            return Err(GxtbError::DimensionMismatch {
+                context: "GXNN checkpoint".to_string(),
+                expected: format!("{cursor} parameters for this architecture"),
+                actual: format!("{declared} parameters"),
+            });
+        }
+
         let mut model = Self {
+            density_head,
             architecture,
             parameters: vec![0.0; cursor],
             covered_elements: species.clone(),
@@ -852,6 +943,46 @@ impl NnModel {
     pub fn predicts(&self, id: &str) -> bool {
         self.outputs.iter().any(|(output, _, _)| *output == id)
             || self.global_outputs.iter().any(|(output, _)| *output == id)
+    }
+
+    /// Whether class `id` cannot move when an atom does: every head of the
+    /// class has an all-zero last weight matrix, so its output is the same
+    /// constant at every geometry (a head that was never trained is exactly
+    /// zero). The derivative chain of such a class is an exact zero, which
+    /// spares a caller the slope `∂E/∂x` it would be contracted with.
+    ///
+    /// Always `false` for the legacy layer-sum readout, whose classes share
+    /// their weights.
+    pub fn class_is_rigid(&self, id: &str) -> bool {
+        let rigid = |head: &Mlp| {
+            head.layers.last().is_some_and(|last| {
+                last.weights(&self.parameters)
+                    .iter()
+                    .all(|&weight| weight == 0.0)
+            })
+        };
+        let mut cursor = 0;
+        for (output, _, width) in &self.outputs {
+            if *output == id {
+                return self.interactions.iter().all(|layer| match &layer.readout {
+                    Readout::None => true,
+                    Readout::Heads(heads) => heads[cursor..cursor + width].iter().all(rigid),
+                    Readout::Linear(_) | Readout::Mlp(_) => false,
+                });
+            }
+            cursor += width;
+        }
+        let mut cursor = 0;
+        for (output, width) in &self.global_outputs {
+            if *output == id {
+                return self
+                    .global_heads
+                    .get(cursor..cursor + width)
+                    .is_none_or(|heads| heads.iter().all(rigid));
+            }
+            cursor += width;
+        }
+        true
     }
 
     /// Whether the model carries global heads at all.
@@ -1181,6 +1312,7 @@ impl NnModel {
             }
             features = next;
         }
+        let density = self.density_functional(molecule, &features, &edges);
         if keep_cache {
             cache.edges = edges;
         }
@@ -1236,6 +1368,7 @@ impl NnModel {
         for ((id, _), values) in self.global_outputs.iter().zip(global_values) {
             shifts.set(id, values)?;
         }
+        shifts.set_density(density.map(Arc::new))?;
         // Elements the model does not speak for fall back to baseline g-xTB
         // rather than extrapolating a descriptor there is no basis for.
         let uncovered = self.uncovered_atoms(molecule);
@@ -1243,6 +1376,89 @@ impl NnModel {
             shifts.zero_atoms(&uncovered);
         }
         Ok((shifts, cache))
+    }
+
+    /// Whether the model has the head that reads charges and spin moments.
+    pub fn has_density_head(&self) -> bool {
+        self.density_head.is_some()
+    }
+
+    /// The element row of every atom; `None` outside the training set.
+    fn covered_slots(&self, molecule: &Molecule) -> Vec<Option<usize>> {
+        molecule
+            .atoms()
+            .iter()
+            .map(|atom| {
+                self.covered_elements
+                    .contains(&atom.atomic_number)
+                    .then(|| self.slot_of(atom.atomic_number))
+            })
+            .collect()
+    }
+
+    /// The neighbours the density head sums over among the edges
+    /// `(target, source)`, each with the offset of its element's weights.
+    fn density_neighbours(
+        &self,
+        density: &DensityHead,
+        slots: &[Option<usize>],
+        edges: &[(usize, usize)],
+    ) -> Vec<(Neighbour, usize)> {
+        let row = 2 * self.architecture.radial_basis;
+        edges
+            .iter()
+            .enumerate()
+            .filter_map(|(edge, &(target, source))| {
+                slots[target]?;
+                let offset = density.source_offset + slots[source]? * row;
+                Some((
+                    Neighbour {
+                        target,
+                        source,
+                        edge,
+                    },
+                    offset,
+                ))
+            })
+            .collect()
+    }
+
+    /// The density head at the geometry whose final features are given.
+    fn density_functional(
+        &self,
+        molecule: &Molecule,
+        features: &[f64],
+        edges: &[Edge],
+    ) -> Option<DensityFunctional> {
+        let density = self.density_head.as_ref()?;
+        let (k, basis) = (self.architecture.channels, self.architecture.radial_basis);
+        let atoms = molecule.len();
+        let slot = self.covered_slots(molecule);
+        let ends: Vec<(usize, usize)> = edges.iter().map(|e| (e.target, e.source)).collect();
+        let (neighbours, offsets): (Vec<_>, Vec<_>) = self
+            .density_neighbours(density, &slot, &ends)
+            .into_iter()
+            .unzip();
+        let mut rows = Vec::with_capacity(neighbours.len() * 2 * basis);
+        for (neighbour, offset) in neighbours.iter().zip(offsets) {
+            let (weights, radial) = (&self.parameters[offset..], &edges[neighbour.edge].radial);
+            rows.extend((0..2 * basis).map(|i| weights[i] * radial[i % basis]));
+        }
+        let widths: Vec<usize> = std::iter::once(density.head.in_features())
+            .chain(density.head.layers.iter().map(|layer| layer.out_features))
+            .collect();
+        let start = density.head.layers[0].offset;
+        let (head, len) = Mlp::new(&widths, 0);
+        Some(DensityFunctional {
+            active: slot.iter().map(Option::is_some).collect(),
+            scalars: gather_scalars(features, atoms, features.len() / (atoms * k), k),
+            channels: k,
+            basis,
+            neighbours,
+            rows,
+            weights: self.parameters[start..start + len].to_vec(),
+            head,
+        })
     }
 
     fn uncovered_atoms(&self, molecule: &Molecule) -> Vec<usize> {
@@ -1349,6 +1565,12 @@ impl NnModel {
     /// within `rc`, including the atom's own images, with the translation
     /// carried on the edge (see [`Edge::shift`]). Without a cell the image
     /// list is absent and the displacement is `r_source − r_target` verbatim.
+    ///
+    /// An atom outside [`Self::covered_elements`] has no edge: its species row
+    /// holds no training, so a neighbour that read it would get shifts that
+    /// depend on the initial weights. The covered atoms are predicted as if it
+    /// were absent. A listed element without coverage ([`Self::grow`]) counts
+    /// as outside, because its row starts as the shared one.
     fn build_edges(&self, molecule: &Molecule, basis: &BesselBasis) -> Result<Vec<Edge>> {
         let atoms = molecule.len();
         let mut edges = Vec::new();
@@ -1361,8 +1583,16 @@ impl NnModel {
             )?),
             None => None,
         };
+        let covered: Vec<bool> = self
+            .covered_slots(molecule)
+            .iter()
+            .map(Option::is_some)
+            .collect();
         for i in 0..atoms {
             for j in 0..atoms {
+                if !(covered[i] && covered[j]) {
+                    continue;
+                }
                 let a = molecule.atoms()[i].position;
                 let b = molecule.atoms()[j].position;
                 match &images {
@@ -1433,7 +1663,7 @@ impl NnModel {
         ];
         let mut harmonics = vec![0.0; components];
         spherical_harmonics(unit, self.architecture.lmax, &mut harmonics);
-        let gate = basis.envelope(distance);
+        let (gate, _) = basis.message_gate(distance);
         for harmonic in &mut harmonics {
             *harmonic *= gate;
         }
@@ -1489,6 +1719,11 @@ impl NnModel {
         }
         let mut target = target.clone();
         target.avg_neighbors = source.avg_neighbors;
+        if source.density_head && !target.density_head {
+            return Err(GxtbError::InvalidInput(
+                "cannot grow the NN model: 'density_head' would be dropped".into(),
+            ));
+        }
         for (name, same) in [
             ("layers", source.layers == target.layers),
             ("radial_depth", source.radial_depth == target.radial_depth),
@@ -1521,6 +1756,15 @@ impl NnModel {
                     "cannot grow the NN model: '{name}' would shrink from {from} to {to}"
                 )));
             }
+        }
+        if source.density_head
+            && (source.channels, source.radial_basis) != (target.channels, target.radial_basis)
+        {
+            return Err(GxtbError::InvalidInput(
+                "cannot grow the NN model: 'density_head' reads the channels and radial \
+                 functions, which must stay the same"
+                    .into(),
+            ));
         }
         let mut all_species: Vec<u8> = species.to_vec();
         all_species.extend(self.species.iter().copied());
@@ -1730,6 +1974,18 @@ impl NnModel {
                 }
             }
         }
+        if let (Some(from), Some(to)) = (&self.density_head, &grown.density_head) {
+            let row = 2 * source.radial_basis;
+            for (slot, z) in grown.species.iter().enumerate() {
+                if let Ok(old_slot) = self.species.binary_search(z) {
+                    new[to.source_offset + slot * row..][..row]
+                        .copy_from_slice(&old[from.source_offset + old_slot * row..][..row]);
+                }
+            }
+            for (la, lb) in from.head.layers.iter().zip(&to.head.layers) {
+                dense(&mut new, la, lb, la.out_features);
+            }
+        }
         grown.parameters = new;
         Ok(grown)
     }
@@ -1849,6 +2105,38 @@ impl Edge {
     }
 }
 
+/// Where a reverse sweep puts the geometry's cotangents.
+struct GeometryCotangent<'a> {
+    positions: &'a mut [[f64; 3]],
+    /// `∂L/∂ε` of a homogeneous strain, when asked for.
+    virial: Option<&'a mut [[f64; 3]; 3]>,
+}
+
+impl GeometryCotangent<'_> {
+    /// Add one step `∂L/∂Δ` per edge, in edge order. `Δ = r_source + T −
+    /// r_target` with `T` a lattice translation: a force on an image lands on
+    /// its home atom, and a self-image edge cancels in the forces but not in
+    /// the virial.
+    fn apply(&mut self, molecule: &Molecule, edges: &[Edge], steps: &[[f64; 3]]) {
+        for (edge, step) in edges.iter().zip(steps) {
+            for axis in 0..3 {
+                self.positions[edge.source][axis] += step[axis];
+                self.positions[edge.target][axis] -= step[axis];
+            }
+        }
+        if let Some(virial) = &mut self.virial {
+            for (edge, step) in edges.iter().zip(steps) {
+                let delta = edge.displacement(molecule);
+                for (row, s) in virial.iter_mut().zip(step) {
+                    for (slot, d) in row.iter_mut().zip(delta) {
+                        *slot += s * d;
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// One layer's intermediates, retained for the reverse passes.
 #[derive(Clone, Debug, Default)]
 pub struct LayerCache {
@@ -1875,6 +2163,20 @@ pub struct LayerCache {
     pub(crate) head_caches: Vec<MlpRowsCache>,
     /// The legacy shared readout MLP: `[atom][MLP layer][input]`.
     pub readout_caches: Vec<Vec<Vec<f64>>>,
+}
+
+/// Where a reverse pass of a model with a density head is taken.
+#[derive(Clone, Copy, Debug)]
+pub struct DensityPoint<'a> {
+    /// The head at this geometry ([`NnParameterShifts::density`]).
+    pub functional: &'a DensityFunctional,
+    /// Atomic charges.
+    pub charges: &'a [f64],
+    /// Atomic spin moments, `α − β` electrons.
+    pub moments: &'a [f64],
+    /// `∂L/∂E_A` of the correction of every atom; `None` for the gradient of
+    /// the correction itself.
+    pub factors: Option<&'a [f64]>,
 }
 
 /// Intermediates retained for the backward passes.
@@ -1908,8 +2210,34 @@ impl NnModel {
         grad_parameters: &mut [f64],
     ) -> Result<()> {
         let _scope = crate::profiler::profile_scope("nn.backward");
+        self.needs_populations()?;
+        self.backward_at(molecule, cache, grad_shifts, None, grad_parameters)
+    }
+
+    /// [`Self::backward`] for a model with a density head: `density` gives the
+    /// head's functional, the populations and `∂L/∂E_A`.
+    pub fn backward_at(
+        &self,
+        molecule: &Molecule,
+        cache: &ForwardCache,
+        grad_shifts: &NnParameterShifts,
+        density: Option<DensityPoint<'_>>,
+        grad_parameters: &mut [f64],
+    ) -> Result<()> {
         debug_assert_eq!(grad_parameters.len(), self.parameters.len());
-        self.reverse::<true>(molecule, cache, grad_shifts, grad_parameters, None)
+        self.reverse::<true>(molecule, cache, grad_shifts, density, grad_parameters, None)
+    }
+
+    /// The passes without populations would leave the density head out.
+    fn needs_populations(&self) -> Result<()> {
+        if self.has_density_head() {
+            return Err(GxtbError::InvalidInput(
+                "this model reads the charges and spins of the SCF: its derivative needs the \
+                 converged populations"
+                    .into(),
+            ));
+        }
+        Ok(())
     }
 
     /// The POSITION VJP: given `∂L/∂(raw outputs)`, accumulate `∂L/∂R` — the
@@ -1927,9 +2255,116 @@ impl NnModel {
     ) -> Result<()> {
         let _scope = crate::profiler::profile_scope("nn.backward_positions");
         debug_assert_eq!(grad_positions.len(), molecule.len());
+        self.needs_populations()?;
         // Inference needs only feature and position cotangents. Specialize the
         // sweep to omit every weight derivative, without allocating a model-sized buffer.
-        self.reverse::<false>(molecule, cache, grad_shifts, &mut [], Some(grad_positions))
+        self.reverse::<false>(
+            molecule,
+            cache,
+            grad_shifts,
+            None,
+            &mut [],
+            Some(GeometryCotangent {
+                positions: grad_positions,
+                virial: None,
+            }),
+        )
+    }
+
+    /// [`Self::backward_positions`] and, from the same sweep, the STRAIN VJP:
+    /// `virial[a][b]` accumulates `∂L/∂ε_ab` under `r → (1 + ε) r` applied to
+    /// the atoms and the cell alike. Every edge vector strains with them, so
+    /// it is `Σ_edges (∂L/∂Δ)_a Δ_b`.
+    pub fn backward_geometry(
+        &self,
+        molecule: &Molecule,
+        cache: &ForwardCache,
+        grad_shifts: &NnParameterShifts,
+        grad_positions: &mut [[f64; 3]],
+        virial: &mut [[f64; 3]; 3],
+    ) -> Result<()> {
+        self.needs_populations()?;
+        self.backward_geometry_at(molecule, cache, grad_shifts, None, grad_positions, virial)
+    }
+
+    /// [`Self::backward_geometry`] for a model with a density head: the
+    /// populations are held fixed, as in the gradient of any term of the SCF
+    /// functional.
+    pub fn backward_geometry_at(
+        &self,
+        molecule: &Molecule,
+        cache: &ForwardCache,
+        grad_shifts: &NnParameterShifts,
+        density: Option<DensityPoint<'_>>,
+        grad_positions: &mut [[f64; 3]],
+        virial: &mut [[f64; 3]; 3],
+    ) -> Result<()> {
+        let _scope = crate::profiler::profile_scope("nn.backward_positions");
+        debug_assert_eq!(grad_positions.len(), molecule.len());
+        self.reverse::<false>(
+            molecule,
+            cache,
+            grad_shifts,
+            density,
+            &mut [],
+            Some(GeometryCotangent {
+                positions: grad_positions,
+                virial: Some(virial),
+            }),
+        )
+    }
+
+    /// The density head's part of the reverse sweep: its weights and the edge
+    /// lengths it reads directly. Returns the cotangent of the final scalars.
+    fn reverse_density<const WEIGHTS: bool>(
+        &self,
+        molecule: &Molecule,
+        cache: &ForwardCache,
+        point: DensityPoint<'_>,
+        grad_parameters: &mut [f64],
+        grad_positions: Option<&mut GeometryCotangent<'_>>,
+    ) -> Result<Vec<f64>> {
+        let own = self.density_head.as_ref().expect("checked by the caller");
+        let functional = point.functional;
+        let basis = self.architecture.radial_basis;
+        let start = own.head.layers[0].offset;
+        let head_gradient = WEIGHTS
+            .then(|| &mut grad_parameters[start..start + functional.weights.len()]);
+        let DensityReverse { scalars, rows } =
+            functional.reverse(point.charges, point.moments, point.factors, head_gradient)?;
+        // A row entry is `w_n(Z_B) R_n(r)`.
+        let source_row = |source: usize| {
+            own.source_offset
+                + self.slot_of(molecule.atoms()[source].atomic_number) * 2 * basis
+        };
+        if WEIGHTS {
+            for (n, g) in functional.neighbours.iter().zip(rows.chunks_exact(2 * basis)) {
+                let radial = &cache.edges[n.edge].radial;
+                let target = &mut grad_parameters[source_row(n.source)..][..2 * basis];
+                for (i, slot) in target.iter_mut().enumerate() {
+                    *slot += g[i] * radial[i % basis];
+                }
+            }
+        }
+        if let Some(positions) = grad_positions {
+            let bessel = BesselBasis::new(basis, self.architecture.cutoff);
+            let (mut value, mut slope) = (vec![0.0; basis], vec![0.0; basis]);
+            let mut steps = vec![[0.0; 3]; cache.edges.len()];
+            for (n, g) in functional.neighbours.iter().zip(rows.chunks_exact(2 * basis)) {
+                let delta = cache.edges[n.edge].displacement(molecule);
+                let r = delta.iter().map(|d| d * d).sum::<f64>().sqrt();
+                bessel.evaluate_with_derivative(r, &mut value, &mut slope);
+                let weights = &self.parameters[source_row(n.source)..][..2 * basis];
+                let radial: f64 = (0..2 * basis)
+                    .map(|i| g[i] * weights[i] * slope[i % basis])
+                    .sum();
+                for (step, d) in steps[n.edge].iter_mut().zip(delta) {
+                    *step = radial * d / r;
+                }
+            }
+            positions.apply(molecule, &cache.edges, &steps);
+        }
+        Ok(scalars)
     }
 
     /// The reverse sweep shared by the two VJPs.
@@ -1938,9 +2373,22 @@ impl NnModel {
         molecule: &Molecule,
         cache: &ForwardCache,
         grad_shifts: &NnParameterShifts,
+        density: Option<DensityPoint<'_>>,
         grad_parameters: &mut [f64],
-        mut grad_positions: Option<&mut [[f64; 3]]>,
+        mut grad_positions: Option<GeometryCotangent<'_>>,
     ) -> Result<()> {
+        let density = match (density, &self.density_head) {
+            (Some(point), Some(_)) => {
+                Some(self.reverse_density::<WEIGHTS>(
+                    molecule,
+                    cache,
+                    point,
+                    grad_parameters,
+                    grad_positions.as_mut(),
+                )?)
+            }
+            _ => None,
+        };
         let atoms = molecule.len();
         let k = self.architecture.channels;
         let components = self.architecture.components();
@@ -2077,6 +2525,14 @@ impl NnModel {
                 }
             }
             drop(readout_scope);
+            if let Some(scalars) = density.as_ref().filter(|_| t + 1 == self.interactions.len()) {
+                for (atom, g) in scalars.chunks_exact(k).enumerate() {
+                    let target = &mut grad_output[atom * output_components * k..][..k];
+                    for (slot, g) in target.iter_mut().zip(g) {
+                        *slot += g;
+                    }
+                }
+            }
             // The global heads read `Σ_i z_i` of the LAST layer's scalars, so
             // their input cotangent reaches every atom's scalars unchanged.
             if t + 1 == self.interactions.len() && !cache.global.is_empty() {
@@ -2223,7 +2679,7 @@ impl NnModel {
                         input_components,
                     },
                     grad_parameters,
-                    grad_positions.as_deref_mut(),
+                    grad_positions.as_mut(),
                     &mut grad_lifted,
                 )?;
             } else {
@@ -2327,7 +2783,7 @@ impl NnModel {
                 );
                 drop(radial_scope);
                 let steps_scope = crate::profiler::profile_scope("nn.backward.edges.steps");
-                if let Some(positions) = grad_positions.as_deref_mut() {
+                if let Some(geometry) = grad_positions.as_mut() {
                     let n_basis = basis.n_basis;
                     let steps: Vec<[f64; 3]> = (0..n_edges)
                         .into_par_iter()
@@ -2346,12 +2802,7 @@ impl NnModel {
                         .collect();
                     // `Δ = r_source + T − r_target` with `T` constant: a force on an
                     // image lands on its home atom, and a self-image edge cancels.
-                    for (edge, step) in cache.edges.iter().zip(&steps) {
-                        for axis in 0..3 {
-                            positions[edge.source][axis] += step[axis];
-                            positions[edge.target][axis] -= step[axis];
-                        }
-                    }
+                    geometry.apply(molecule, &cache.edges, &steps);
                 }
                 drop(steps_scope);
             }
@@ -2998,7 +3449,7 @@ impl NnModel {
         &self,
         sweep: EdgeReverse<'_>,
         grad_parameters: &mut [f64],
-        grad_positions: Option<&mut [[f64; 3]]>,
+        grad_positions: Option<&mut GeometryCotangent<'_>>,
         grad_lifted: &mut [f64],
     ) -> Result<()> {
         let EdgeReverse {
@@ -3173,7 +3624,7 @@ impl NnModel {
                 grad_parameters,
             );
         }
-        if let Some(positions) = grad_positions {
+        if let Some(geometry) = grad_positions {
             let mut steps = vec![[0.0f64; 3]; edges.len()];
             for (list, (_, group)) in sources.iter().zip(&results) {
                 for (&edge_index, step) in list.iter().zip(group) {
@@ -3182,12 +3633,7 @@ impl NnModel {
             }
             // `Δ = r_source + T − r_target` with `T` constant: a force on an
             // image lands on its home atom, and a self-image edge cancels.
-            for (edge, step) in edges.iter().zip(&steps) {
-                for axis in 0..3 {
-                    positions[edge.source][axis] += step[axis];
-                    positions[edge.target][axis] -= step[axis];
-                }
-            }
+            geometry.apply(molecule, edges, &steps);
         }
         Ok(())
     }
@@ -3278,6 +3724,13 @@ fn edge_position_step(
 mod tests {
     use super::*;
     use crate::molecule::{Atom, Molecule};
+
+    fn positions_only(positions: &mut [[f64; 3]]) -> GeometryCotangent<'_> {
+        GeometryCotangent {
+            positions,
+            virial: None,
+        }
+    }
 
     fn water() -> Molecule {
         Molecule::new(
@@ -3429,7 +3882,14 @@ mod tests {
         let mut weights = vec![0.0; model.parameter_count()];
         let mut reference = vec![[0.0; 3]; molecule.len()];
         model
-            .reverse::<true>(&molecule, &cache, &cot, &mut weights, Some(&mut reference))
+            .reverse::<true>(
+                &molecule,
+                &cache,
+                &cot,
+                None,
+                &mut weights,
+                Some(positions_only(&mut reference)),
+            )
             .unwrap();
         let mut inference = vec![[0.0; 3]; molecule.len()];
         model
@@ -3465,7 +3925,14 @@ mod tests {
         let mut joint_w = vec![0.0; model.parameter_count()];
         let mut joint_r = vec![[0.0; 3]; molecule.len()];
         model
-            .reverse::<true>(&molecule, &cache, &cot, &mut joint_w, Some(&mut joint_r))
+            .reverse::<true>(
+                &molecule,
+                &cache,
+                &cot,
+                None,
+                &mut joint_w,
+                Some(positions_only(&mut joint_r)),
+            )
             .unwrap();
         let mut separate_r = vec![[0.0; 3]; molecule.len()];
         model
@@ -3496,7 +3963,7 @@ mod tests {
             let mut w = vec![0.0; model.parameter_count()];
             let mut r = vec![[0.0; 3]; molecule.len()];
             model
-                .reverse::<true>(&molecule, &c, &cot, &mut w, Some(&mut r))
+                .reverse::<true>(&molecule, &c, &cot, None, &mut w, Some(positions_only(&mut r)))
                 .unwrap();
             (v, w, r)
         };
@@ -3617,6 +4084,7 @@ mod tests {
             readout_mode: ReadoutMode::FinalIndependent,
             avg_neighbors: 2.0,
             global_heads: true,
+            density_head: false,
         }
     }
 
@@ -3708,9 +4176,18 @@ mod tests {
     #[test]
     fn biased_radial_edges_vanish_with_their_force_and_curvature() {
         let architecture = Architecture {
-            layers: 1, lmax: 0, hidden_lmax: 0, channels: 1, correlation: 1,
-            radial_basis: 1, radial_hidden: 1, radial_depth: 1, readout_hidden: 1,
-            global_heads: false, ..tiny()
+            layers: 1,
+            lmax: 0,
+            hidden_lmax: 0,
+            channels: 1,
+            correlation: 1,
+            radial_basis: 1,
+            radial_hidden: 1,
+            radial_depth: 1,
+            readout_hidden: 1,
+            global_heads: false,
+            density_head: false,
+            ..tiny()
         };
         let cutoff = architecture.cutoff;
         let mut model = NnModel::with_species(architecture, &[1], 17).unwrap();
@@ -3727,21 +4204,41 @@ mod tests {
                 model.parameters[spec.offset..spec.offset + spec.len].fill(0.0);
             }
         }
-        let hydrogen = |r| Molecule::new(vec![
-            Atom { atomic_number: 1, position: [0.0; 3] },
-            Atom { atomic_number: 1, position: [r, 0.0, 0.0] },
-        ], 0).unwrap();
+        let hydrogen = |r| {
+            Molecule::new(
+                vec![
+                    Atom {
+                        atomic_number: 1,
+                        position: [0.0; 3],
+                    },
+                    Atom {
+                        atomic_number: 1,
+                        position: [r, 0.0, 0.0],
+                    },
+                ],
+                0,
+            )
+            .unwrap()
+        };
         let energy = |r| {
             let (shifts, _) = model.forward(&hydrogen(r), false).unwrap();
-            shifts.raw("increment").unwrap().iter()
-                .map(|&raw| crate::nn::bound::bounded_shift(raw, 0.02)).sum::<f64>()
+            shifts
+                .raw("increment")
+                .unwrap()
+                .iter()
+                .map(|&raw| crate::nn::bound::bounded_shift(raw, 0.02))
+                .sum::<f64>()
         };
         let baseline = energy(cutoff);
         assert_eq!(baseline, energy(cutoff + 0.1));
         let mut previous: Option<[f64; 3]> = None;
         for gap in [0.4, 0.2, 0.1, 0.05] {
             let r = cutoff - gap;
-            let d = model.nuclear_derivatives(&hydrogen(r)).unwrap().bounded().unwrap();
+            let d = model
+                .nuclear_derivatives(&hydrogen(r))
+                .unwrap()
+                .bounded()
+                .unwrap();
             let gradient: f64 = (0..2).map(|s| d.jacobians["increment"][(s, 3)]).sum();
             let curvature: f64 = (0..2).map(|s| d.hessians["increment"][s][(3, 3)]).sum();
             let change = energy(r) - baseline;
@@ -3750,21 +4247,36 @@ mod tests {
             let hi = energy(r + h);
             let fd_gradient = (hi - lo) / (2.0 * h);
             let fd_curvature = (hi - 2.0 * energy(r) + lo) / (h * h);
-            assert!((gradient - fd_gradient).abs() < 1e-10, "{gradient} vs {fd_gradient}");
-            assert!((curvature - fd_curvature).abs() < 2e-10, "{curvature} vs {fd_curvature}");
+            assert!(
+                (gradient - fd_gradient).abs() < 1e-10,
+                "{gradient} vs {fd_gradient}"
+            );
+            assert!(
+                (curvature - fd_curvature).abs() < 2e-10,
+                "{curvature} vs {fd_curvature}"
+            );
             let values = [change.abs(), gradient.abs(), curvature.abs()];
             if let Some(p) = previous {
                 for ((current, old), max_ratio) in values.iter().zip(p).zip([0.2, 0.35, 0.65]) {
                     assert!(*current < old * max_ratio, "{r}: {values:?} vs {p:?}");
                 }
             } else {
-                assert!(values.iter().all(|&v| v > 1e-10), "inactive energy path: {values:?}");
+                assert!(
+                    values.iter().all(|&v| v > 1e-10),
+                    "inactive energy path: {values:?}"
+                );
             }
-            eprintln!("H2 radial gap {gap:.3} bohr: energy change {change:e}, gradient {gradient:e}, curvature {curvature:e}");
+            eprintln!(
+                "H2 radial gap {gap:.3} bohr: energy change {change:e}, gradient {gradient:e}, curvature {curvature:e}"
+            );
             previous = Some(values);
         }
         for r in [cutoff, cutoff + 0.05] {
-            let d = model.nuclear_derivatives(&hydrogen(r)).unwrap().bounded().unwrap();
+            let d = model
+                .nuclear_derivatives(&hydrogen(r))
+                .unwrap()
+                .bounded()
+                .unwrap();
             for slot in 0..2 {
                 assert_eq!(d.jacobians["increment"][(slot, 3)], 0.0);
                 assert_eq!(d.hessians["increment"][slot][(3, 3)], 0.0);
@@ -3780,20 +4292,39 @@ mod tests {
         for r in [1.9, 1.99, 2.0, 2.01] {
             let molecule = hydrogen(r);
             let opts = crate::GeneratedScfOptions::default();
-            let (result, _, _, _) = crate::nn::consistent_calculate(&calculator, &model, &molecule, opts.clone()).unwrap();
-            let (reference, _, _, _) = crate::nn::consistent_calculate(&calculator, &uncorrected, &molecule, opts).unwrap();
-            let d = model.nuclear_derivatives(&molecule).unwrap().bounded().unwrap();
+            let (result, _, _, _) =
+                crate::nn::consistent_calculate(&calculator, &model, &molecule, opts.clone())
+                    .unwrap();
+            let (reference, _, _, _) =
+                crate::nn::consistent_calculate(&calculator, &uncorrected, &molecule, opts)
+                    .unwrap();
+            let d = model
+                .nuclear_derivatives(&molecule)
+                .unwrap()
+                .bounded()
+                .unwrap();
             let energy_change = result.energy.total() - reference.energy.total();
             let predicted: f64 = d.values.raw("increment").unwrap().iter().sum();
-            assert!((energy_change - predicted).abs() < 1e-12, "{r}: {energy_change} vs {predicted}");
+            assert!(
+                (energy_change - predicted).abs() < 1e-12,
+                "{r}: {energy_change} vs {predicted}"
+            );
             for atom in 0..2 {
                 for axis in 0..3 {
-                    let expected: f64 = (0..2).map(|slot| d.jacobians["increment"][(slot, 3 * atom + axis)]).sum();
+                    let expected: f64 = (0..2)
+                        .map(|slot| d.jacobians["increment"][(slot, 3 * atom + axis)])
+                        .sum();
                     let delta = result.gradient[atom][axis] - reference.gradient[atom][axis];
-                    assert!((delta - expected).abs() < 1e-10, "{r} {atom} {axis}: {delta} vs {expected}");
+                    assert!(
+                        (delta - expected).abs() < 1e-10,
+                        "{r} {atom} {axis}: {delta} vs {expected}"
+                    );
                 }
             }
-            eprintln!("H2 at {r} bohr: SCF energy increment {energy_change:e} Eh, force increment {:e} Eh/bohr", reference.gradient[1][0] - result.gradient[1][0]);
+            eprintln!(
+                "H2 at {r} bohr: SCF energy increment {energy_change:e} Eh, force increment {:e} Eh/bohr",
+                reference.gradient[1][0] - result.gradient[1][0]
+            );
         }
     }
 
@@ -4183,6 +4714,30 @@ mod tests {
             grad.iter().all(|g| *g == 0.0),
             "a masked output leaked a gradient"
         );
+        // Nor does the covered oxygen read the hydrogens beside it.
+        let mut oxygen = NnParameterShifts::zeros(3, SHELLS_PER_ATOM);
+        oxygen.set("increment", vec![1.0, 0.0, 0.0]).expect("set");
+        model
+            .backward(&molecule, &cache, &oxygen, &mut grad)
+            .expect("backward");
+        assert!(grad.iter().any(|g| *g != 0.0), "oxygen itself learns");
+        let k = model.architecture.channels;
+        let row = model.embedding_offset + model.slot_of(1) * k;
+        assert!(
+            grad[row..row + k].iter().all(|g| *g == 0.0),
+            "an element outside the training got a gradient through its neighbour"
+        );
+        assert!(cache.edges.is_empty());
+        let alone = Molecule::new(molecule.atoms()[..1].to_vec(), 0).expect("oxygen");
+        assert_eq!(
+            increment[0].to_bits(),
+            model
+                .predict(&alone)
+                .expect("alone")
+                .raw("increment")
+                .expect("increment")[0]
+                .to_bits()
+        );
     }
 
     /// Growing a trained model along every nested knob at once — channels,
@@ -4210,6 +4765,7 @@ mod tests {
             readout_mode: ReadoutMode::FinalIndependent,
             avg_neighbors: 2.0,
             global_heads: true,
+            density_head: false,
         };
         let mut model = NnModel::with_species(small.clone(), &[1, 8, 9, 17], 3).expect("small");
         randomize(&mut model, 2718, 0.4);
@@ -4284,6 +4840,7 @@ mod tests {
         // predictions are kept and the fresh global heads start at zero.
         let bare = Architecture {
             global_heads: false,
+            density_head: false,
             ..small.clone()
         };
         let mut plain = NnModel::with_species(bare, &[1, 8, 9, 17], 3).expect("plain");
@@ -4349,6 +4906,7 @@ mod tests {
                 "global_heads",
                 Architecture {
                     global_heads: false,
+            density_head: false,
                     ..tiny()
                 },
             ),

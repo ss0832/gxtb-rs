@@ -139,6 +139,12 @@ pub(crate) fn h0_periodic_frozen_density_hessian(
     ao_shell: &[usize],
     pp_step: f64,
 ) -> Result<Matrix> {
+    {
+        let _scope = crate::profiler::profile_scope("hessian.frozen.h0_kernels");
+        if let Some(hessian) = super::h0_second::h0_hessian(context, cn, options, density)? {
+            return Ok(hessian);
+        }
+    }
     let nat = molecule.len();
     let ndof = 3 * nat;
     let images = context.pair_images();

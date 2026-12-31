@@ -30,7 +30,7 @@ use crate::scf::generalized_symmetric_eigen;
 
 use super::{McdSpectrum, McdState};
 
-pub(super) mod rpa;
+pub(in crate::magnetic) mod rpa;
 
 struct FieldLeg {
     theta: Matrix,
@@ -257,7 +257,6 @@ pub(super) fn spectrum(
             &mut state.scc_potential,
             &state.scc_options,
             &density,
-            false,
         )?;
         let (ordinary, derivatives) =
             transition_operator(&kernel, &coefficients, &coefficients_t, &fields)?;
@@ -312,11 +311,60 @@ pub(super) fn spectrum(
     })
 }
 
+/// `r` and the orbital field operator do not act on spin, so a closed-shell
+/// ground state has no dipole strength into a triplet at any orbital field.
+/// The roots are those of the same excitation model; every Faraday term is an
+/// exact zero.
+pub(super) fn triplet_spectrum(
+    state: &mut GeneratedScfState,
+    td: &crate::response::TdOptions,
+) -> Result<McdSpectrum> {
+    let (energies, max_residual) =
+        crate::magnetic::ecd::triplet_roots(state, td.method, td.include_antisym_exchange)?;
+    let states = dark_lines(&energies, td.n_states);
+    Ok(McdSpectrum {
+        states,
+        converged: state.scc_converged && max_residual <= td.tolerance,
+        max_residual,
+        warnings: vec![
+            "MODEL [mcd] triplet roots of a closed-shell reference: the electric dipole and the \
+             orbital field do not act on spin, so A, B and C are exact spin-selection zeros \
+             (no spin-orbit coupling in this model)"
+                .into(),
+        ],
+    })
+}
+
+/// Bands of ascending roots with no dipole strength at any field.
+pub(in crate::magnetic) fn dark_lines(energies: &[f64], n_states: usize) -> Vec<McdState> {
+    let tolerance = degeneracy_tolerance(energies);
+    let mut states = Vec::new();
+    let mut start = 0;
+    while start < energies.len().min(n_states) {
+        let stop = start
+            + energies[start..].partition_point(|energy| energy - energies[start] <= tolerance);
+        states.push(McdState {
+            omega: energies[start..stop].iter().sum::<f64>() / (stop - start) as f64,
+            degeneracy: stop - start,
+            faraday_a: (stop - start > 1).then_some(0.0),
+            faraday_b: 0.0,
+            faraday_c: 0.0,
+        });
+        start = stop;
+    }
+    states
+}
+
+fn degeneracy_tolerance(energies: &[f64]) -> f64 {
+    let n = energies.len();
+    128.0 * f64::EPSILON * n as f64 * energies[n - 1].max(1.0)
+}
+
 /// With `I_+ - I_- = -2 Im(conj(d_x) d_y)`, the positive-field
 /// derivative of a band is `-A f' + B f`. Resolvent sums omit the entire
 /// degenerate cluster. Keeping its projector in the A coefficient makes
 /// the result invariant under rotations within a degenerate eigenspace.
-fn faraday_lines(
+pub(in crate::magnetic) fn faraday_lines(
     energies: &[f64],
     n_states: usize,
     dipoles: &Matrix,
@@ -324,7 +372,7 @@ fn faraday_lines(
     hamiltonian_derivatives: &[Matrix],
 ) -> Vec<McdState> {
     let n = energies.len();
-    let degeneracy_tolerance = 128.0 * f64::EPSILON * n as f64 * energies[n - 1].max(1.0);
+    let degeneracy_tolerance = degeneracy_tolerance(energies);
     let mut lines = Vec::new();
     let mut start = 0;
     while start < n.min(n_states) {

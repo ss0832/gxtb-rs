@@ -66,7 +66,7 @@ pub fn profile_scope(label: &'static str) -> ProfileScope {
 ///
 /// * **Overhead.** A [`ProfileScope`] costs a mutex lock and a `BTreeMap`
 ///   lookup per interval. That is nothing at the hundreds of calls the
-///   integral scopes see and ruinous at the MILLIONS a per-edge loop sees:
+///   integral scopes see and prohibitive at the MILLIONS a per-edge loop sees:
 ///   the instrument would be most of what it measures.
 /// * **Contention.** A scope entered per periodic image takes the GLOBAL
 ///   mutex, which serializes the rayon workers walking the image list. The

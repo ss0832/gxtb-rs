@@ -366,6 +366,7 @@ pub fn unrestricted_periodic_raman_tensor(
     config: &ResponseSolverConfig,
     shift: Option<&RepresentativeShift>,
 ) -> Result<PeriodicRamanTensor> {
+    options.refuse_moving_shifts("the Raman tensor of a cell")?;
     let _profile = crate::profiler::profile_scope("dfpt.periodic_raman_unrestricted");
     let columns = SpinDisplacementColumns::build(calculator, generated, molecule, options)?;
     let legs = solve_legs(generated, molecule, replication, options, config, shift)?;

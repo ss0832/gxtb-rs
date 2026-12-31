@@ -125,32 +125,51 @@ Additional modes:
   strengths, dominant single-orbital transitions). Closed-shell references
   give spin-adapted singlets (`--td-triplets` for triplets); open-shell
   references (`--uhf N`) give M_s-conserving UHF-TDA states.
-- `--td-full` switches to full RPA (Casida); with the crate's frozen
-  zero-antisymmetric-exchange convention `(A−B)` is diagonal, so RPA is solved
-  in Casida's Hermitian `Ω = Δ^½(A+B)Δ^½` form. RPA instabilities (`ω² ≤ 0`)
-  are reported as explicit errors.
+- `--td-full` switches to full RPA (Casida). By default the exchange acts on
+  the symmetric part of the transition density alone, `(A−B)` is diagonal, and
+  RPA is solved in Casida's Hermitian `Ω = Δ^½(A+B)Δ^½` form. RPA instabilities
+  (`ω² ≤ 0`) are reported as explicit errors.
+- `--diffuse` with `--td` (`diffuse=True` in `excitations` and
+  `GxTB.get_excitations`) adds diffuse functions to the space of the excited
+  electron, without two-electron integrals. It gives energies, strengths and,
+  with `--td-state K` (`gradient_state=K`), the analytic gradient of isolated
+  closed-shell molecules of H, C, N and O. They are likely wrong, and every run
+  warns so. `--excitation-shifts` and `--shift-derivatives-save`
+  (`excitation_shifts=`) add per-shell corrections and give the derivatives
+  with respect to them ([model](diffuse-response.md#excitation-energies)).
+- `--time-odd-exchange` with `--td` (`time_odd_exchange=True` in
+  `excitations`, `td_ecd`, `GxTB.get_excitations` and `GxTB.get_td_ecd`) lets
+  the exchange act on the antisymmetric part too. TDA then holds the whole
+  electron–hole attraction instead of one half, and valence energies move down
+  by electronvolts. Static polarizabilities do not change. It serves TDA and
+  RPA, singlets and triplets, closed and open shells, energies and strengths;
+  `--td-hessian` refuses it, and so does `--td-state` without `--diffuse`. The
+  energies have not been compared with reference data and are likely wrong;
+  every run warns so.
 - `--td-state K` (1-based, with `--td`) also computes the **analytic
-  excited-state gradient** of state `K` (Furche-type Z-vector; singlet
-  TDA/RPA) and prints `dω/dR` plus the total excited-state gradient. Every
+  excited-state gradient** of state `K` (Furche-type Z-vector; singlets,
+  triplets and open shells, TDA and RPA, molecules and cells) and prints `dω/dR` plus the total excited-state gradient. Every
   response quantity — the third-derivative kernel `g[D,D]`, the
   kernel-geometry term `∂𝒦/∂R`, the field coupling — is closed-form analytic
   (validated against finite differences at ≤1e-5 Eh/bohr, most channels to
   ~1e-13).
 - `--td-hessian K` (1-based, with `--td`) also computes the **analytic
-  excited-state Hessian** `d²E/dR²` of state `K` (molecular) plus its
-  Eckart-projected excited-state frequencies. The report prints `omega` (Eh),
-  the permutation asymmetry `|H_ab − H_ba| / max |H|` (measured, never
-  symmetrized), the Brillouin residual and amplitude orthogonality, the
-  projected frequencies in cm⁻¹, and the design §2.2 verdict. In scope, closed
-  shell: singlet and triplet (`--td-triplets`; both spellings accepted, the
-  singular is documented), TDA and RPA/Casida (`--td-full`), lowest root;
-  singlet higher roots on both TDA and RPA. Open shell (`--uhf N`, collinear
-  UHF): TDA and RPA (`--td-full`), every root, gated against the Richardson
-  difference of the shipped UHF gradients (the UHF-RPA gradient itself
-  computes since the previous revision). Triplet higher roots and periodic cells
-  surface the library's own typed, stage-named refusals
-  (`the excited-state Hessian: higher roots`, `the excited-state Hessian: periodic cells`) —
-  the periodic one before any SCF is paid.
+  excited-state Hessian** `d²E/dR²` of state `K` plus its projected
+  excited-state frequencies. The report prints `omega` (Eh), the permutation
+  asymmetry `|H_ab − H_ba| / max |H|` (measured, never symmetrized), the
+  Brillouin residual and amplitude orthogonality, the projected frequencies in
+  cm⁻¹, and the design §2.2 verdict. It takes every isolated root of a closed
+  shell (singlet, or triplet with `--td-triplets`) and of an open shell
+  (`--uhf N`, collinear UHF), TDA and RPA (`--td-full`), of a molecule or a
+  periodic cell. A root degenerate with another has no Cartesian Hessian of
+  its own, except the lowest restricted TDA doublet when one branch stays
+  lowest for all displacements.
+
+  In a cell the excitations are those of the Γ point, and with
+  `--kpoints N1 N2 N3` those of the Born–von Kármán supercell, whose atoms the
+  gradient and Hessian then list with the `a1` translation slowest. The
+  Hessian of a cell costs far more than its gradient, because every pair of
+  coordinates repeats the lattice sums.
 - `--multipole-rank N` caps the Cartesian multipoles printed per single point
   (rank 2 = quadrupole through N; default 4 = hexadecapole, maximum 8).
   Molecular only.
@@ -175,12 +194,14 @@ Additional modes:
     pair-midpoint London orbitals and an RPA with both parity sectors of the
     Fock kernel. The reference can be a restricted singlet or a
     spin-conserving collinear open shell. `--td-ecd-giao-full-phase` places
-    the magnetic phase inside the AO operator integrals. Use `--td N` to
-    request a different number of states from the default of five.
+    the magnetic phase inside the AO operator integrals, and
+    `--td-ecd-giao-tda` uses the Tamm-Dancoff excitations. Use `--td N` to
+    request a different number of states from the default of five. A crystal
+    gives its vertical excitations per primitive cell on the `--kpoints` mesh.
   - Triplets (`--td-triplets`) give exact zeros — `r` and `L` are spin-free,
-    so the transition moments vanish by SPIN selection, not by deferral. A
-    periodic input is a typed PBC orbital magnetization refusal (the position operator is
-    `i d/dk` under PBC). `--td-ecd` without `--td N` is refused BEFORE the SCF.
+    so the transition moments vanish by SPIN selection, not by deferral.
+    `--td-ecd` contracts moments about one origin and refuses a crystal; use
+    `--td-ecd-giao` there. `--td-ecd` without `--td N` is refused BEFORE the SCF.
 - `--td-spectrum PATH` writes a stick + Gaussian-broadened spectrum data file
   (`--td-broadening EV` sets sigma, default 0.4 eV). With `--td-ecd` it gains
   two stick columns (`R_length`, `R_velocity` in 10⁻⁴⁰ cgs) and two grid
@@ -286,6 +307,10 @@ Additional modes:
   central differences of the applicable static polarizability where available.
   The report gives the reason and derivative provenance for that route.
   `--vib-step` sets the displacement in bohr (default 0.005).
+  `--diffuse` takes `dα/dR`, and the tensor of `--polarizability`, from a
+  response with added diffuse functions ([model, elements and
+  accuracy](diffuse-response.md)); `--diffuse-memory-limit MIB` bounds its
+  matrices.
   [Porezag and Pederson](https://doi.org/10.1103/PhysRevB.54.7830) ·
   [Mermin](https://doi.org/10.1103/PhysRev.137.A1441)
 - `--ir-spectrum PATH` / `--raman-spectrum PATH` write stick + Gaussian-
@@ -884,7 +909,7 @@ end-to-end recipes.
   against a rigid rotation of the molecule; the Langevin term is exactly
   `1/T` and dominates on a molecule at room temperature. No default
   temperature: the Langevin term is the temperature dependence.
-- `--mcd` prints the isotropic Faraday coefficients of molecular
+- `--mcd` prints the isotropic Faraday coefficients of
   spin-conserving TDA or RPA with the pair-midpoint London phase.
   Use `--td-full` for RPA. The reference can be restricted or collinear
   unrestricted, with a resolved orbital gap and integer spin occupations.
@@ -894,7 +919,9 @@ end-to-end recipes.
   atomic unit of field. `A` is absent for an isolated excited state.
   `C` vanishes for a nondegenerate ground state or a purely spin-degenerate
   ground multiplet of this orbital model. The profile derivative
-  convention is `−A f′ + B f` (theory §22.2).
+  convention is `−A f′ + B f` (theory §22.2). A periodic insulator gives
+  its vertical excitations per primitive cell on the `--kpoints` mesh; see
+  [crystals in a uniform field](excited-states-and-magnetism.md#crystals-in-a-uniform-field).
 - `--ionic-mcd-curie N [--ionic-mcd-temperature K]` gives the ground-level
   population contribution for Fr, Ra⁺, or Lr¹⁶⁺ with one active electron.
   It uses the atom's frozen ionic-core spin–orbit multiplets. Select the
@@ -916,9 +943,12 @@ end-to-end recipes.
 - `--stab` reports the wavefunction stability analysis (design §17 STAB): the
   lowest electronic-Hessian eigenvalue per channel
   (`internal-real`/`external-spin`/`external-complex` on a restricted
-  reference, `unrestricted-internal` on UHF) with its verdict
+  reference, `unrestricted-internal`/`external-complex`/`external-generalized`
+  on UHF) with its verdict
   (`STABLE`/`UNSTABLE`/`INDEFINITE`), dominant excitation and design §2.2
   provenance. Report-only; molecular and Γ-point cells.
+  `external-generalized` rotates the α into the β orbitals (UHF → GHF). A
+  uniform rotation of all spins costs no energy and is removed from it.
 - `--stab-follow` runs `--stab`, then descends every unstable internal
   channel (`internal-real` on RHF, `unrestricted-internal` on UHF: the
   stability of the coupled-perturbed equations of the reference you asked
@@ -927,12 +957,20 @@ end-to-end recipes.
   signs tried) and reports the trajectory. The descent runs before every
   other property, which are all computed on the stabilized reference. The
   reference class is never switched: an external instability
-  (`external-spin`, `external-complex`) is reported with a warning and not
-  followed; add `--unrestricted` yourself to go to the broken-symmetry UHF.
+  (`external-spin`, `external-complex`, `external-generalized`) is reported
+  with a warning and not followed; add `--unrestricted` yourself to go to the broken-symmetry UHF.
   `--stab-max-descents N` caps the descents (default 3). Opt-in: without it
   nothing re-converges.
+- `--stab-follow-external` does the same and then follows the lowest external
+  instability of the final reference: it rotates the orbitals along the
+  eigenvector and minimizes the energy of the complex noncollinear spinor
+  determinant from there. It prints the energy, `⟨S²⟩` and atomic spin vectors
+  of that solution beside the collinear reference, which every other property
+  still uses. Python: `stability(..., follow_external=True)`, returned as
+  `generalized`.
 - `--hypermagnetizability` computes the pure orbital fourth magnetic derivative
-  `X(B,B,B,B) = -d4E/dB4` on a zero-field molecular reference. It prints all
+  `X(B,B,B,B) = -d4E/dB4` on a zero-field reference, per primitive cell for a
+  periodic insulator on the `--kpoints` mesh. It prints all
   81 entries in Gaussian magnetic atomic units, the orientation average and
   response/reconstruction diagnostics. Restricted and collinear unrestricted
   integer occupations are supported. See [the analytic derivation, sources
@@ -943,7 +981,8 @@ end-to-end recipes.
   model extension — the same Hamiltonian `--bfield` converges. The report
   carries the gauge origin (gate N1 is a statement about that choice) and the
   symmetry residual `|chi_ab - chi_ba|`, which is measured, never symmetrized
-  away. Molecular; closed shell, or a collinear open shell (`--uhf`), where
+  away. A periodic insulator gives the response per primitive cell on the
+  `--kpoints` mesh. Closed shell, or a collinear open shell (`--uhf`), where
   the imaginary CPSCF is solved per spin channel — the two channels decouple
   in this sector (the charge, spin and OFX-lambda kernels are first-order
   silent; only each channel's own direct exchange acts) — and the
@@ -952,6 +991,10 @@ end-to-end recipes.
   susceptibility is the deferred occupation response of design §9.1). The
   report prints a `reference:` line naming which. **[experimental]**: g-xTB
   is not parameterized for magnetic response.
+- `--magnetizability-gradient` prints the analytic nuclear derivative
+  `dchi/dR` of that tensor in atomic units per bohr, one row per Cartesian
+  coordinate, for the same references. In a crystal an atom moves together
+  with its lattice images and the value is per primitive cell.
 - `--quantum-hall N1 N2 N3` with `--quantum-hall-field B` prints the
   **Quantized HALL conductance** at a finite `B` under periodic boundary
   conditions (design §8.8 (the commensurate-flux magnetic supercell) + §8.9 the Hall conductance). A uniform
@@ -1129,6 +1172,13 @@ Solvation is carried on all of them: `--alpb SOLVENT` and `--cpcmx solvent
 transplanted from CPCM-X's own `gtb`/`xtb` sets and were never fitted to
 g-xTB — see [solvation.md](solvation.md).
 
+In Python every function with `solvent=` also has `cpcmx=` and `cpcmx_mode=`,
+and the ASE methods pass the two keywords of
+the calculator on. A result that describes the conductor density in the
+`post-scf` mode comes with a warning that starts with
+`MODEL [CPCM-X post-SCF]`. The command line prints the same line once, with
+the options that it concerns.
+
 - `--cubic-tensor --cubic-tensor-save PATH` — the full Cartesian tensor
   `Φ_abc` (Eh/bohr³) over every unordered coordinate triple. Prints the
   narrated report (evaluations, `max |Φ|`, the measured permutation
@@ -1164,7 +1214,9 @@ g-xTB — see [solvation.md](solvation.md).
   in the wavefunction, property surface at second order — not the complete
   VPT2 term list) is printed on every run.
 - `--opt-excited K` — optimize the geometry of excited state `K` (1-based) on
-  the analytic excited-state gradient. Needs `--td N` with `N ≥ K`. The root
+  the analytic excited-state gradient. Needs `--td N` with `N ≥ K`. In a
+  periodic cell the atoms relax at fixed lattice, with `--kpoints` those of the
+  supercell. The root
   is tracked by normalized AO transition-density overlap. A crossing is reported and the gradient
   re-solved at the followed root, and a character change is reported rather
   than followed silently. `--opt` optimizes the ground state first. The
@@ -1272,11 +1324,14 @@ so a run with neither a Hessian nor a supplied `σ²` is refused by name.
 report says which of the two produced every number.
 
 Both molecular and periodic inputs work, because the periodic path list is the
-lattice image sum the crate already does. A periodic cell must supply `σ²`:
-the mean-square relative displacement in a crystal is an integral over the
-phonon Brillouin zone, and a Γ-point sum over one cell is not that integral
-(periodic EXAFS Debye-Waller factors). That refusal fires before the scattering file is even opened,
-because no table would make it right.
+lattice image sum the crate already does. In a crystal `σ²` is an integral over
+the phonon Brillouin zone. `--exafs-qgrid N1 N2 N3` (`qgrid=` in Python and
+ASE) sums it over the phonons of that commensurate q grid, from one analytic
+Hessian of the `N1×N2×N3` supercell at Γ, without the three uniform
+translations. Converge `σ²` in the grid. A path that reaches beyond half of
+that supercell is named in a warning. A periodic cell with neither the grid
+nor `--exafs-sigma2` is an input error before the scattering file is opened,
+and an imaginary phonon is an error, because it has no thermal amplitude.
 
 `--exafs-rpath` is the half-path cutoff (default 6 Å), `--exafs-krange
 KMIN,KMAX,KSTEP` the `k` window (default `3,12,0.05`), `--exafs-kweight` the
@@ -1354,6 +1409,14 @@ with 64 codegen units and LTO disabled. Both wheel and editable installation
 use these settings; inference and training remain included. See
 [release build memory](development.md#v046-release-build-memory) for the measured memory budget.
 
+### Several processes
+
+Calculations run in the processes of `multiprocessing` with every start method.
+A process made by `fork` starts threads of its own for calculations on its main
+thread; call from its other threads only with the `spawn` or `forkserver`
+method. Each process uses all physical cores unless `RAYON_NUM_THREADS` names a
+smaller number, so set it when several processes share a machine.
+
 ### Native (atomic units)
 
 ```python
@@ -1427,9 +1490,8 @@ td = gxtb_native.excitations(numbers, positions_bohr, params="data/parameters",
 td["excited_gradient"]["excitation_gradient"]  # (natoms, 3) d(omega)/dR, Eh/Bohr
 td["excited_gradient"]["total_gradient"]       # (natoms, 3) d(E0+omega)/dR
 # hessian_state=1 (1-based) adds the analytic excited-state Hessian d2E/dR2
-# (molecular, closed shell). In scope: singlet AND triplet, TDA AND RPA/Casida,
-# lowest root; singlet higher roots on both TDA and RPA. Triplet higher roots,
-# every open-shell request and periodic cells are typed stage-named refusals:
+# for every isolated root: singlet, triplet and open shell, TDA and RPA,
+# molecule or cell (cell=, optionally with kpoints=):
 td = gxtb_native.excitations(numbers, positions_bohr, params="data/parameters",
                              n_states=3, method="rpa", hessian_state=1)
 td["excited_hessian"]["omega_hessian"]   # (3N, 3N) d2(omega)/dR2, Eh/Bohr^2
@@ -1439,8 +1501,8 @@ td["excited_hessian"]["projected_cm"]      # (3N-6,) Eckart-projected cm^-1
 # ECD rotatory strengths of the TD states, BOTH gauges (design §8 magnetic
 # follow-up, ECD rotatory strengths). R = Im(<0|mu|n>.<n|m|0>) with mu = -r and
 # m = -L/2c, about ONE global gauge origin (`origin`, in BOHR, default the
-# coordinate origin). MOLECULAR ONLY -- a periodic input is a typed PBC orbital magnetization
-# refusal (the length-gauge position operator is i d/dk under PBC):
+# coordinate origin). Molecules only: a crystal has no such origin. Use
+# td_ecd_giao with `cell` and `kpoints` there:
 ecd = gxtb_native.td_ecd(numbers, positions_bohr, params="data/parameters",
                          n_states=5, origin=(0.0, 0.0, 0.0))
 ecd["omega"], ecd["omega_ev"]              # (n,) Eh / eV
@@ -1519,6 +1581,8 @@ chi["symmetry_residual"]   # |chi_ab - chi_ba|, measured (never symmetrized)
 chi["gauge_origin"]        # bohr; gate N1 is a statement ABOUT this choice
 chi["reference"]           # "Restricted" or "Unrestricted { alpha_electrons, beta_electrons }"
 radical = gxtb_native.magnetizability(numbers_ch3, positions_ch3, uhf=1, params="data/parameters")
+slope = gxtb_native.magnetizability_gradient(numbers, positions_bohr, params="data/parameters")
+slope["derivative"]        # (N, 3, 3, 3): atom, axis, then dchi_ab/dR in a.u. per bohr
 
 # Transverse (spin-flip) magnon susceptibility chi+-(q = 0), molecular (design §9.3
 # magnon DFPT, the molecular magnon steps): the shell x shell response of m+ = m_x + i m_y to
@@ -1768,13 +1832,12 @@ Specialized response inputs and diagnostics follow their individual documented
 conventions.
 
 
-With `GxTB(uhf=2, roks=True)`, `get_hessian()` and
-`get_hessian_report()` use the molecular analytic RO-g-xTB Hessian.
-The report names the `ROKS` reference and carries its orbital-response
-residual and the antisymmetry of the computed matrix. The matrix is
-in eV/Angstrom². The ROKS frequency and IR/Raman helpers require their
-own reference-specific entry points. ROKS Hessian theory and its
-independent derivative checks are described in
+With `GxTB(uhf=2, roks=True)`, `get_hessian()`, `get_hessian_report()`,
+`get_frequencies()` and the IR part of `get_vibrational_spectra()` use the
+analytic RO-g-xTB Hessian of the molecule or cell. The reports name the
+`ROKS` reference and carry its orbital-response residual and the antisymmetry
+of the computed matrix. The matrix is in eV/Angstrom². The theory, the scope
+and the independent derivative checks are described in
 [the ROKS and MRSF notes](excited-states-and-magnetism.md).
 
 The gxtb_ase module provides an [ASE](https://wiki.fysik.dtu.dk/ase/)
@@ -1836,10 +1899,11 @@ atoms.calc.get_hyperfine()                      # uhf>=1: isotropic Fermi-contac
                                                 # basis overshoots ~1.5x (H atom
                                                 # 2162 vs 1420.4 MHz exact)
 atoms.calc.get_magnetizability()                # chi = -d2E/dB2 (a.u.), closed
-atoms.calc.get_hypermagnetizability()           # pure orbital X = -d4E/dB4, Gaussian a.u.
                                                 # shell or uhf>=1 (per-spin CPSCF,
                                                 # spin-Zeeman excluded); the
                                                 # 'reference' key names which
+atoms.calc.get_magnetizability_gradient()       # dchi/dR (a.u. per bohr)
+atoms.calc.get_hypermagnetizability()           # pure orbital X = -d4E/dB4, Gaussian a.u.
 atoms.calc.get_td_ecd(n_states=4)               # ECD in the global-origin length and
                                                 # the origin-invariant velocity gauge
 atoms.calc.get_cotton_mouton()                  # eta(B,B,F,F) (3,3,3,3) a.u. and its
@@ -1861,9 +1925,8 @@ atoms.get_potential_energy(force_consistent=True)  # eV, A0 + omega_1
 atoms.get_forces()             # eV/Angstrom, analytic -d(A0+omega_1)/dR
 # The selected TD surface currently requires zero electronic temperature,
 # where A0 = E0. The native TD solver reports a finite-temperature refusal.
-# The analytic excited-state Hessian (molecular, closed shell; singlet AND
-# triplet, TDA AND RPA/Casida, lowest root, plus singlet higher roots on both)
-# with Eckart-projected frequencies, in eV/Angstrom^2 and cm^-1:
+# The analytic excited-state Hessian (every isolated root, TDA and RPA,
+# molecule or bulk cell) with projected frequencies, in eV/Angstrom^2 and cm^-1:
 atoms.calc.get_excitations(n_states=3, hessian_state=1)["excited_hessian"]
 # Solvated analytic third/fourth derivatives keep their solvent: unlike most
 # derived properties (which refuse solvent= loudly), get_analytic_cubic_force_
@@ -2044,24 +2107,26 @@ table stops listing a registered feature**. The `id` column is the registry id
 | `ir-raman` | IR intensities + Raman activities | `gxtb_native.vibrational_spectra` | `get_vibrational_spectra()` |
 | `analytic-raman` | the analytic dα/dR behind `ir-raman` (closed shell: 9 solves; open shell: 3N+3 solves; no displacements either way; falls back with a stated reason under an applied field, CPCM-X, or a solvated open shell) | `gxtb_native.vibrational_spectra(raman=True)` | `get_vibrational_spectra(raman=True)` |
 | `polarizability` | static molecular polarizability, including the isothermal occupation and chemical-potential response at positive electronic temperature | `gxtb_native.polarizability` | `polarizability` property (Å³), `get_polarizability()` (a.u.) |
-| `dynamic-polarizability` | α(ω) in bohr³ for real frequencies in Hartree. Zero frequency without damping gives the isothermal derivative. Collisionless response uses the converged occupations, including fractional occupations. `--alpha-damping` or `damping=` supplies a positive retarded width in Hartree and returns an imaginary tensor. [Kubo](https://doi.org/10.1143/JPSJ.12.570) | `gxtb_native.dynamic_polarizability` | `get_dynamic_polarizability()` |
+| `dynamic-polarizability` | α(ω) in bohr³ for real frequencies in Hartree. Zero frequency without damping gives the isothermal derivative. Collisionless response uses the converged occupations, including fractional occupations. `--alpha-damping` or `damping=` supplies a positive retarded width in Hartree and returns an imaginary tensor. `--time-odd-exchange` or `time_odd_exchange=True` adds the time-odd exchange kernel of the complex g-xTB Hamiltonian ([numerics](molecular-response-numerics.md#time-odd-exchange-in-the-dynamic-response)). [Kubo](https://doi.org/10.1143/JPSJ.12.570) | `gxtb_native.dynamic_polarizability` | `get_dynamic_polarizability()` |
+| `lanczos-spectrum` | the coupled polarizability tensor and the absorption cross section at every frequency from one Krylov space, with its poles and weights (`--lanczos-spectrum FILE`, `--lanczos-range FROM TO STEP`, `--lanczos-width`, `--lanczos-vectors`, `--lanczos-tolerance`; [numerics](molecular-response-numerics.md#lanczos-spectrum)). Closed and collinear open shells at integer occupations | `gxtb_native.lanczos_spectrum` | `get_lanczos_spectrum()` |
 | `excitations` | TD-g-xTB excited states (TDA / RPA) | `gxtb_native.excitations` | `get_excitations()` |
 | `td-state-gradient` | analytic excited-state gradient | `gxtb_native.excitations(gradient_state=K)` | `get_excitations(gradient_state=K)`, `GxTB(excited_state=K)` |
-| `td-hessian` | analytic excited-state Hessian d2E/dR2 + Eckart-projected excited-state frequencies. In scope (molecular): closed shell — singlet and triplet, TDA and RPA/Casida, lowest root, and singlet higher roots on both TDA and RPA (MINRES); open shell (collinear UHF) — TDA and RPA, every root (the lowest UHF-TDA root through the projected CG, higher UHF-TDA roots and every UHF-RPA root through MINRES, theory §20.9), gated against the Richardson difference of the shipped UHF gradients (UHF-TDA lowest root 4.489e-8 on 7.612e-1; CH₃ UHF-TDA root 1 (ω = 0.3226 Eh) 2.1e-8 on a 0.716 scale, |ratio − 4| ≤ 0.085 over 8 columns, ω^b vs the gradient 2.1e-12, asymmetry 5.3e-12; CH₃ UHF-RPA root 0 4.6e-8 on 0.776 and root 1 2.1e-8 on 0.733 against the Richardson difference of the UHF-RPA gradient, |ratio − 4| ≤ 0.106, ω^b 1.5e-12 / 1.2e-12, asymmetry 6.0e-12 / 4.3e-12). Typed stage-named refusals: triplet higher roots (`the excited-state Hessian: higher roots`), periodic cells (`the excited-state Hessian: periodic cells`) | `gxtb_native.excitations(hessian_state=K)` | `get_excitations(hessian_state=K)` |
-| `roks` | the ROKS (restricted open-shell) reference of an open-shell molecule — integer high-spin, or the restricted Mermin functional at `--etemp` — with its analytic nuclear gradient (theory §31.2, §31.2a, §31.9; `W = C·½(ε + εᵀ)·Cᵀ`); gas phase, ALPB and NN shifts carry the gradient, CPCM-X and cells are typed refusals for it | `gxtb_native.roks(...)` | `get_roks()` |
-| `roks-hessian` | the analytic ROKS Hessian (theory §31.10: the frozen-(P, W) Hessian at the ROKS densities plus the orbital-response legs `Hκ^b = −g^{(b)}` on the exact ROKS orbital Hessian), reported as computed with its permutation asymmetry; CLI adds the projected harmonic frequencies. With the ROKS gradient this is RO-g-xTB: `--opt --roks` optimizes on the ROKS surface and ASE `GxTB(roks=True)` puts energy and forces on it. Molecules, integer occupations, gas phase; ROKS response properties are out of scope | `gxtb_native.roks(hessian=True)` | `get_roks(hessian=True)`; `GxTB(roks=True)` |
-| `mrsf` | MRSF-TDA (mixed-reference spin-flip TDA) on the ROKS triplet (theory §31): singlet and triplet channels, `<S²>`, the dominant configurations, ω with and without the antisymmetric exchange, oscillator strengths S0→Sn; kernel `covariant` (default) or `exchange`, coupling `mrsf` (published, default) or `ci` (union-space CI). Molecules only; cells, DC, `kT > 0` and quintets are typed refusals | `gxtb_native.mrsf(...)` | `get_mrsf()` |
-| `mrsf-state` | the analytic nuclear gradient of one MRSF state (theory §31.9: the energy expansion, the Z-vector on the exact ROKS Hessian with `g_SF`, both halves of the kernel geometry); solvation and NN shifts are typed refusals | `gxtb_native.mrsf(gradient_state="S1")` | `get_mrsf(gradient_state="S1")` |
-| `mrsf-hessian` | the analytic nuclear Hessian of one MRSF state (theory §31.10: the 2n+1 form `D²Φ[T_a, T_b] + 2(A^{[a]}v)ᵀv^b` on the ROKS orbital legs, the amplitude response by projected MINRES, the multiplier responses cancelling exactly), reported as computed with its permutation asymmetry and three internal-route checks; CLI adds the projected harmonic frequencies. Solvation, NN shifts and a root within 1e-6 Eh of another root of its channel are typed refusals | `gxtb_native.mrsf(hessian_state="S1")` | `get_mrsf(hessian_state="S1")` |
-| `stability` | wavefunction stability eigenvalues per channel (design §17) with verdicts, plus the opt-in follow-into-the-basin mechanism (`follow_unstable` / `--stab-follow`; report-only by default; internal channels only, the reference class is never switched). Molecular and Γ-point cells, closed and open shell | `gxtb_native.stability` | `get_stability()` |
+| `td-hessian` | analytic excited-state Hessian d2E/dR2 and projected excited-state frequencies of every isolated root: closed-shell singlets and triplets and collinear UHF, TDA and RPA/Casida, molecules and periodic cells. Checked against Richardson differences of the analytic gradients in `tests/excited_state_derivatives.rs` and `tests/excited_state_periodic.rs` | `gxtb_native.excitations(hessian_state=K)` | `get_excitations(hessian_state=K)` |
+| `roks` | the ROKS (restricted open-shell) reference of an open-shell molecule — integer high-spin, or the restricted Mermin functional at `--etemp` — with its analytic nuclear gradient (theory §31.2, §31.2a, §31.9; `W = C·½(ε + εᵀ)·Cᵀ`) and dipole moment; also in an electric field, in ALPB or CPCM-X, and under an NN model, whose shifts the gradient follows | `gxtb_native.roks(...)` | `get_roks()`; `GxTB(roks=True)` |
+| `roks-hessian` | the analytic ROKS Hessian (theory §31.10, §31.10a: the frozen-(P, W) Hessian at the ROKS densities plus the orbital-response legs on the exact ROKS second variation), reported as computed with its permutation asymmetry, with the harmonic frequencies. A molecule adds the static polarizability, the atomic polar tensors and the IR intensities of the same response. Integer or thermal occupations, field, ALPB and both CPCM-X modes; an NN model is a typed refusal | `gxtb_native.roks(hessian=True)` | `get_roks(hessian=True)`; `get_hessian()`, `get_frequencies()`, `get_vibrational_spectra()` with `GxTB(roks=True)` |
+| `periodic-roks` | the ROKS reference of a cell on a Γ-centred k mesh (theory §31.2b): energy, analytic gradient, stress (`--roks-stress`) and the Hessian of cell-periodic displacements, per primitive cell, at integer or thermal occupations | `gxtb_native.roks(cell=..., kpoints=..., stress=True)` | `get_roks(stress=True)` on periodic `Atoms`; `GxTB(roks=True, kpts=...)` |
+| `mrsf` | MRSF-TDA (mixed-reference spin-flip TDA) on the ROKS triplet (theory §31): singlet and triplet channels, `<S²>`, the dominant configurations, ω with and without the antisymmetric exchange, oscillator strengths S0→Sn; kernel `covariant` (default) or `exchange`, coupling `mrsf` (published, default) or `ci` (union-space CI). Molecules, also in an electric field, in ALPB or in CPCM-X, and cells at Γ; k meshes, DC, `kT > 0` and quintets are typed refusals | `gxtb_native.mrsf(...)` | `get_mrsf()` |
+| `mrsf-state` | the analytic nuclear gradient of one MRSF state (theory §31.9: the energy expansion, the Z-vector on the exact ROKS Hessian with `g_SF`, both halves of the kernel geometry), in the same environments as the states; NN shifts are a typed refusal in Python and ASE | `gxtb_native.mrsf(gradient_state="S1")` | `get_mrsf(gradient_state="S1")` |
+| `mrsf-hessian` | the analytic nuclear Hessian of one MRSF state (theory §31.10: the 2n+1 form `D²Φ[T_a, T_b] + 2(A^{[a]}v)ᵀv^b` on the ROKS orbital legs, the amplitude response by projected MINRES, the multiplier responses cancelling exactly), reported as computed with its permutation asymmetry and three internal-route checks; CLI adds the projected harmonic frequencies. A root within 1e-6 Eh of another root of its channel is a typed refusal | `gxtb_native.mrsf(hessian_state="S1")` | `get_mrsf(hessian_state="S1")` |
+| `stability` | wavefunction stability eigenvalues per channel (design §17) with verdicts, plus two opt-in follow-into-the-basin mechanisms, report-only by default: `follow_unstable` / `--stab-follow` descends the internal channels and never switches the reference class, `follow_external` / `--stab-follow-external` then follows the lowest external instability into the noncollinear spinor SCF. Molecular and Γ-point cells, closed and open shell | `gxtb_native.stability` | `get_stability()` |
 | `td-ecd` | ECD rotatory strengths `R_n` of every TD state in both gauges (design §8 magnetic follow-up): `R = Im(⟨0|μ|n⟩·⟨n|m|0⟩)` with `μ = −r` and `m = −L/2c`, about one global gauge origin. `R(velocity)` is origin invariant structurally (`w·(e×w) ≡ 0`); `R(length)` shifts by the closed form `+(1/2c)·d·(e×w)`, which is a measure of basis incompleteness rather than a knob. Reported in a.u. and in 10⁻⁴⁰ esu² cm² (the unit other programs print); the velocity/length ratio rides along as an `[experimental]` basis diagnostic, never a gate. Closed and open shell; triplets are an exact SPIN-selection zero; a periodic input is a typed PBC orbital magnetization refusal | `gxtb_native.td_ecd` | `get_td_ecd()` |
-| `td-ecd-giao` | London length-gauge rotatory strengths for restricted or collinear spin-conserving molecular RPA. Select the operator-valued phase with `--td-ecd-giao-full-phase`. Each line includes the excitation energy, oscillator strength, transition moments and rotatory strength in atomic and cgs units. | `gxtb_native.td_ecd_giao(phase_model=...)` | `get_td_ecd_giao(phase_model=...)` |
+| `td-ecd-giao` | London length-gauge rotatory strengths for the restricted or collinear spin-conserving RPA or TDA of a molecule or, per primitive cell, of a periodic insulator. Select the operator-valued phase with `--td-ecd-giao-full-phase`. Each line includes the excitation energy, oscillator strength, transition moments and rotatory strength in atomic and cgs units. | `gxtb_native.td_ecd_giao(phase_model=...)` | `get_td_ecd_giao(phase_model=...)` |
 | `cotton-mouton` | the Cotton–Mouton hypermagnetizability `η_{αβγδ} = −∂⁴E/∂B_α∂B_β∂F_γ∂F_δ` (a.u., `(3,3,3,3)`) and its anisotropy `Δη = (1/15)Σ(3η_{αβαβ} − η_{ααββ})` (design §13, theory §33) — **the Cotton-Mouton hypermagnetizability, landed**. Analytic: the `2n+2` assembly of theory §6.1 with the pairing functional of §6.3 written out for metric-carrying legs, the exchange charge chain `λ(q)` included exactly (an affine chain, its two-point terms identities rather than quotients, the affinity measured). Gated against the second field difference of the analytic `χ` — `1.5e-7`, `1.8e-7`, `1.1e-9` relative on the components the oracle pins for water — beside five identities at machine precision that share no objects with the oracle. The result carries them: `pairing_asymmetry` (§6.4 ii), `index_symmetry_magnetic` / `index_symmetry_field` (not symmetric row by row, so a measurement of the assembly's signs), `charge_chain_nonlinearity`. Molecular; a closed shell, or a collinear open shell assembled per spin channel (open-shell Cotton-Mouton, landed; theory §33.5), gated in the closed-shell limit against the restricted assembly and against the second field difference of the unrestricted `χ` on the water cation | `gxtb_native.cotton_mouton` | `get_cotton_mouton` |
-| `mcd` | Isotropic Faraday coefficients of a molecular restricted singlet or collinear unrestricted reference, with the pair-midpoint London phase and spin-conserving transitions. Use `method="rpa"` or `--td-full` for the full response. The default is TDA. Each complete resolved band gives the energy (Eh), degeneracy and Faraday coefficients in Gaussian atomic units of field. The orbital model gives zero population `C` for a nondegenerate or purely spin-degenerate ground state. | `gxtb_native.mcd` | `get_mcd()` |
+| `mcd` | Isotropic Faraday coefficients of a restricted singlet or collinear unrestricted reference, for a molecule or for the vertical excitations of a periodic insulator per primitive cell, with the pair-midpoint London phase and spin-conserving transitions. Use `method="rpa"` or `--td-full` for the full response. The default is TDA. Each complete resolved band gives the energy (Eh), degeneracy and Faraday coefficients in Gaussian atomic units of field. The orbital model gives zero population `C` for a nondegenerate or purely spin-degenerate ground state. | `gxtb_native.mcd` | `get_mcd()` |
 | `molecular-mcd-curie` | Molecular active-space CI Faraday C with explicit SOC and orbital plus spin Zeeman coupling. The result carries conditional ground-multiplet slopes, the active-CI Gibbs population, complete final bands, and the guide and SOC provenance. | `gxtb_native.molecular_mcd_curie` | `get_molecular_mcd_curie()` |
-| `beta` | Molecular first hyperpolarizability β in atomic units. The static, SHG, EOPE, OR, SFG and DFG processes fix the signs of the input frequencies. The undamped analytic response supports closed and collinear open shells. A positive `damping` in Hartree per incident field returns real and imaginary 3×3×3 tensors. [Equations and independent comparisons](damped-nonlinear-response.md). | `gxtb_native.hyperpolarizability` | `get_hyperpolarizability()` |
+| `beta` | Molecular first hyperpolarizability β in atomic units. The static, SHG, EOPE, OR, SFG and DFG processes fix the signs of the input frequencies. The undamped analytic response supports closed and collinear open shells. A positive `damping` in Hartree per incident field returns real and imaginary 3×3×3 tensors. `--time-odd-exchange` or `time_odd_exchange=True` adds the time-odd exchange kernel for undamped zero-temperature references. [Equations and independent comparisons](damped-nonlinear-response.md). | `gxtb_native.hyperpolarizability` | `get_hyperpolarizability()` |
 | `dynamic-beta` | the FREQUENCY-DEPENDENT first hyperpolarizability `β(−ω_σ; ω₁,ω₂)` — the `beta` row above at a named `process=` (`shg`, `eope`, `or`, `sfg`, `dfg`): one object with the static tensor, reached through the same entry points, so this registry row names the same three surfaces. Six / nine first-order solves, no second-order pair, closed or collinear open shell (the open shell per spin: each leg one coupled two-spin solve, its odd half per channel — open-shell dynamic response, theory §24.11, gated in the closed-shell limit to 1.2e-12 and by the electro-optic oracle on a doublet and a triplet), resonance-tested before any solve; the static arguments are the static route bit for bit. Every leg enters through its signed response `U(±ω) = Z ± ωΔ⁻¹Z` (theory §24.10, signed dynamic-response legs). Measured on water: the electro-optic `β(−ω;ω,0)` against the field difference of the analytic `α(ω)` at ω = 0 / 0.005 / 0.01 / 0.02 / 0.04 agrees to the static floor at every ω (before signed dynamic-response legs it drifted as `ω²` — the recorded verdict: the defect of theory §24.9 lived in the legs' rotation factors) | `gxtb_native.hyperpolarizability` (`process=`) | `get_hyperpolarizability(process=...)` |
-| `gamma` | Molecular second hyperpolarizability γ in atomic units for static, THG, optical Kerr and dc-Kerr processes. Closed and collinear open shells use the analytic undamped response, with the open-shell zero-frequency limit taken through the static engine. A positive `damping` in Hartree per incident field returns real and imaginary 3×3×3×3 tensors. The result reports solver residuals, permutation diagnostics and the field frequencies. [Damping, environment and independent comparisons](damped-nonlinear-response.md). | `gxtb_native.second_hyperpolarizability` | `get_second_hyperpolarizability()` |
+| `gamma` | Molecular second hyperpolarizability γ in atomic units for static, THG, optical Kerr and dc-Kerr processes. Closed and collinear open shells use the analytic undamped response, with the open-shell zero-frequency limit taken through the static engine. A positive `damping` in Hartree per incident field returns real and imaginary 3×3×3×3 tensors. The result reports solver residuals, permutation diagnostics and the field frequencies. `--time-odd-exchange` or `time_odd_exchange=True` adds the time-odd exchange kernel for undamped zero-temperature references. [Damping, environment and independent comparisons](damped-nonlinear-response.md). | `gxtb_native.second_hyperpolarizability` | `get_second_hyperpolarizability()` |
 | `anharm` | cubic force field + VPT2 | `gxtb_native.anharmonic` | `get_anharmonic()` |
 | `response-save` | `U^F`, `dP/dF`, `dP/dR` | `gxtb_native.response_derivatives` | `get_response_derivatives()` |
 | `hyperfine` | hyperfine `A_iso` (Fermi contact, MHz) **plus the traceless spin-dipole tensor `A_dip` per atom** (NMR integral families, `dipolar`); an element with no tabulated magnetic isotope is a typed skip, never a zero | `gxtb_native.hyperfine` | `get_hyperfine()` |
@@ -2069,11 +2134,12 @@ table stops listing a registered feature**. The `id` column is the registry id
 | `pauli-spin-susceptibility` | the uniform (Pauli) spin susceptibility `χ = dM/dh` at finite electronic temperature (design §9.1's deferred item; §19.3's `B^spin_z`, `q = 0`, Fermi-smeared cell). One number, not the atom-resolved `χ(A,A')` of the row above — the two differ by the particle constraint rather than by resolution. Holding `N_α` and `N_β` separately, which is what the unrestricted SCF converges under, lets the two Fermi levels absorb the Zeeman shift completely and `χ` is then exactly zero; the Pauli question holds only the total `N` with one shared multiplier, so electrons flow between the channels. `independent_particle` (the same solve with the coupled kernel off) comes back beside it so the kernel's share is a measurement rather than a claim, and `delta_mu` because its vanishing by the α↔β antisymmetry is an observation, not an assumption. Needs a restricted reference and `etemp > 0`; at `kT = 0` there are no diagonal unknowns and `χ` is exactly `0.0`, reported as such rather than as a small number. A Γ cell is admitted by the Rust entry point; a k-point stack is refused by name | `gxtb_native.pauli_susceptibility` | `get_pauli_susceptibility()` |
 | `fermi-contact-couplings` | the **Fermi-contact channel** of the indirect nuclear spin–spin coupling (design §9.2): `K^FC` in a.u. and the FC channel alone in Hz, per ordered pair, with the isotope used. **This is not `J`** — the result carries the FC channel only (SD, PSO and DSO are typed `Deferred` in it), so `j_hz` is `None` for every pair and the accurate partial number is `fc_j_hz`; the four-channel `J` is `spin-spin-couplings`. Molecular, `kT = 0`, closed or open shell | `gxtb_native.fermi_contact_couplings` | `get_fermi_contact_couplings()` |
 | `spin-spin-couplings` | Molecular indirect nuclear coupling for restricted and collinear UHF references at zero electronic temperature. Each ordered distinct pair carries the FC, SD, PSO and DSO tensors in a.u., the FC–SD cross term, `k_total` and `j_hz`. UHF holds the total spin direction along Cartesian z at fixed spin populations. `dso_grid` records quadrature convergence and the electron count. **Experimental** because the contact density uses a minimal valence basis (`CLI: --j-couplings`). | `gxtb_native.spin_spin_couplings` | `get_spin_spin_couplings()` |
-| `nmr-shielding` | Molecular orbital shielding tensors `σ_ab = ∂²E/∂B_a∂m_b` in ppm for restricted and collinear UHF references at zero electronic temperature. The analytic field response includes PSO, pair-midpoint DSO and the GIAO cross term on the London Hamiltonian with `T^mag`. UHF uses fixed spin populations. Absolute values are experimental because the model lacks core shells. See the translation, one-centre and finite-`B` checks in the shielding module (`CLI: --nmr-shielding`). | `gxtb_native.nmr_shieldings` | `get_nmr_shieldings()` |
+| `nmr-shielding` | Orbital shielding tensors `σ_ab = ∂²E/∂B_a∂m_b` in ppm for restricted and collinear UHF references at zero electronic temperature, of a molecule or of the nuclei of one primitive cell of a bulk insulator on the k mesh. The analytic field response includes PSO, pair-midpoint DSO and the GIAO cross term on the London Hamiltonian with `T^mag`. UHF uses fixed spin populations. Absolute values are experimental because the model lacks core shells. See the translation, one-centre and finite-`B` checks in the shielding module (`CLI: --nmr-shielding`). | `gxtb_native.nmr_shieldings` | `get_nmr_shieldings()` |
 | `opt-fixed-cell` | **periodic relaxation, mode (i)**: the atoms relax under the analytic periodic gradient inside the input cell, which is carried through bit-identical. Converged on `max\|F\| ≤ 1e-4 Eh/bohr` (the default) — not on an RMS, because the variable-cell sibling's DOF vector mixes positions with scaled strains and an RMS over it is a statement about neither quantity. No stress is evaluated, so the reported `max_stress` is 0 | `gxtb_native.optimize_periodic(..., relax_cell=False)` | `optimize_periodic(relax_cell=False)` |
 | `cell-opt` | **periodic relaxation, mode (ii)**: atoms and cell, through the unit-cell filter (one L-BFGS over `[3N unstrained positions; 6 Voigt strains]`, the same construction as ASE's `UnitCellFilter`/`FrechetCellFilter`), driven by the analytic gradient and the analytic stress. Converged on `max\|F\| ≤ 1e-4 Eh/bohr` **and** `max\|σ\| ≤ 1e-5 Eh/bohr³`. A finite `etemp` is a typed refusal on both modes: the occupation response of a smeared reference is in neither the force nor the stress | `gxtb_native.optimize_periodic(..., relax_cell=True)` | `optimize_periodic(relax_cell=True)` |
-| `elastic` | elastic constants `C_IJ`, **analytic** (design §7 (strain response)): the `2n+1` second derivative `V·C_IJ = E^{(εε)}_frozen + Tr[F^{(ε_I)}P^{(ε_J)}] − Tr[S^{(ε_I)}W^{(ε_J)}]` over the six Voigt strain CPHF solves — one SCF, one frozen-functional Jet pass, six solves, and **no finite difference in the value**, so `interchange_asymmetry` (`max \|C_IJ − C_JI\|` on the unsymmetrised assembly) is a machine-precision measurement rather than a truncation error. `relax_ions` gives `C^rel = C − (1/V)ΛᵀΦ⁺Λ` from the analytic internal-strain tensor and one Γ Hessian instead of 13 L-BFGS relaxations. Closed shell, gas phase, cold EEQ-BC basis, no field and no `etemp`; every other configuration falls back to the finite-difference cross gate (`--elastic-fd`, `finite_difference=True`) with the reason in `route_reason` — never silently | `gxtb_native.elastic_constants` | `get_elastic_constants()` |
+| `elastic` | elastic constants `C_IJ`, **analytic** (design §7 (strain response)): the `2n+1` second derivative `V·C_IJ = E^{(εε)}_frozen + Tr[F^{(ε_I)}P^{(ε_J)}] − Tr[S^{(ε_I)}W^{(ε_J)}]` over the six Voigt strain CPHF solves — one SCF, one frozen-functional Jet pass, six solves, and **no finite difference in the value**, so `interchange_asymmetry` (`max \|C_IJ − C_JI\|` on the unsymmetrised assembly) is a machine-precision measurement rather than a truncation error. `relax_ions` gives `C^rel = C − (1/V)ΛᵀΦ⁺Λ` from the analytic internal-strain tensor and one Γ Hessian instead of 13 L-BFGS relaxations. Gas phase, cold EEQ-BC basis, no field and no `etemp`, and a closed shell or (v0.6.0) an unrestricted open-shell cell, whose tensor sums the per-spin response blocks; every other configuration falls back to the finite-difference cross gate (`--elastic-fd`, `finite_difference=True`) with the reason in `route_reason` — never silently | `gxtb_native.elastic_constants` | `get_elastic_constants()` |
 | `elastic-fd` | the finite-difference cross gate of `elastic` (central FD of the analytic stress, 12 SCFs): the reference the analytic route is held to and the only route for refused configurations | `gxtb_native.elastic_constants(..., finite_difference=True)` | `get_elastic_constants()` |
+| `mixed-derivatives` | mixed **analytic** third or fourth derivatives over pattern, strain and field slots (v0.6.0), molecular or periodic (Γ), closed or open shell: `--mixed-derivatives "c0,c3,e0;c3,c3,e1"` (`c<i>` Cartesian coordinate `3·atom+axis`, `p<i>` a row of a caller pattern table, `e<v>` engineering Voigt strain in the `--elastic` convention, `f<a>` a unit field). Three slots per tuple give the `2n+1` third derivative, four the `2n+2` fourth derivative; values in Eh per unit of each slot variable, in the slot order given, never symmetrized. An unrestricted cell carries up to two strain slots per tuple, and a warning names the strains whose values have not been compared with finite differences; a field slot on a cell, and every tuple the engines do not carry, is refused by name | `gxtb_native.analytic_mixed_derivatives` | `get_analytic_mixed_derivatives()` |
 | `toec` | third-order elastic constants `C⁽³⁾_αβγ = (1/V₀)∂³E/∂ε_α∂ε_β∂ε_γ` (engineering strain, **not** Brugger), stress-difference route: strain second differences of the symmetric probe `T̃ = (1/V₀)∂E/∂ε` built from the analytic stress, 73 stress SCFs. Kept as the cross gate of `toec-analytic` | `gxtb_native.third_order_elastic_constants` | `get_third_order_elastic_constants()` |
 | `toec-analytic` | the **analytic** third-order elastic constants (`--toec-route analytic`, `route="analytic"`): the `2n+1` third derivative on three strain legs — the six strain response strain CPHF solves plus one order-3 six-variable frozen-functional pass per evaluated triple, **no strain step anywhere in the value**. All 216 ordered triples are assembled independently, so `permutation_asymmetry` compares two independent assemblies instead of a stencil against itself; `rotational_residual` is `None` (not measured — the analytic route builds no `G = V·σ·(1+ε)⁻¹`). `strain_step` is refused on this route. **Cost**: measured at `903.7 s` of single-thread CPU per triple on a two-atom NaCl Γ cell (`143.2 s` fixed), i.e. `~2.0e5 s` CPU for the full tensor — design §12 (the heavy-gate backlog); for a few components use the Rust entry `elastic::third_order::analytic_third_order_components` | `gxtb_native.third_order_elastic_constants(..., route="analytic")` | `get_third_order_elastic_constants(route="analytic")` |
 | `foec` | fourth-order elastic constants: the stress-difference stencil by default, and `route="analytic"` the full analytic `C⁽⁴⁾` (analytic fourth-order elastic constants, the full tensor since the previous revision — the `2n+2` engine over the 126 unordered Voigt quadruples with the 21 strain pairs solved once, permutation asymmetry measured on reversed orderings; expensive, design §12 (the heavy-gate backlog) entry 6 carries the cost) | `gxtb_native.fourth_order_elastic_constants` | `get_fourth_order_elastic_constants` |
@@ -2083,6 +2149,7 @@ table stops listing a registered feature**. The `id` column is the registry id
 | `born-charges` | Born charges `Z_model` (the model route, `source="model"` — the default everywhere, and what `--nac` consumes) | `gxtb_native.born_charges` | `born_effective_charges` property, `get_born_charges()` |
 | `born-charges-dfpt` | Born charges `Z*` from first principles (the d/dk-DFPT route of design §6, one response solve per primitive DOF). A selectable source on the same names — `--born-charges-source dfpt`, `source="dfpt"` — so the default of every existing name is unchanged; every result says which route produced it in `source`. Its `provenance` is `Analytic` under PBC too since the periodic AES F_R ledger item closed, reported, not relabelled | `gxtb_native.born_charges(source="dfpt")` | `get_born_charges(source="dfpt")` |
 | `dielectric-tensor` | high-frequency ε∞ from first principles (d/dk-DFPT, design §6). **Unrelated to `--nac-epsilon`**: the phonon band path takes ε∞ as an input and does not consume this tensor | `gxtb_native.dielectric_tensor` | `dielectric_tensor` property, `get_dielectric_tensor()` |
+| `quantum-metric` | the quantum metric of the occupied bands and their Berry curvature on a k grid, and the conductivity of the transitions between the bands, whose inverse moment is the metric ([numerics](molecular-response-numerics.md#quantum-metric)). Bulk insulators, closed or collinear open shell | `gxtb_native.quantum_metric` | `get_quantum_metric()` |
 | `periodic-beta` | the periodic first hyperpolarizability `β^cell = −∂³E/∂F∂F∂F` per primitive cell (a.u.), symmetric 2n+1 on the Bloch `k` stack with the crystal-only covariant `i∂_k` leg in closed form (theory §23, periodic β): the three `d/dk` field legs of `dielectric-tensor`, six third-kernel evaluations, no second-order solve. Reports the interchange residue (theory (23.15)) — the exact difference to its Hellmann–Feynman partner on the same grid, a quadrature residue of the BvK torus that vanishes on every diagonal component and in the dense-`k` limit — as the number `β^cell` converges in `replication` by (warning above 1e-2 of `max |β|`). 3D bulk, closed or collinear open shell — the reference decides the route (per-spin `k` stack with the coupled UCPHF kernels, `dfpt::field_beta_unrestricted`, open-shell periodic β; gated on the closed-shell limit and the big-box limit against the molecular open-shell `β`) | `gxtb_native.periodic_hyperpolarizability` | `get_periodic_hyperpolarizability()` |
 | `periodic-raman` | the periodic Raman tensor `∂α^cell_ab/∂u_κγ` per primitive cell (bohr², `(3N, 3, 3)`, every image of atom `κ` moved), the displacement as the Hellmann–Feynman index of the `d/dk` field response (theory §30, periodic Raman): the three field legs of `dielectric-tensor` and six second-order pair solves — 9 solves for any atom count, every displacement through frozen contractions (the `F_R` columns, `∂S/∂R`, the displacement derivative of the ket-cell position operator, the periodic AES map derivative, the frozen-kernel Jet). Analytic. Reports the grid residue (theory (30.6*)) the tensor converges in `replication` by — it is the trapezoidal discretization of the dense-`k` identity and differs from the displacement derivative of `α^cell` on the same grid by a grid sum of total `k` derivatives (theory (30.13), gated against the FD of `α^cell`) — with a warning above 1e-2 of `max |∂α/∂u|`; the acoustic sum rule (exact on any grid), the `(a, b)` asymmetry and the crystal-only covariant piece. `modes` adds the Γ modes of the folded supercell analytic Hessian with Raman activities (Å⁴/amu per cell) whose provenance is the periodic Hessian's FiniteDifference (the periodic finite-difference rows). 3D bulk, closed or collinear open shell (routed on the reference, theory §30.7). A periodic state handed to `response::raman::analytic_raman_tensor{,_unrestricted}` takes the same engine on its own Γ torus | `gxtb_native.periodic_raman` | `get_periodic_raman()` |
 | `dielectric-q` | Macroscopic longitudinal dielectric function from the reciprocal of the inverse dielectric head, induced charge response, and shell-model induced potential at finite commensurate q (theory §25). Restricted 3D bulk and collinear 3D bulk with integer occupations and resolved spin gaps. | `gxtb_native.dielectric_at_q` | `get_dielectric_at_q()` |
@@ -2106,8 +2173,9 @@ table stops listing a registered feature**. The `id` column is the registry id
 | `dmi` | the Dzyaloshinskii–Moriya energy (the Dzyaloshinskii-Moriya interaction): the ODD-in-`q_s` part `½[E(+q_s) − E(−q_s)]` per cell of the spin–orbit energy of the spiral above. `d_first_order` is `⟨H_SO⟩` on the projected spiral states converged without `H_SO` — exactly linear in `ζ`, the deliverable; `d_self_consistent` is the odd part of the unconstrained spinor SCF with `H_SO`, with `self_consistent_in_sector` saying whether both runs stayed in the spiral sector. `reference_odd_part` (without `H_SO`) is a structural zero, measured. Gated: a carbon chain with pendant hydrogens (no inversion centre) has a first-order DMI exactly linear in `ζ`; a monatomic boron chain has none while its spin–orbit energy is not zero (Moriya's rule). `ζ` as in `spin-orbit` | `gxtb_native.dmi` | `get_dmi(q=, factors=, zeta=...)` |
 | `magnetic-anisotropy` | the magnetic anisotropy energy under `H_SO` (magnetic anisotropy): the unconstrained self-consistent spinor SCF from the rotated collinear guess (the deliverable where the reported `moment_deviation` is small; the moment is free to turn) beside the force theorem — the collinear reference rotated to each axis, one spinor diagonalization with `H_SO`, the Aufbau band-energy difference — the NON-self-consistent second order. Anisotropies relative to the first axis; `reference_band_spread` is the SU(2) structural zero, measured. Gated on the NH `³Σ⁻` triplet: the perpendicular axes degenerate, the parallel one not, both anisotropies second order in `ζ` (ratios 3.99 / 3.97 on doubling), and the self-consistent one measured at 3.0 times the force theorem — the relaxation of the spin density under `H_SO` is not a small correction in this model. `ζ` as in `spin-orbit` | `gxtb_native.magnetic_anisotropy` | `get_magnetic_anisotropy(axes=, zeta=...)` |
 | `magnon` | the transverse (spin-flip) magnon susceptibility `χ⁺⁻(q = 0)` of a molecular reference (design §9.3 magnon DFPT, the molecular magnon steps): the shell × shell response of `m⁺ = m_x + i m_y` to a transverse shell field (`E = −h·m_x`) from the spin-flip operator `D + K̃` (the transverse `W` plus the spin-flip exchange on the off-diagonal spin density; the charge legs are silent), solved DEFLATED against the Goldstone mode — a uniform rotation costs nothing, so `χ⁺⁻(0)` diverges along it and the divergent component is named, never regularized. Gates, all measured: the Goldstone identity `(D+K̃)U_rot = 0` (3.5e-13 on the water cation, with both legs 3.3e-1), self-adjointness in the signed metric and positivity on the Goldstone complement, Hermiticity asserted, the uniform-field sum rule (the uniform field is the Goldstone vector), rotational invariance on a singlet (`χ⁺⁻ = −χ_spin`), and the finite-transverse-field NON-COLLINEAR SCF oracle with a Zeeman gap (Richardson window). Closed shell (the triplet response) or `--uhf`; a periodic cell is a typed commensurate lab-frame spin spiral refusal (the commensurate-q magnon step, commensurate `q` on the BvK torus) on every surface. `[experimental]`: a mean-field quadratic form | `gxtb_native.magnon` | `get_magnon()` |
-| `hypermagnetizability` | analytic pure orbital `X(B,B,B,B) = -d4E/dB4`, all 81 Cartesian entries in Gaussian magnetic atomic units; molecular restricted and collinear unrestricted integer occupations, with response and independent directional reconstruction diagnostics. See [definition, sources and validation](excited-states-and-magnetism.md#hypermagnetizability) | `gxtb_native.hypermagnetizability` | `get_hypermagnetizability()` |
-| `magnetizability` | static `chi = -d2E/dB2` (a.u. and cm^3/mol) through the imaginary CPSCF on the pair-midpoint London Hamiltonian with the declared `T^mag` extension — the same Hamiltonian `bfield` converges, so the two are statements about one model. The exchange operator of the antisymmetric sector was selected by a finite-`B` complex-SCF oracle, not assumed. Molecular; closed shell, or a collinear open shell (`--uhf`), where the imaginary CPSCF is solved per spin (the channels decouple in this sector) and the spin-Zeeman block is excluded (a permanent moment linear in `\|B\|`, not a susceptibility) — the result names its `reference`. Open-shell gates: the unrestricted engine at `(P/2, P/2)` reproduces the restricted `chi` to 1e-10, N1 translation invariance on the OH and CH₃ doublets, symmetry asserted, and the finite-`B` complex UHF SCF oracle with Richardson arbitration. **experimental**: the functional form is verified by identities (gauge translation, the symmetry residual, the one-centre Langevin closed form); absolute accuracy is not claimed | `gxtb_native.magnetizability` | `get_magnetizability()` |
+| `hypermagnetizability` | analytic pure orbital `X(B,B,B,B) = -d4E/dB4`, all 81 Cartesian entries in Gaussian magnetic atomic units; restricted and collinear unrestricted integer occupations of a molecule or, per primitive cell on the k mesh, a periodic insulator, with response and independent directional reconstruction diagnostics. See [definition, sources and validation](excited-states-and-magnetism.md#hypermagnetizability) | `gxtb_native.hypermagnetizability` | `get_hypermagnetizability()` |
+| `magnetizability` | static `chi = -d2E/dB2` (a.u. and cm^3/mol) through the imaginary CPSCF on the pair-midpoint London Hamiltonian with the declared `T^mag` extension — the same Hamiltonian `bfield` converges, so the two are statements about one model. The exchange operator of the antisymmetric sector was selected by a finite-`B` complex-SCF oracle, not assumed. A molecule, or a periodic insulator per primitive cell on the k mesh; closed shell, or a collinear open shell (`--uhf`), where the imaginary CPSCF is solved per spin (the channels decouple in this sector) and the spin-Zeeman block is excluded (a permanent moment linear in `\|B\|`, not a susceptibility) — the result names its `reference`. Open-shell gates: the unrestricted engine at `(P/2, P/2)` reproduces the restricted `chi` to 1e-10, N1 translation invariance on the OH and CH₃ doublets, symmetry asserted, and the finite-`B` complex UHF SCF oracle with Richardson arbitration. **experimental**: the functional form is verified by identities (gauge translation, the symmetry residual, the one-centre Langevin closed form); absolute accuracy is not claimed | `gxtb_native.magnetizability` | `get_magnetizability()` |
+| `magnetizability-gradient` | analytic nuclear derivative `dchi/dR` of `magnetizability` in atomic units per bohr, with the same Hamiltonian and references. Three first-order and six second-order field solves; no response to the nuclei. In a crystal an atom moves together with its lattice images and the value is per primitive cell. Checked against Richardson differences of the tensor | `gxtb_native.magnetizability_gradient` | `get_magnetizability_gradient()` |
 | `bfield` | Complex molecular SCF in a uniform magnetic field. Returns `E(B)` and `E(B) − E(0)` in hartree. The field uses Gaussian atomic units (1 a.u. = 1715.3 T). `--bfield-full-phase` evaluates the operator-valued London integrals, including generated H0 anisotropy and AES, for both restricted and collinear unrestricted references. `--bfield-no-tmag` switches off the declared magnetic kinetic extension. | `gxtb_native.magnetic_field` | `get_magnetic_field_state()` |
 | `bfield-gradient` | Analytic `dE(B)/dR` of a restricted or collinear open-shell state with the pair-midpoint London phase and zero electronic temperature in the complex SCF. The returned diagnostics include the London phase, ACP, magnetic kinetic, exchange and spin-Zeeman terms. The explicit and Pulay spin-Zeeman terms cancel. Gated against Richardson-extrapolated differences of the same energy. | `gxtb_native.magnetic_field_gradient` | `get_magnetic_field_gradient()` |
 | `conceptual-dft` | conceptual-DFT descriptors (items 51–70): μ, χ, η, S, ω, IP/EA and the condensed Fukui functions with the dual descriptor and local softness. Three routes, and the result says which was taken — grand-canonical (analytic, needs `--etemp`; its `η = 1/D_F` diverges as the temperature falls on a gapped molecule, and the route is refused below the Fermi-DOS floor rather than dividing by a finite `1e-178`), N±1 finite difference, and the Koopmans approximation to it. On water the last two disagree by 47 % on the electron affinity and `μ` changes sign, because the anion is unbound. `Σ_A f_A = 1` is measured, never imposed | `gxtb_native.conceptual_dft` | `get_conceptual_dft()` |
@@ -2131,8 +2199,8 @@ table stops listing a registered feature**. The `id` column is the registry id
 | `multipole-gradient` | analytic dM⁽ⁿ⁾/dR (molecular multipoles item 49) | `gxtb_native.multipole_gradient` | `get_multipole_gradient()` |
 | `orbital-energy-gradients` | dε_n/dR with degenerate-block handling, and U^R (orbital-energy response) | `gxtb_native.orbital_energy_gradients` | `get_orbital_energy_gradients()` |
 | `frontier-gap-gradient` | d(ε_LUMO − ε_HOMO)/dR (orbital-energy response item 69) | `gxtb_native.frontier_gap_gradient` | `get_frontier_gap_gradient()` |
-| `bands` | band structure along a k-path | `gxtb_native.bands` | `get_bands()` |
-| `dos` | density of states | `gxtb_native.dos` | `get_dos()` |
+| `bands` | band structure along a k-path; an open shell reports alpha and holds beta under `beta` | `gxtb_native.bands` | `get_bands()` |
+| `dos` | density of states; an open shell reports alpha and holds beta under `beta` | `gxtb_native.dos` | `get_dos()` |
 | `molden` | Molden wavefunction export | `gxtb_native.write_molden` | `write_molden()` |
 | `orbitals-save` | the JSON export of the temperature-aware orbital report — the Fermi levels, the `kt` the occupations were filled at, the frontier indices and the measured report-vs-SCF density deviation, plus the writer's refusal to create a file whose occupation column does not reproduce the SCF density. One writer (`output::orbitals::write_orbital_report_json`) behind all three surfaces, so the files are byte-identical; re-serialising what `orbitals` returns would carry neither the provenance nor the refusal | `gxtb_native.save_orbitals` | `save_orbitals()` |
 | `dc` | DC-g-xTB (divide & conquer), molecular (`CLI: --dc`, which prints the DC report instead of the standard one and returns there — so it refuses every property flag by name rather than dropping it) | `gxtb_native.divide_conquer` | `get_divide_conquer()` |
@@ -2146,16 +2214,18 @@ table stops listing a registered feature**. The `id` column is the registry id
 | `analytic-quartic-fc-block` | Molecular analytic quartic force constants on a coordinate block: every `a<=b<=c<=d` quadruple within the named coordinates, same 2n+2 engine, closed and open shell | `gxtb_native.analytic_quartic_force_constants_block` | `get_analytic_quartic_force_constants_block()` |
 | `analytic-quartic-fc-tensor` | Molecular analytic quartic force constants as the full Cartesian tensor Φ_abcd `(3N, 3N, 3N, 3N)`: every unordered quadruple of the `3N` coordinates assembled once by the same 2n+2 engine and written into all its orderings (CLI `--quartic-tensor`), closed and open shell; a cell is refused (the periodic tensor is `quartic-fc`). Read `permutation_asymmetry` (0 samples = not measured) and `translation_residual` first — both are identities of the exact tensor. Expensive: `C(3N+3, 4)` quadruples | `gxtb_native.analytic_quartic_force_constants_tensor` | `get_analytic_quartic_force_constants_tensor()` |
 | `anharmonic-intensities` | IR (and optionally Raman) intensities beyond the double-harmonic approximation: mechanical anharmonicity (first-order wavefunction in `Φ_ijk`) and electrical anharmonicity (`∂²μ/∂q∂q` from the analytic `(R,R,F)` engine, `∂²α/∂q∂q` from `(R,R,F,F)`). Fundamentals, overtones and combination bands, each beside its double-harmonic value and each labelled with what it contains | `gxtb_native.anharmonic_intensities` | `get_anharmonic_intensities()` |
-| `excited-optimization` | EXCITED-STATE geometry optimization on the analytic excited-state gradient, with the root selected by normalized AO transition-density overlap. Crossings and character changes are reported | `gxtb_native.optimize_excited_state` | `get_optimized_excited_state()` |
+| `excited-optimization` | EXCITED-STATE geometry optimization on the analytic excited-state gradient, of a molecule or of the atoms of a fixed cell, with the root selected by normalized AO transition-density overlap. Crossings and character changes are reported | `gxtb_native.optimize_excited_state` | `get_optimized_excited_state()` |
 | `franck-condon` | Duschinsky rotation + displacement between two optimized geometries (Eckart-aligned, orthogonality measured) and the multidimensional Franck–Condon factors by the Doktorov recursion, with the truncation and the achieved sum rule stated. Python carries the ground Hessian status, the excited Hessian flag and their combined convergence. A fixed electric field retains transverse librations and restricts the alignment to rotations around the field axis | `gxtb_native.franck_condon` | `get_franck_condon()` |
 | `vibronic-absorption` | Thermal populations, Condon or linear Herzberg–Teller transition moments, per-line oscillator strengths and absorption cross sections | `gxtb_native.vibronic_absorption` | `get_vibronic_absorption()` |
-| `exafs` | EXAFS `χ(k)` from a single-scattering path expansion (molecular and periodic — the periodic path list is the lattice image sum) and its Hanning-windowed transform to `R`. `S₀²` and the mean free path are inputs this model does not compute; the scattering amplitude and phase table is an input that must carry a `# provenance:` line, echoed on every surface. `σ²` comes from the crate's own analytic Hessian (mean-square relative displacement over the Eckart-projected modes) unless supplied, and is never defaulted to zero. No `E₀`, no energy axis. Hessian-derived Debye–Waller factors carry the Hessian convergence, residual and provenance | `gxtb_native.exafs` | `get_exafs()` |
+| `exafs` | EXAFS `χ(k)` from a single-scattering path expansion (molecular and periodic — the periodic path list is the lattice image sum) and its Hanning-windowed transform to `R`. `S₀²` and the mean free path are inputs this model does not compute; the scattering amplitude and phase table is an input that must carry a `# provenance:` line, echoed on every surface. `σ²` comes from the crate's own analytic Hessian (mean-square relative displacement over the Eckart-projected modes of a molecule, or over the phonons of a crystal on `qgrid`) unless supplied, and is never defaulted to zero. No `E₀`, no energy axis. Hessian-derived Debye–Waller factors carry the Hessian convergence, residual and provenance | `gxtb_native.exafs` | `get_exafs()` |
 | `xanes-refusal` | XANES, which always refuses and is registered here so that the reason is reachable from all three surfaces. g-xTB is VALENCE-ONLY: it carries no core shells, so the initial state of a core-level transition does not exist in the model. A model limitation, not unimplemented work — no flag, function or getter produces a curve under this name | `gxtb_native.xanes` | `get_xanes()` |
 | `efield` | uniform external electric field. The ASE anharmonic-intensity, excited-state optimization and Franck–Condon methods pass the field through to their electronic and nuclear response calculations | `efield=` keyword | `GxTB(efield=…)` |
 | `solvent` | ALPB implicit solvation | `solvent=` keyword | `GxTB(solvent=…)` |
 | `cpcmx` | CPCM-X implicit solvation, complete: conductor-limit CPCM on a Lange-Herbert SWIG Gaussian cavity + the COSMO-RS restoring free energy + the SMD/CDS term + ring, standard-state, thermostatic and shift corrections, with energy, analytic gradient and analytic Hessian, closed and open shell, in two modes (`cpcmx_mode=`): `scf` (default) puts the restoring term in the SCF — a variational variant, not the reference method — and `post-scf` is the reference method with the electronic charge response carried through the derivatives; `electrostatic` keeps the CPCM core alone. **Provisional parameters**: no constant was fitted to g-xTB (CPCM-X's `gtb`/`xtb` sets, transferred as shipped); the banner says so on every run | `cpcmx=`, `cpcmx_mode=` keywords | `GxTB(cpcmx=…, cpcmx_mode=…)` |
-| `nn_model` | NN correction model | `nn_model=` keyword | `GxTB(nn_model=…)` |
+| `nn_model` | NN correction model: molecules and cells (energy, forces, stress, relaxation; `docs/nn-xtb.md` §11.3) | `nn_model=` keyword of `single_point`, `periodic_single_point`, `optimize_periodic` | `GxTB(nn_model=…)` |
+| `nn-periodic` | NN-xTB forces, stress and relaxation of cells, the shifts following the atoms and the cell (`docs/nn-xtb.md` §11.3). Closed shell; an open-shell cell has energy and stress | `gxtb_native.periodic_calculate(nn_model=)`, `optimize_periodic(nn_model=)` | `GxTB(nn_model=…)` with energy, forces, stress; `optimize_periodic()` |
 | `nn-hessian` | the analytic NN-xTB Hessian, full `3N × 3N` with the network chain (the path form of the paper's Eq. 25: frozen part on atom-pair Jets carrying the network's second-order parameter increments, `3N` CPHF solves on the path Fock; `docs/nn-xtb.md` §11.2). Molecular, closed shell; a cell, an open shell, a smeared reference, a field, solvation and a numerical method are refused by name. Cost `O(nat²)` frozen pair evaluations (caffeine 440–777 s at 4 threads) | `gxtb_native.hessian_report(nn_model=)` | `GxTB(nn_model=…).get_hessian()` |
+| `nn-spectra` | IR and Raman spectra on the NN-xTB energy: modes of the NN-xTB Hessian, property derivatives with the shifts following the atoms (`docs/nn-xtb.md` §11.2). Molecular, closed shell | `gxtb_native.vibrational_spectra(nn_model=)` | `GxTB(nn_model=…).get_vibrational_spectra()` |
 | `unrestricted` | forced UHF on a multiplicity-1 closed shell (broken-symmetry `M_s = 0`, `Na = Nb = N/2`); restricted stays the default and bit-identical. Single-point only: the derived-property entry points build their own restricted reference and refuse this keyword rather than answer from one, and a periodic cell is refused (the library does not accept forced UHF with a k-point grid) | `unrestricted=` keyword of `single_point` | `GxTB(unrestricted=…)` |
 | `response_max_iterations` | CPSCF/CPHF conjugate-gradient iteration cap (default 500) | `response_max_iterations=` keyword | `GxTB(response_max_iterations=…)` |
 | `response_tolerance` | CG stop, relative residual ‖r‖/‖b‖ (default 1e-10) | `response_tolerance=` keyword | `GxTB(response_tolerance=…)` |
@@ -2171,7 +2241,7 @@ table stops listing a registered feature**. The `id` column is the registry id
 | `generalized-screened-response` | Screened density and convergence with a supplied spectrum and complex kernel. [Request schema](response-diagnostics.md#bare-spectral-and-screened-density) | `gxtb_native.response_diagnostic` | `get_response_diagnostic()` |
 | `pbc-magnetism-verification` | Orbital magnetization and Chern number of the synthetic Haldane model. [Request schema](response-diagnostics.md#synthetic-orbital-magnetization) | `gxtb_native.response_diagnostic` | `get_response_diagnostic()` |
 | `converse-nmr-shielding` | Periodic projected valence orbital shielding in ppm for an insulating bulk reference. The report includes the primitive-cell volume, momentum mesh and response residual. [Converse request schema and conventions](response-diagnostics.md#periodic-converse-nmr) | `gxtb_native.converse_nmr_shieldings` | `get_converse_nmr_shieldings()` |
-| `commensurate-magnetic-gamma-scf` | Paired or collinear open-shell orbital magnetic SCF at Γ of a bulk commensurate supercell. The report provides complex density and overlap, reduced flux, convergence and electronic energy per magnetic and primitive cell. [Request and model](response-diagnostics.md) | `gxtb_native.periodic_magnetic_gamma_scf` | `get_periodic_magnetic_gamma_scf()` |
+| `commensurate-magnetic-gamma-scf` | Paired or collinear open-shell orbital magnetic SCF of a bulk crystal at a commensurate flux through a lattice plane or through the three cell faces, on a mesh of magnetic momenta, with optional ACP, multipole and finite-temperature terms. The report provides complex density and overlap, reduced flux, convergence and electronic energy per magnetic and primitive cell. [Request and model](response-diagnostics.md) | `gxtb_native.periodic_magnetic_gamma_scf` | `get_periodic_magnetic_gamma_scf()` |
 | `projected-direct-nmr-shielding` | Direct adjoint periodic valence orbital shielding in ppm for an insulating bulk reference. Reports the SCF grid, primitive volume, and adjoint residual. [Request and model](response-diagnostics.md#projected-direct-nmr) | `gxtb_native.projected_direct_nmr_shieldings` | `get_projected_direct_nmr_shieldings()` |
 | `taylor-response` | Graded Taylor coefficients and derivatives of the g-xTB energy along selected fields or one nuclear pattern. [Request schema](response-diagnostics.md#taylor-coefficients-of-the-g-xtb-energy) | `gxtb_native.response_diagnostic` | `get_response_diagnostic()` |
 | `third-derivative-2n1` | All 27 restricted molecular energy derivatives with respect to three uniform fields in the symmetric 2n+1 assembly. [Request schema](response-diagnostics.md#third-field-derivative-and-streamed-gradients) | `gxtb_native.response_diagnostic` | `get_response_diagnostic()` |
@@ -2182,8 +2252,9 @@ table stops listing a registered feature**. The `id` column is the registry id
 | `gks-spin-weights` | Weights of the determinant or fixed-particle-number Fermi sector in total-spin multiplets. [Spinor model](molecular-spinor-gxtb.md) | `gxtb_native.gks(spin_weights=True)` | `get_gks(spin_weights=True)` |
 | `gks-soc` | Molecular spinor SCF with explicit on-site spin–orbit coupling and its declared model provenance. [Spinor model](molecular-spinor-gxtb.md) | `gxtb_native.gks(soc_zeta=…, soc_provenance=…)` | `get_gks(soc_zeta=…, soc_provenance=…)` |
 | `periodic-gks` | Periodic spinor SCF with electronic `k` sampling, primitive-cell energy and complex Bloch bands. [Spinor model](molecular-spinor-gxtb.md) | `gxtb_native.gks(cell=…, kpoints=…)` | `get_gks()` |
+| `gks-stress` | The analytic stress of a periodic spinor reference, with or without spin–orbit coupling and thermal occupations (CLI `--gks-stress`). [Spinor model](molecular-spinor-gxtb.md) | `gxtb_native.gks(cell=..., stress=True)` | `get_gks(stress=True)` on periodic `Atoms` |
 | `periodic-gks-orbital-magnetization` | Projected orbital moment per primitive volume for a gapped spinor crystal at zero electronic temperature. [Spinor model](molecular-spinor-gxtb.md) | `gxtb_native.gks_orbital_magnetization` | `get_gks_orbital_magnetization()` |
-| `floquet-spectrum` | Frozen electronic Floquet quasienergies and harmonic dipoles for a monochromatic drive. [Floquet model](floquet-validation.md) | `gxtb_native.floquet_spectrum` | `get_floquet_spectrum()` |
+| `floquet-spectrum` | Frozen electronic Floquet quasienergies and harmonic dipoles for a monochromatic drive, for a restricted singlet or per spin channel of an unrestricted reference. [Floquet model](floquet-validation.md) | `gxtb_native.floquet_spectrum` | `get_floquet_spectrum()` |
 | `floquet-multitone` | Frozen Floquet response to commensurate drive tones and an optional static bias. [Floquet model](floquet-validation.md) | `gxtb_native.floquet_multitone` | `get_floquet_multitone()` |
 | `floquet-dynamics` | Time propagation of the frozen electronic reference in the specified drive, with the selected population and bath model. [Floquet model](floquet-validation.md) | `gxtb_native.floquet_dynamics` | `get_floquet_dynamics()` |
 | `floquet-geometry` | Quasienergy derivatives of a tracked Floquet branch for supported geometries and derivative directions. [Floquet conditions](floquet-validation.md) | `gxtb_native.floquet_geometry` | `get_floquet_geometry()` |
@@ -2194,6 +2265,7 @@ table stops listing a registered feature**. The `id` column is the registry id
 | `ionic-energy-gradient` | Analytic gradients for the parent, ion and selected frozen-ion excited state and gap, under the model’s occupation conditions. [Derivative model](extended-excitations.md) | `gxtb_native.ionic_energy_gradient` | `get_ionic_energy_gradient()` |
 | `ionic-energy-hessian` | Analytic Hessians for the parent, ion and isolated frozen-ion excitation under the supported basis and reference conditions. [Derivative model](extended-excitations.md) | `gxtb_native.ionic_energy_hessian` | `get_ionic_energy_hessian()` |
 | `ionic-spin-orbit-excitations` | Atomic frozen-ion spinor multiplets and transition strengths for the supported ECP atoms and ions. [Atomic models](extended-excitations.md) | `gxtb_native.ionic_spin_orbit_excitations` | `get_ionic_spin_orbit_excitations()` |
+| `ionic-two-component-excitations` | Two-component attachment levels and absorption lines of a molecule with Fr, Ra or Lr spin-orbit cores (CLI `--ionic-two-component-excitations N`). [Molecular two-component levels](ionic-effective-cores.md#molecular-two-component-attachment-levels) | `gxtb_native.ionic_two_component_excitations` | `get_ionic_two_component_excitations()` |
 | `ionic-mcd-curie` | Faraday C terms and low-field thermal slopes of a thermally isolated atomic spinor multiplet. [Atomic models](extended-excitations.md) | `gxtb_native.ionic_mcd_curie` | `get_ionic_mcd_curie()` |
 | `extended-excitations` | Self-consistent diffuse-basis TDA/RPA excitation energies and oscillator strengths from the embedded electronic functional. [Model and scope](extended-excitations.md) | `gxtb_native.extended_excitations` | `get_extended_excitations()` |
 | `extended-energy-gradient` | Analytic nuclear gradient of the augmented ground state or isolated selected TDA/RPA excitation. [Derivative model](extended-excitations.md) | `gxtb_native.extended_energy_gradient` | `get_extended_energy_gradient()` |
@@ -2232,7 +2304,7 @@ the same keywords (Angstrom/eV) and return the same keys converted.
   derivative, the Born effective charges. Documented as an unconditional
   `(3)` until, which made `np.asarray(result["dipole"])` on a
   periodic result yield a 0-d object array instead of a shape-(3,) one.
-- `periodic_calculate(numbers, positions, cell, gradient: bool, stress: bool, kpoints, strain_step, pbc, ...)` → `energy, free_energy, energy_per_cell, free_energy_per_cell, cells: float`; `gradient: (N, 3)`; `stress: (3, 3)`; `charges: (N,)`; `pbc, cell`
+- `periodic_calculate(numbers, positions, cell, gradient: bool, stress: bool, kpoints, strain_step, pbc, ...)` → `energy, free_energy, energy_per_cell, free_energy_per_cell, cells: float`; `gradient: (N, 3)`; `stress: (3, 3)`; `charges: (N,)`; `pbc, cell`; `vacuum_potential_step: float` (slab)
 - `optimize_periodic(numbers, positions, cell, relax_cell: bool, max_force, max_stress, max_iterations, initial_step, cell_factor, ...)` → `energy: float`; `converged: bool`; `iterations: int`; `positions, cell, gradient, stress: (N, 3)/(3, 3)`; `history`
 
 #### Hessian and vibrations
@@ -2317,6 +2389,7 @@ static `efield`. Periodic field response uses the Berry-phase operators.
 - `hyperfine(...)` → `two_s_z: int`; `atoms: [{isotope: str | None, g_factor: float | None, a_iso_mhz: float | None}]`; `dipolar`; `dipolar_deferred_reason: str | None`
 - `hypermagnetizability(..., tmag=True, ...)` → `tensor: (3, 3, 3, 3)`; `isotropic_average, max_abs, reconstruction_residual, max_cg_residual: float`; `magnetizability: (3, 3)`; `solve_count: int`; `model, reference, route, units: str`; `converged: bool`; `warnings: list[str]`
 - `magnetizability(..., tmag: bool, response_*...)` → `chi: (3, 3)`; `chi_isotropic, chi_isotropic_cgs, symmetry_residual: float`; `gauge_origin: (3,)`; `model, exchange_antisym, reference: str`
+- `magnetizability_gradient(..., tmag: bool, ...)` → `derivative: (N, 3, 3, 3)`; `isotropic: (N, 3)`; `translation_residual, stationarity_residual, max_residual: float`; `solve_count: int`; `model, reference, route: str`; `converged: bool`; `warnings: list[str]`
 - `spin_orbit(..., zeta: Mapping[(Z, l), float] | None (Hartree), provenance: str | None, model: str | None, ...)` → `energy_shift, first_order, relaxation, expectation, energy_reference, energy_with_soc, hermiticity_residual, max_abs: float`; `orbital_energies, orbital_energies_reference: list[float]` (the `2n` spinor levels); `magnetization` (per shell, `[x, y, z]`); `shells: list[{atom, atomic_number, l, ao_offset, zeta}]`; `zeta_provenance, zeta_limitation: str`; `cycles, cycles_reference: int`
 - `g_tensor(numbers, positions, zeta, provenance, model, tmag, ...)` → `g, delta_g: (3, 3)` (row = field, column = spin axis); `delta_g_isotropic, asymmetry, spin: float`; `principal: (3,)`; `alpha_electrons, beta_electrons: int`; `magnetizability: (3, 3)`; `shells: list[dict]`; `zeta_provenance, zeta_limitation, magnetic_model: str`
 - `magnetoelectric(numbers, positions, zeta, provenance, model, tmag, ...)` → `tensor: (3, 3, 3)` (`[F axis][B axis][spin axis]`); `along_spin_axis: (3, 3)`; `scale, spin, multiplier_form_gap, energy_weighted_gap: float`; `alpha_electrons, beta_electrons: int`; `shells: list[dict]`; `zeta_provenance, zeta_limitation, magnetic_model: str`

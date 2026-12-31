@@ -279,6 +279,7 @@ fn slope_derivative(
             second: vec![0.0; nslot],
             raw: Matrix::zeros(nslot, 1),
         },
+        features: None,
     };
     let increments: Vec<(&'static str, usize, f64)> = path
         .parameters
@@ -789,6 +790,7 @@ mod tests {
                 second: vec![0.0; nslot],
                 raw: Matrix::zeros(nslot, 1),
             },
+            features: None,
         };
         let n = density.nrows();
         let mut matrix = || {

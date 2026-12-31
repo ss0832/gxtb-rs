@@ -724,7 +724,7 @@ fn the_zeta_model_refuses_per_element_rather_than_extrapolating() {
     );
 
     // An EMPTY f shell: occupied f is period - 2, empty f could be that or the
-    // next, and guessing would put a fabricated n into zeta.
+    // next, and guessing would put a made-up n into zeta.
     let error = rejected_slater_zeta(16, 3, 0.0).expect_err("an empty f shell is refused");
     let feature = match &error {
         gxtb_rs::GxtbError::NotImplemented { feature, .. } => feature.clone(),
@@ -761,7 +761,7 @@ fn the_zeta_model_refuses_per_element_rather_than_extrapolating() {
 /// This test ASSERTS THE FAILURE. If someone reintroduces Slater `ζ` as a
 /// default — or "fixes" it so the trend comes out right without saying what
 /// changed — this test breaks and forces the question to be re-read. A
-/// rejection that is not gated is a comment, and comments rot.
+/// rejection that is not gated is a comment, and comments go out of date.
 #[test]
 fn the_slater_zeta_model_stays_rejected_and_this_test_says_why() {
     use gxtb_rs::spin::{SLATER_ZETA_REJECTION, rejected_slater_zeta, slater_effective_charge};

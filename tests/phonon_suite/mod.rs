@@ -23,13 +23,13 @@
 //! **Everything here MEASURES the raw assembly.** No helper in this module
 //! symmetrizes, Hermitizes or ASR-projects before it measures — a gate that
 //! imposes the property it is about proves nothing, and this project has been
-//! bitten by exactly that. The projected objects are built as SEPARATE values
+//! affected by exactly that. The projected objects are built as SEPARATE values
 //! where a projected quantity is genuinely wanted (post-ASR acoustics), and
 //! the removal is always reported.
 //!
 //! # Fixture integrity
 //!
-//! A phonon gate on a mistyped crystal is worthless, and a Wyckoff
+//! A phonon gate on a mistyped crystal shows nothing, and a Wyckoff
 //! transcription error produces a structure that still runs. Every fixture
 //! therefore goes through [`CrystalSpec::primitive_molecule`], which
 //! (a) reduces a conventional-cell basis onto the primitive lattice and
@@ -406,7 +406,7 @@ pub fn shortest_nonbonded_contact(molecule: &Molecule, split: usize) -> f64 {
 }
 
 /// Shortest interatomic distance including images (bohr) — a fixture is
-/// nonsense long before an SCF says so if two atoms overlap.
+/// out of range long before an SCF says so if two atoms overlap.
 pub fn shortest_contact(molecule: &Molecule) -> f64 {
     let cell = molecule.cell().expect("shortest_contact needs a cell");
     let vectors = *cell.vectors();
@@ -1415,7 +1415,7 @@ pub fn isotropic_decomposition(tensor: &[[f64; 3]; 3]) -> (f64, f64) {
 /// every off-diagonal entry zero — and return `(a, c, worst deviation)`.
 ///
 /// The antisymmetric in-plane part an axial vector along `axis` would carry
-/// is killed by the mirror in all three of those groups, so the tensor is
+/// is removed by the mirror in all three of those groups, so the tensor is
 /// DIAGONAL, not merely uniaxial in its symmetric part; the deviation
 /// reported here includes the off-diagonal entries for that reason.
 pub fn uniaxial_decomposition(tensor: &[[f64; 3]; 3], axis: usize) -> (f64, f64, f64) {

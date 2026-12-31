@@ -86,6 +86,19 @@ pub struct GeneratedSccPotential {
     /// within this q-vSZP cycle; reused across inner SCF iterations to avoid the
     /// dominant SCF hot spot of re-evaluating the integrals every cycle).
     pub(crate) aes_moment_block_cache: Option<AesMomentBlockCache>,
+    /// The image sums of the periodic two-body D4 energy, formed at the first
+    /// evaluation.
+    pub(crate) d4_pair_images:
+        std::sync::OnceLock<std::sync::Arc<crate::formula::dispersion_model::ScfPairImages>>,
+    /// The lattice sums of the periodic AES interaction, formed at the first
+    /// evaluation ([`Self::periodic_aes_potential`]).
+    pub(crate) aes_lattice: std::sync::OnceLock<
+        std::sync::Arc<crate::formula::multipole::lattice_tensors::AesLatticeInteraction>,
+    >,
+    /// Set while a k-point SCF runs: every matrix of its cycles is
+    /// translation-invariant on this torus. A response to a perturbation of
+    /// one cell is not, so the driver removes it at its end.
+    pub(crate) torus: Option<std::sync::Arc<crate::periodic::torus::TorusAlgebra>>,
     /// Uniform external electric field (a.u.), interaction E = -F . mu.
     pub(crate) electric_field: Option<[f64; 3]>,
     /// ALPB solvation state for THIS geometry (Born radii, surface areas, the
@@ -93,6 +106,10 @@ pub struct GeneratedSccPotential {
     /// cycle and reused across every SCF iteration — the charges enter only
     /// through the contraction.
     pub(crate) solvation_state: Option<crate::solvation::SolvationState>,
+    /// The correction of an NN model that reads the atomic charges and spin
+    /// moments ([`crate::nn::density`]), at THIS geometry. The charge stage
+    /// adds `E(q, 0)`, the spin stage of an unrestricted Fock the rest.
+    pub(crate) density_head: Option<std::sync::Arc<crate::nn::DensityFunctional>>,
 }
 
 #[derive(Clone, Debug)]
@@ -399,6 +416,30 @@ impl GeneratedSccPotential {
             && self.ofx_kq.is_some()
     }
 
+    /// Whether the exchange stage may read its adjoint products from the
+    /// forward ones, which changes the last digits.
+    fn shares_exchange_products(&self) -> bool {
+        self.molecule.cell().is_some() || super::image_folds::molecules_on_kernels()
+    }
+
+    /// `F P S − S P F`. For symmetric matrices the second term is the transpose
+    /// of the first, up to the last digits.
+    pub(super) fn fock_commutator_residual(
+        &self,
+        fock: &Matrix,
+        density: &Matrix,
+        overlap: &Matrix,
+    ) -> Result<Matrix> {
+        if !self.shares_exchange_products() {
+            return generated_fock_commutator_residual(fock, density, overlap);
+        }
+        let torus = self.torus.as_deref();
+        let product = crate::periodic::torus::product;
+        let mut residual = product(torus, fock, &product(torus, density, overlap)?)?;
+        crate::matrix::antisymmetrize(&mut residual);
+        Ok(residual)
+    }
+
     /// The D4-S-rev dispersion bundle, when this potential carries one.
     /// The ALPB solvation state for this geometry, if a solvent was requested.
     pub(crate) fn solvation_state(&self) -> Option<&crate::solvation::SolvationState> {
@@ -424,6 +465,43 @@ impl GeneratedSccPotential {
             density,
             &self.overlap,
             &self.ao_shell,
+        )
+    }
+
+    /// Energy and potentials of `multipoles` in the periodic AES interaction
+    /// of this molecule (`fock_second_order_only` as in
+    /// [`crate::formula::aes_atomic_multipole_energy_potential_periodic`]).
+    pub(crate) fn periodic_aes_potential(
+        &self,
+        cell: &crate::periodic::Lattice,
+        multipoles: &crate::formula::AesAtomicMultipoles,
+        fock_second_order_only: bool,
+    ) -> Result<crate::formula::AesAtomicMultipolePotential> {
+        use crate::formula::multipole::lattice_tensors::{AesLatticeInteraction, supports};
+        let positions: Vec<_> = self
+            .molecule
+            .atoms()
+            .iter()
+            .map(|atom| atom.position)
+            .collect();
+        if supports(multipoles) {
+            let interaction = match self.aes_lattice.get() {
+                Some(interaction) => interaction,
+                None => {
+                    let built = AesLatticeInteraction::new(&positions, multipoles, cell)?;
+                    self.aes_lattice.get_or_init(|| std::sync::Arc::new(built))
+                }
+            };
+            // A copy of this potential may have been given another geometry.
+            if interaction.serves(&positions, multipoles, cell) {
+                return interaction.potential(multipoles);
+            }
+        }
+        crate::formula::aes_atomic_multipole_energy_potential_periodic(
+            &positions,
+            multipoles,
+            cell,
+            fock_second_order_only,
         )
     }
 
@@ -1051,6 +1129,8 @@ impl GeneratedSccPotential {
                 &ri,
                 &self.ao_shell,
                 &ao_atom,
+                self.torus.as_deref(),
+                self.shares_exchange_products(),
             )?;
             let k = &unified.fock;
             if crate::diagnostics::flag("DIAG_UNIFIED_SYM") {
@@ -1438,6 +1518,95 @@ impl GeneratedSccPotential {
         Ok(Some((spin.energy, alpha_fock, beta_fock)))
     }
 
+    /// The part of the NN density correction that an unrestricted Fock adds to
+    /// the charge stage: the energy `E(q, m) − E(q, 0)` and its α and β Fock
+    /// matrices. `m` acts on both spins through `∂E/∂q` as well.
+    pub(crate) fn density_head_spin_fock(
+        &self,
+        shell_charges: &[f64],
+        magnetization: &[f64],
+    ) -> Result<Option<(f64, Matrix, Matrix)>> {
+        let Some(density) = &self.density_head else {
+            return Ok(None);
+        };
+        let nat = self.molecule.len();
+        let charges = mulliken_atomic_charges(shell_charges, &self.shell_atoms, nat)?;
+        let moments = mulliken_atomic_charges(magnetization, &self.shell_atoms, nat)?;
+        let full = density.evaluate(&charges, &moments)?;
+        let closed = density.evaluate(&charges, &vec![0.0; nat])?;
+        let charge_shells: Vec<f64> = self
+            .shell_atoms
+            .iter()
+            .map(|&atom| full.charge_potential[atom] - closed.charge_potential[atom])
+            .collect();
+        let spin_shells: Vec<f64> = self
+            .shell_atoms
+            .iter()
+            .map(|&atom| full.spin_potential[atom])
+            .collect();
+        let mut common = Matrix::zeros(self.overlap.nrows(), self.overlap.ncols());
+        if self.use_population_sign_for_charge_potential_ao_mapping {
+            add_shell_population_potential_to_ao(
+                &mut common,
+                &self.overlap,
+                &self.ao_shell,
+                &charge_shells,
+            )?;
+        } else {
+            add_shell_potential_to_ao(
+                &mut common,
+                &self.overlap,
+                &self.ao_shell,
+                &charge_shells,
+            )?;
+        }
+        let mut spin = Matrix::zeros(self.overlap.nrows(), self.overlap.ncols());
+        add_shell_population_potential_to_ao(
+            &mut spin,
+            &self.overlap,
+            &self.ao_shell,
+            &spin_shells,
+        )?;
+        let mut alpha = common.clone();
+        alpha.add_assign(&spin)?;
+        common.add_scaled_assign(&spin, -1.0)?;
+        Ok(Some((full.energy - closed.energy, alpha, common)))
+    }
+
+    /// [`Self::spin_fock_for_magnetization`] and
+    /// [`Self::density_head_spin_fock`] together: everything an unrestricted
+    /// Fock adds for the magnetization.
+    pub(crate) fn spin_terms(
+        &self,
+        shell_charges: &[f64],
+        magnetization: &[f64],
+    ) -> Result<Option<(f64, Matrix, Matrix)>> {
+        let spin = self.spin_fock_for_magnetization(magnetization)?;
+        let head = self.density_head_spin_fock(shell_charges, magnetization)?;
+        Ok(match (spin, head) {
+            (Some((energy, mut alpha, mut beta)), Some(head)) => {
+                alpha.add_assign(&head.1)?;
+                beta.add_assign(&head.2)?;
+                Some((energy + head.0, alpha, beta))
+            }
+            (spin, head) => spin.or(head),
+        })
+    }
+
+    /// Whether [`Self::spin_terms`] has any.
+    pub(crate) fn reads_magnetization(&self) -> bool {
+        self.spin_coupling.is_some() || self.density_head.is_some()
+    }
+
+    /// Refuse a model with a density head where its charge and spin response
+    /// is not implemented.
+    pub(crate) fn refuse_density_head(&self, feature: &str) -> Result<()> {
+        if self.density_head.is_some() {
+            return Err(crate::nn::density::refusal(feature));
+        }
+        Ok(())
+    }
+
     pub(crate) fn spin_energy_and_fock(
         &self,
         alpha_density: &Matrix,
@@ -1578,6 +1747,8 @@ impl GeneratedSccPotential {
             &ri,
             &self.ao_shell,
             &ao_atom,
+                self.torus.as_deref(),
+                self.shares_exchange_products(),
         )?;
         let mut lambda_response_fock = Matrix::zeros(self.overlap.nrows(), self.overlap.ncols());
 
@@ -1662,6 +1833,16 @@ impl UnrestrictedScfPotential for GeneratedSccPotential {
             energy += spin_energy;
             alpha_fock.add_assign(&spin_alpha_fock)?;
             beta_fock.add_assign(&spin_beta_fock)?;
+        }
+        if self.density_head.is_some() {
+            let magnetization = self.shell_magnetization(alpha_density, beta_density)?;
+            if let Some((correction, alpha, beta)) =
+                self.density_head_spin_fock(&variables.shell_charges, &magnetization)?
+            {
+                energy += correction;
+                alpha_fock.add_assign(&alpha)?;
+                beta_fock.add_assign(&beta)?;
+            }
         }
         Ok(energy)
     }

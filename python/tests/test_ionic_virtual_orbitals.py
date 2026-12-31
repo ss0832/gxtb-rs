@@ -7,6 +7,7 @@ from math import erf, exp, gamma, pi, sqrt
 
 import numpy as np
 import pytest
+from _ase_native import in_atomic_units
 from ase import Atoms
 from gxtb_rs import (
     BOHR_PER_ANGSTROM,
@@ -36,7 +37,7 @@ def test_ionic_nuclear_gradient_interfaces(parent_orthogonal, tmp_path, capfd):
     atoms = Atoms("H2", positions=coordinates / BOHR_PER_ANGSTROM)
     settings = {"root": 0, "parent_orthogonal": parent_orthogonal, "shells": 2, "max_l": 0}
     native = ionic_energy_gradient([1, 1], coordinates, **settings)
-    ase = GxTB().get_ionic_energy_gradient(atoms, **settings)
+    ase = in_atomic_units(GxTB().get_ionic_energy_gradient(atoms, **settings), native)
     keys = (
         "parent_gradient_eh_per_bohr", "ion_gradient_eh_per_bohr", "attachment_gradient_eh_per_bohr",
         "final_gradient_eh_per_bohr", "excitation_gradient_eh_per_bohr",
@@ -65,7 +66,7 @@ def test_ionic_nuclear_hessian_interfaces(parent_orthogonal, tmp_path, capfd):
     atoms = Atoms("H2", positions=coordinates / BOHR_PER_ANGSTROM)
     settings = {"root": 0, "parent_orthogonal": parent_orthogonal, "shells": 2, "max_l": 0}
     native = ionic_energy_hessian([1, 1], coordinates, **settings)
-    ase = GxTB().get_ionic_energy_hessian(atoms, **settings)
+    ase = in_atomic_units(GxTB().get_ionic_energy_hessian(atoms, **settings), native)
     keys = (
         "parent_hessian_eh_per_bohr2", "ion_hessian_eh_per_bohr2",
         "attachment_hessian_eh_per_bohr2", "final_hessian_eh_per_bohr2",
@@ -102,7 +103,7 @@ def test_augmented_h2_response_interfaces(method, tmp_path, capfd):
         "frequencies_hartree": [0.0, 0.1] if method == "rpa" else None,
     }
     native = extended_excitations([1, 1], coordinates, **options)
-    ase_result = GxTB().get_extended_excitations(atoms, **options)
+    ase_result = in_atomic_units(GxTB().get_extended_excitations(atoms, **options), native)
     for key in ("excitation_energies_hartree", "oscillator_strengths", "polarizabilities_au"):
         np.testing.assert_allclose(ase_result[key], native[key], rtol=0, atol=2e-8)
     energies = native["excitation_energies_hartree"]
@@ -158,7 +159,7 @@ def test_augmented_h2_gradient_interfaces(method, tmp_path, capfd):
         )
         marker = "# atom axis ground_Eh_per_bohr gap_Eh_per_bohr total_Eh_per_bohr\n"
     native = extended_energy_gradient([1, 1], coordinates, **options)
-    ase = GxTB().get_extended_energy_gradient(atoms, **options)
+    ase = in_atomic_units(GxTB().get_extended_energy_gradient(atoms, **options), native)
     assert native["provenance"] == ase["provenance"] == "analytic"
     assert native["coordinates"] == list(range(6))
     expected = np.stack([native[key] for key in keys], axis=-1)
@@ -197,7 +198,7 @@ def test_augmented_h2_hessian_interfaces(method, tmp_path, capfd):
         )
         marker = "# row column ground_Eh_per_bohr2 gap_Eh_per_bohr2 total_Eh_per_bohr2\n"
     native = extended_energy_hessian([1, 1], coordinates, **options)
-    ase = GxTB().get_extended_energy_hessian(atoms, **options)
+    ase = in_atomic_units(GxTB().get_extended_energy_hessian(atoms, **options), native)
     assert native["provenance"] == ase["provenance"] == "analytic"
     assert native["coordinates"] == list(range(6))
     assert native["antisymmetry_eh_per_bohr2"] < 1e-8
@@ -218,9 +219,12 @@ def test_augmented_h2_hessian_interfaces(method, tmp_path, capfd):
 def test_nuclear_derivatives_check_metric_rank_and_isolated_roots():
     h2 = [[0.0, 0.0, -0.7], [0.0, 0.0, 0.7]]
     restricted_rank = {"shells": 2, "max_l": 0, "metric_cutoff": 0.15, "coordinates": [2]}
-    for fn in (ionic_energy_gradient, ionic_energy_hessian):
-        with pytest.raises(NotImplementedError, match="discarded overlap directions"):
-            fn([1, 1], h2, **restricted_rank)
+    # The gradient now follows discarded overlap directions, so this cutoff fails
+    # only because it leaves no attachment state orthogonal to the parent.
+    with pytest.raises(ValueError, match="no parent-orthogonal final state"):
+        ionic_energy_gradient([1, 1], h2, **restricted_rank)
+    with pytest.raises(NotImplementedError, match="discarded overlap directions"):
+        ionic_energy_hessian([1, 1], h2, **restricted_rank)
     for fn in (extended_energy_gradient, extended_energy_hessian):
         with pytest.raises(ValueError, match="fixed-rank augmented metric"):
             fn([1, 1], h2, **restricted_rank)
@@ -238,6 +242,7 @@ def test_fr_ionic_spin_orbit_interfaces(tmp_path, capfd):
     ase_result = GxTB(uhf=1).get_ionic_spin_orbit_excitations(
         Atoms("Fr", positions=[[0.0, 0.0, 0.0]]), **options,
     )
+    ase_result = in_atomic_units(ase_result, native)
     assert native["converged"] and ase_result["converged"]
     assert [r["multiplicity"] for r in native["lines"][:2]] == [2, 4]
     for first, second in zip(native["lines"], ase_result["lines"], strict=True):
@@ -326,6 +331,7 @@ def test_h2_full_spin_spectrum_api_and_cli(uhf, tmp_path, capfd):
     native = ionic_virtual_orbitals([1, 1], nuclei, uhf=uhf, **options)
     atoms = Atoms("H2", positions=nuclei / BOHR_PER_ANGSTROM)
     ase_result = GxTB(uhf=uhf).get_ionic_virtual_orbitals(atoms, **options)
+    ase_result = in_atomic_units(ase_result, native)
     s, f, exchange, occupied = _ss_oracle(native["basis"], nuclei)
     if uhf:
         f -= exchange
@@ -426,6 +432,7 @@ def test_cli_all_basis_controls_and_modifier_refusals(tmp_path, capfd):
         ("--ionic-shells", "2"), ("--ionic-exponent", "0.34"),
         ("--ionic-ratio", "1.001"), ("--ionic-max-l", "1"),
         ("--ionic-multiplicity", "2"), ("--ionic-metric-cutoff", "1e-5"),
+        ("--ionic-memory-limit", "1024"),
     ]
     flat = [word for pair in controls for word in pair]
     status = cli_main([str(xyz), "--bohr", "--ionic-virtuals", *flat])
@@ -447,6 +454,31 @@ def test_cli_all_basis_controls_and_modifier_refusals(tmp_path, capfd):
     xyz.write_text('2\nLattice="7 0 0 0 7 0 0 0 7" pbc="T T T"\nH 0 0 0\nH 0 0 0.74\n')
     assert cli_main([str(xyz), "--ionic-virtuals"]) != 0
     assert "isolated field-free gas-phase molecule" in capfd.readouterr().err
+
+
+def test_memory_limit_reaches_cli_python_and_ase(tmp_path, capfd):
+    xyz = tmp_path / "h2.xyz"
+    xyz.write_text("2\nH2 in bohr\nH 0 0 -0.7\nH 0 0 0.7\n")
+    h2 = ([1, 1], [[0, 0, -0.7], [0, 0, 0.7]])
+    atoms = Atoms("H2", positions=np.asarray(h2[1]) / BOHR_PER_ANGSTROM)
+    for flag, function, method in [
+        ("--ionic-virtuals", ionic_virtual_orbitals, "get_ionic_virtual_orbitals"),
+        ("--extended-rpa", extended_excitations, "get_extended_excitations"),
+    ]:
+        count = ["1"] if flag == "--extended-rpa" else []
+        assert cli_main([str(xyz), "--bohr", flag, *count, "--ionic-memory-limit", "0"]) != 0
+        assert "the memory limit is 0 B" in capfd.readouterr().err
+        with pytest.raises(ValueError, match="the memory limit is 0 B"):
+            function(*h2, memory_limit_mib=0)
+        with pytest.raises((ValueError, RuntimeError), match="the memory limit is 0 B"):
+            getattr(GxTB(), method)(atoms, memory_limit_mib=0)
+        with pytest.raises(ValueError, match="64-bit"):
+            function(*h2, memory_limit_mib=2**63)
+        with pytest.raises((OverflowError, TypeError)):
+            function(*h2, memory_limit_mib=-1)
+    for bad in ["-1", "1.5", "x", str(2**63)]:
+        assert cli_main([str(xyz), "--bohr", "--ionic-virtuals", "--ionic-memory-limit", bad]) != 0
+        assert "--ionic-memory-limit" in capfd.readouterr().err
 
 
 def test_ase_rejects_periodic_cores_and_fields():
@@ -471,6 +503,7 @@ def test_hydrogen_attachment_absorption_against_lyman_alpha(tmp_path, capfd):
     atoms = Atoms("H", positions=[[0.0, 0.0, 0.0]])
     basis_options = {k: v for k, v in options.items() if k != "uhf"}
     ase = GxTB(uhf=1).get_ionic_attachment_excitations(atoms, n_states=4, **basis_options)
+    ase = in_atomic_units(ase, result)
     assert result["attachment_spin"] == "alpha"
     assert result["energy_gaps_hartree"].shape == (1, 4)
     assert result["transition_dipoles_e_bohr"].shape == (1, 4, 3)
@@ -539,6 +572,7 @@ def test_h2_parent_absorption_against_independent_determinants(tmp_path, capfd):
     assert result["attachment_spin"] == "beta"
     atoms = Atoms("H2", positions=nuclei / BOHR_PER_ANGSTROM)
     ase = GxTB().get_ionic_parent_excitations(atoms, n_states=3, **opts)
+    ase = in_atomic_units(ase, result)
     for spectrum in (result, ase):
         np.testing.assert_allclose(spectrum["excitation_energies_hartree"], gap, atol=2e-9)
         np.testing.assert_allclose(spectrum["oscillator_strengths"], strength, atol=2e-9)

@@ -37,6 +37,9 @@
 //! still carries are the `O(nat·3N)` objects (`dCN/dR`, the AES multipole
 //! derivatives, the shell-level chains), which are not the wall.
 //!
+//! A k-point SCF leaves the density of the Born–von Kármán supercell, and its
+//! gradient is the same contraction over that supercell.
+//!
 //! # Molecules (third increment)
 //!
 //! The molecular overlap builder emits `∂S` and `∂S̃` into the same sink
@@ -53,7 +56,7 @@
 //! moments read `∂S`), a smeared reference (the Mermin entropy is added by
 //! the materialized driver, not here), a finite magnetic field (a different
 //! Hamiltonian), the post-SCF CPCM-X correction (it reads the materialized
-//! state), implicit solvation under a cell, a k-point grid, and the
+//! state), implicit solvation under a cell, and the
 //! non-unified exchange (its split legs read `∂S` directly).
 //!
 //! The state this route returns is marked
@@ -349,6 +352,13 @@ pub(crate) fn streaming_refusal(
             class.label()
         ));
     }
+    if options.nn_path().is_some() {
+        return Some(
+            "the streamed gradient holds the NN-xTB shifts fixed: \
+             calculate_with_generated_scf adds the part of shifts that follow the geometry"
+                .to_string(),
+        );
+    }
     if options.solvation.is_some() && molecule.cell().is_some() {
         return Some(
             "the streamed gradient does not take a solvent under a cell: implicit solvation \
@@ -378,12 +388,6 @@ pub(crate) fn streaming_refusal(
                 .to_string(),
         );
     }
-    if options.kpoint_grid.is_some() {
-        return Some(
-            "the streamed gradient is the Γ-point route: a k-point grid takes the k-point SCF"
-                .to_string(),
-        );
-    }
     if options.iterate_qvszp_basis_charges {
         return Some(
             "the streamed gradient does not take the ITERATED q-vSZP basis (an experimental \
@@ -406,21 +410,21 @@ pub(crate) fn streaming_refusal(
 }
 
 /// Whether [`GxtbCalculator::calculate_with_generated_scf`] takes the
-/// streamed route BY DEFAULT: a MOLECULE whose request asks for a gradient
-/// and passes every screen of [`streaming_refusal`] (decision; the
-/// periodic default is a separate design §12 decision and stays materialized).
+/// streamed route BY DEFAULT: a molecule or a cell (at Γ or on a k-point grid) whose request asks
+/// for a gradient and passes every screen of [`streaming_refusal`]. The two
+/// routes give the same energy and, to rounding, the same gradient; the
+/// streamed one holds no array of `3N` matrices.
 /// A caller that wants the materialized route calls
 /// `calculate_with_generated_state`, which streams only on an explicit
 /// `derivative_streaming`.
 pub(crate) fn streams_by_default(molecule: &Molecule, options: &GeneratedScfOptions) -> bool {
-    molecule.cell().is_none()
-        && options.include_derivative_buffers
+    options.include_derivative_buffers
         && !options.need_hessian
         && !crate::diagnostics::flag("DIAG_MATERIALIZED_GRADIENT")
         && streaming_refusal(molecule, options).is_none()
 }
 
-/// Energy and gradient of a closed-shell molecule or Γ-point cell without
+/// Energy and gradient of a closed-shell molecule or cell without
 /// the `3N`-long derivative families (design §12 (response caching and streaming (iv)); module docs for the
 /// scope and the refusals).
 pub fn streamed_gradient(
@@ -448,6 +452,32 @@ pub(crate) fn streamed_gradient_captured(
     let (result, generated, report) =
         streamed_gradient_impl(calculator, molecule, options, Some(&mut capture))?;
     Ok((result, generated, report, capture))
+}
+
+/// How many translated copies of its first cell the supercell of a k-point
+/// grid holds, in the order of [`crate::periodic::supercell`]; one where the
+/// atoms do not repeat.
+fn repeated_cells(molecule: &Molecule, grid: Option<[usize; 3]>) -> usize {
+    let (Some(cell), Some(grid)) = (molecule.cell(), grid) else {
+        return 1;
+    };
+    let (cells, nat) = (grid.iter().product::<usize>(), molecule.len());
+    if cells == 0 || nat % cells != 0 {
+        return 1;
+    }
+    let first = nat / cells;
+    let repeats = (first..nat).all(|index| {
+        let index_of_cell = crate::index_maps::cell_indices(grid, index / first);
+        let (atom, origin) = (&molecule.atoms()[index], &molecule.atoms()[index % first]);
+        atom.atomic_number == origin.atomic_number
+            && (0..3).all(|axis| {
+                let shift: f64 = (0..3)
+                    .map(|k| index_of_cell[k] as f64 / grid[k] as f64 * cell.vectors()[k][axis])
+                    .sum();
+                (atom.position[axis] - origin.position[axis] - shift).abs() < 1.0e-8
+            })
+    });
+    if repeats { cells } else { 1 }
 }
 
 fn streamed_gradient_impl(
@@ -483,7 +513,7 @@ fn streamed_gradient_impl(
     let mut sink = if capture.is_some() {
         ContractSink::with_chain_traces()
     } else {
-        ContractSink::new()
+        ContractSink::over_cells(repeated_cells(molecule, generated.scc_options.kpoint_grid))
     };
     let mut order = Vec::with_capacity(folded.len());
     for (family, adjoint) in folded {

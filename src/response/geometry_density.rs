@@ -62,7 +62,7 @@ pub fn density_geometry_derivatives_with_report(
     molecule: &Molecule,
     scf_options: &GeneratedScfOptions,
 ) -> Result<(Vec<Matrix>, ResponseReport)> {
-    let mut options = scf_options.clone();
+    let mut options = crate::nn::path::fitted(scf_options, molecule)?;
     options.include_derivative_buffers = true;
     let mut generated = calculator.generate_scf_state(molecule, options.clone())?;
     let coordinates: Vec<usize> = (0..3 * molecule.len()).collect();
@@ -164,6 +164,25 @@ pub(crate) fn density_geometry_columns_for(
     ))
 }
 
+/// The iterated basis (experimental, outside g-xTB): its state carries buffers
+/// on the coupled basis-charge derivative, while its options would hand the
+/// F_R columns the cold EEQ-BC one — a mixed derivative. The coupled response
+/// itself calls the engine with the rebuilt (non-iterating) options, which is
+/// the consistent route.
+fn refuse_iterated_basis(options: &GeneratedScfOptions) -> Result<()> {
+    if options.iterate_qvszp_basis_charges {
+        return Err(GxtbError::NotImplemented {
+            feature: "dP/dR (and the analytic Hessian and APT built on it) with the ITERATED \
+                      q-vSZP basis: the F_R columns would take the cold EEQ-BC basis-charge \
+                      derivative while the state carries the coupled one. The numerical Hessian \
+                      (--hessian-numerical) covers this basis"
+                .into(),
+            stage: "the q-vSZP basis-charge response (v0.4.2; only the gradient is wired)".into(),
+        });
+    }
+    Ok(())
+}
+
 /// The solving core of [`density_geometry_derivatives_for_with_report`],
 /// returning the AMPLITUDE alongside the density and tagging each result with
 /// its coordinate — what [`GeometryResponseCache`] stores.
@@ -180,20 +199,7 @@ pub(crate) fn solve_geometry_response_columns(
     solver_config: &ResponseSolverConfig,
 ) -> Result<(Vec<(usize, GeometryResponseColumn)>, ResponseReport)> {
     let ndof = 3 * molecule.len();
-    if options.iterate_qvszp_basis_charges {
-        // The iterated basis (experimental, outside g-xTB): its state carries
-        // buffers on the coupled basis-charge derivative, while these options
-        // would hand the F_R columns the cold EEQ-BC one — a mixed derivative.
-        // The coupled response itself calls this engine with the rebuilt
-        // (non-iterating) options, which is the consistent route.
-        return Err(GxtbError::NotImplemented {
-            feature: "dP/dR (and the properties built on it) with the ITERATED q-vSZP basis: \
-                      the F_R columns would take the cold EEQ-BC basis-charge derivative while \
-                      the state carries the coupled one"
-                .into(),
-            stage: "the q-vSZP basis-charge response (v0.4.2; only the gradient is wired)".into(),
-        });
-    }
+    refuse_iterated_basis(options)?;
     if generated.electronic_state.alpha_density.is_some() {
         return solve_geometry_response_columns_unrestricted(
             calculator,
@@ -903,6 +909,7 @@ impl GeometryResponseCache {
         options: &GeneratedScfOptions,
         generated: &crate::integrals::GeneratedScfState,
     ) -> Result<()> {
+        refuse_iterated_basis(options)?;
         self.require_same_state(molecule, generated)?;
         let mut resolved = options.clone();
         // The generator fills missing EEQ charge derivatives and forwards the

@@ -54,24 +54,6 @@ fn forced() -> GeneratedScfOptions {
     options
 }
 
-/// `NotImplemented` whose stage starts with `stage` and whose feature names
-/// the forced-unrestricted reference.
-fn assert_class_refusal(label: &str, error: GxtbError, stage_prefix: &str) {
-    match error {
-        GxtbError::NotImplemented { feature, stage } => {
-            assert!(
-                stage.starts_with(stage_prefix),
-                "{label}: stage {stage:?}, expected {stage_prefix}…"
-            );
-            assert!(
-                feature.contains("force_unrestricted"),
-                "{label}: the refusal does not name the forced-unrestricted reference: {feature}"
-            );
-        }
-        other => panic!("{label}: expected the reference-class refusal, got {other}"),
-    }
-}
-
 /// `force_unrestricted` is the `N_α = N_β = N/2` loop, so it needs an even
 /// electron count; its own documentation says an odd count is refused. The
 /// routing used to fall back to the RESTRICTED driver instead, so the request
@@ -115,26 +97,33 @@ fn the_streamed_gradient_refuses_a_forced_unrestricted_reference_by_name() {
     );
 }
 
-/// The strain slot of the mixed analytic third derivatives has no
-/// unrestricted engine (periodic open-shell response); the screen before the SCF must see the
-/// forced reference.
+/// v0.6.0 (plan A2): the strain slot of the mixed analytic third derivatives
+/// is carried on the unrestricted reference, forced or not, so the screen
+/// before the SCF must LET the forced reference through to the input
+/// validation (a pattern slot outside the empty pattern list), not refuse it
+/// as a reference class. A refusal here would mean the class screen and the
+/// engine disagree. (The two reference classes the crate has are both
+/// served now; the class refusal stays for a class added later.)
 #[test]
-fn the_cubic_strain_slot_refuses_a_forced_unrestricted_reference_before_the_scf() {
+fn the_cubic_strain_slot_admits_a_forced_unrestricted_reference_before_the_scf() {
     let error = gxtb_rs::response::cubic_force::analytic_third_derivatives_along(
         &calculator(),
         &water_cell(),
         &forced(),
         &gxtb_rs::response::cubic_force::AnalyticCubicOptions::default(),
         &[],
-        &[[Slot::Strain(0); 3]],
+        &[[Slot::Pattern(5), Slot::Strain(0), Slot::Strain(0)]],
     )
-    .expect_err("a strain slot on a forced-unrestricted reference");
-    assert_class_refusal("cubic strain slot", error, "periodic open-shell response");
+    .expect_err("a pattern slot outside the empty pattern list");
+    assert!(
+        matches!(error, GxtbError::InvalidInput(_)),
+        "the forced-unrestricted strain slot must reach the input validation: {error}"
+    );
 }
 
-/// The same for the pure-strain quartic (analytic fourth-order elastic constants). The request also carries a
-/// malformed pattern: the reference screen sits before the input validation,
-/// so a forced-unrestricted request is refused as such.
+/// The open-shell quartic carries two strain slots per tuple, so a
+/// forced-unrestricted quadruple with four is refused by name, before the
+/// input validation (the malformed pattern) and any SCF.
 #[test]
 fn the_quartic_strain_slot_refuses_a_forced_unrestricted_reference_before_the_scf() {
     let error = gxtb_rs::response::quartic_force::analytic_fourth_derivatives_along(
@@ -145,35 +134,49 @@ fn the_quartic_strain_slot_refuses_a_forced_unrestricted_reference_before_the_sc
         &[vec![[0.0; 3]; 1]],
         &[[Slot::Strain(0); 4]],
     )
-    .expect_err("a strain quadruple on a forced-unrestricted reference");
-    assert_class_refusal("quartic strain slot", error, "periodic open-shell response");
+    .expect_err("an open-shell strain quadruple");
+    match error {
+        GxtbError::NotImplemented { stage, .. } => assert!(
+            stage.starts_with("periodic open-shell response"),
+            "the open-shell strain quadruple must be refused by its stage: {stage}"
+        ),
+        other => panic!("expected the open-shell strain refusal, got {other}"),
+    }
 }
 
-/// `elastic::analytic_route_blocker` is the ROUTE CHOICE of `--elastic` and
-/// `--christoffel`: `None` sends the run to the analytic 2n+1 tensor, whose
-/// strain response then refuses the unrestricted state after the SCF —
-/// instead of the finite-difference route that serves it. Every other
-/// condition of the analytic route holds here (the restricted twin is `None`).
+/// The strain screen names the CONFIGURATION, not the reference: the elastic
+/// route admits a forced-unrestricted cell, and a finite electronic
+/// temperature blocks a strain slot on it by the same clause as on a closed
+/// shell.
 #[test]
-fn the_elastic_route_choice_sees_a_forced_unrestricted_reference() {
+fn the_strain_configuration_screen_is_class_independent() {
     let mut options = forced();
     options.iterate_qvszp_basis_charges = false;
-    let cell = water_cell();
-    let blocker = gxtb_rs::elastic::analytic_route_blocker(&cell, &options);
-    eprintln!("elastic route blocker, forced UHF: {blocker:?}");
-    assert!(
-        blocker
-            .as_deref()
-            .is_some_and(|reason| reason.contains("force_unrestricted")),
-        "the analytic elastic route must be blocked for a forced-unrestricted reference: \
-         {blocker:?}"
-    );
-    options.force_unrestricted = false;
     assert_eq!(
-        gxtb_rs::elastic::analytic_route_blocker(&cell, &options),
+        gxtb_rs::elastic::analytic_route_blocker(&water_cell(), &options),
         None,
-        "non-vacuity: the restricted twin of this request is inside the analytic route"
+        "the unrestricted reference is on the analytic elastic route"
     );
+    let error = gxtb_rs::response::cubic_force::analytic_third_derivatives_along(
+        &calculator(),
+        &water_cell(),
+        &{
+            let mut o = options.clone();
+            o.scf.electronic_kt = Some(1.0e-3);
+            o
+        },
+        &gxtb_rs::response::cubic_force::AnalyticCubicOptions::default(),
+        &[vec![[0.0, 0.0, 1.0]; 3]],
+        &[[Slot::Pattern(0), Slot::Pattern(0), Slot::Strain(0)]],
+    )
+    .expect_err("a finite electronic temperature on a strain slot");
+    match error {
+        GxtbError::NotImplemented { feature, .. } => assert!(
+            feature.contains("finite electronic temperature"),
+            "the class-independent screen must name the temperature: {feature}"
+        ),
+        other => panic!("expected the finite-temperature refusal, got {other}"),
+    }
 }
 
 /// The strain-step screen applies to either collinear reference.
@@ -229,5 +232,43 @@ fn the_gamma_predicate_accepts_both_molecular_spin_references() {
     for options in [forced(), GeneratedScfOptions::default()] {
         gxtb_rs::response::analytic_second_hyperpolarizability_applies(&water(), &options)
             .expect("static molecular gamma applies");
+    }
+}
+
+/// `elastic::analytic_route_blocker` is the ROUTE CHOICE of `--elastic`,
+/// `--elastic-moduli`, `--christoffel` and the Python `elastic`: the
+/// restricted, the open-shell and the forced-unrestricted reference take the
+/// analytic route, and every configuration clause blocks each of them. The
+/// clause is compared BY TEXT with the restricted twin's, so a clause lost for
+/// one reference shows.
+#[test]
+fn the_elastic_route_choice_is_the_same_for_every_reference() {
+    let mut closed = GeneratedScfOptions::default();
+    closed.iterate_qvszp_basis_charges = false;
+    let mut forced = forced();
+    forced.iterate_qvszp_basis_charges = false;
+    let cell = water_cell();
+    let triplet = gxtb_rs::Molecule::with_charge_and_multiplicity(cell.atoms().to_vec(), 0, 3)
+        .expect("triplet")
+        .with_cell(cell.cell().expect("cell").clone());
+    let blocker = gxtb_rs::elastic::analytic_route_blocker;
+    let clauses: [(&str, fn(&mut GeneratedScfOptions)); 4] = [
+        ("none", |_| {}),
+        ("finite electronic temperature", |o| o.scf.electronic_kt = Some(1.0e-3)),
+        ("external field", |o| o.electric_field = Some([0.0, 0.0, 1.0e-3])),
+        ("ITERATED q-vSZP basis", |o| o.iterate_qvszp_basis_charges = true),
+    ];
+    for (marker, change) in clauses {
+        let mut restricted = closed.clone();
+        change(&mut restricted);
+        let expected = blocker(&cell, &restricted);
+        match &expected {
+            None => assert_eq!(marker, "none"),
+            Some(reason) => assert!(reason.contains(marker), "{marker}: {reason}"),
+        }
+        assert_eq!(blocker(&triplet, &restricted), expected, "open shell, {marker}");
+        let mut unrestricted = forced.clone();
+        change(&mut unrestricted);
+        assert_eq!(blocker(&cell, &unrestricted), expected, "forced unrestricted, {marker}");
     }
 }

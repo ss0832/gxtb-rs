@@ -62,7 +62,7 @@ fn the_template_config_parses_and_says_what_it_does() {
         "the template must demonstrate a HOLDOUT; a template that trains with no \
          generalization signal teaches the wrong first run"
     );
-    architecture_of(&config).expect("the template architecture must validate");
+    architecture_of(&config.model).expect("the template architecture must validate");
     // Every commented-out key in the template must be a key the schema knows,
     // or the comment is advice that does not work.
     for line in TEMPLATE_CONFIG.lines() {
@@ -163,12 +163,12 @@ fn init_writes_a_template_and_will_not_clobber_it() {
     let directory = scratch("init");
     let path = directory.join("train.toml");
     let args = vec![path.display().to_string()];
-    command_init(&args).expect("init");
+    command_init(&args, TEMPLATE_CONFIG, "train").expect("init");
     assert!(path.exists());
-    let error = command_init(&args).expect_err("must refuse").to_string();
+    let error = command_init(&args, TEMPLATE_CONFIG, "train").expect_err("must refuse").to_string();
     assert!(error.contains("--force"), "{error}");
     let forced = vec![path.display().to_string(), "--force".to_string()];
-    command_init(&forced).expect("forced init");
+    command_init(&forced, TEMPLATE_CONFIG, "train").expect("forced init");
     // And what it wrote is what the template test just validated.
     let written = std::fs::read_to_string(&path).expect("read");
     assert_eq!(written, TEMPLATE_CONFIG);
@@ -263,7 +263,8 @@ fn shifts_prints_the_per_slot_table() {
 #[test]
 fn the_usage_text_and_the_dispatcher_agree() {
     for command in [
-        "init", "train", "eval", "dataset", "export", "import", "shifts",
+        "init", "train", "init-fit", "fit", "eval", "dataset", "export", "import", "compact",
+        "shifts",
     ] {
         assert!(
             USAGE.contains(command),
@@ -284,19 +285,52 @@ fn the_usage_text_and_the_dispatcher_agree() {
     assert!(error.contains("unknown command"), "{error}");
 }
 
+/// A structure without a converged energy takes its reactions out, wherever it
+/// stands in them, and no other.
+#[test]
+fn a_failed_structure_takes_its_reactions_out() {
+    let reaction = |label: &str, terms: &[usize]| crate::nn::train::Reaction {
+        label: label.into(),
+        subset: 0,
+        terms: terms.iter().map(|&k| (k, 1)).collect(),
+        reference: 0.0,
+    };
+    let set = || TrainingSet {
+        reactions: vec![
+            reaction("a", &[0, 1]),
+            reaction("b", &[1, 2, 3]),
+            reaction("c", &[3]),
+            reaction("d", &[4, 0]),
+        ],
+        ..TrainingSet::default()
+    };
+    for (failed, left) in [
+        (&[][..], "abcd"),
+        (&[0][..], "bc"),
+        (&[3][..], "ad"),
+        (&[2, 4][..], "ac"),
+        (&[0, 3][..], ""),
+    ] {
+        let mut set = set();
+        assert_eq!(leave_out(&mut set, failed), 4 - left.len());
+        let labels: String = set.reactions.iter().map(|r| r.label.as_str()).collect();
+        assert_eq!(labels, left, "{failed:?}");
+    }
+}
+
 /// User-facing capacity overrides apply independently of the preset.
 #[test]
 fn unified_capacity_is_configurable() {
     let mut config: Config =
         toml::from_str(include_str!("../cli_template.toml")).expect("template");
     config.model.preset = Some("unified".into());
-    let base = architecture_of(&config).unwrap();
+    let base = architecture_of(&config.model).unwrap();
     assert_eq!((base.layers, base.channels, base.lmax), (4, 256, 3));
     assert_eq!(base.readout_hidden, 128);
     config.model.layers = Some(6);
     config.model.channels = Some(12);
     config.model.lmax = Some(1);
-    let changed = architecture_of(&config).unwrap();
+    let changed = architecture_of(&config.model).unwrap();
     assert_eq!((changed.layers, changed.channels, changed.lmax), (6, 12, 1));
     assert_eq!(changed.hidden_lmax, 1);
     let model = NnModel::with_species(changed, &[1, 8], 19).unwrap();
@@ -322,7 +356,7 @@ fn unified_capacity_is_configurable() {
     );
     config.model.lmax = Some(4);
     assert!(
-        architecture_of(&config)
+        architecture_of(&config.model)
             .unwrap_err()
             .to_string()
             .contains("lmax")
@@ -330,7 +364,7 @@ fn unified_capacity_is_configurable() {
     config.model.lmax = Some(0);
     config.model.layers = Some(0);
     assert!(
-        architecture_of(&config)
+        architecture_of(&config.model)
             .unwrap_err()
             .to_string()
             .contains("layers")

@@ -54,6 +54,7 @@ fn architecture() -> Architecture {
         // are between the per-atom outputs; the inactivity itself is gated in
         // `nn::model`.
         global_heads: false,
+        density_head: false,
     }
 }
 
@@ -670,6 +671,7 @@ fn wide_periodic_fused_derivatives_preserve_images_and_threads() {
         cutoff: 5.0,
         avg_neighbors: 8.0,
         global_heads: false,
+        density_head: false,
         ..Architecture::unified()
     };
     let mut model = NnModel::with_species(arch, &[1, 6], 912).unwrap();

@@ -13,6 +13,7 @@ from typing import Any
 
 import numpy as np
 import pytest
+from _ase_native import in_atomic_units
 from ase import Atoms
 from gxtb_rs import floquet_spectrum, gxtb_rs
 from gxtb_rs.gxtb_ase import Bohr, GxTB
@@ -47,8 +48,9 @@ def test_public_water_observables_and_ase_units() -> None:
     atoms = Atoms(numbers=NUMBERS, positions=POSITIONS * Bohr)
     calc = GxTB(**SCF)
     ase_result = calc.get_floquet_spectrum(0.12, 0.005, atoms, DIRECTION, phase=0.37)
+    ase_result = in_atomic_units(ase_result, raw)
     for key, value in raw.items():
-        if key in {"model", "warnings", "converged"}:
+        if key in {"model", "spin", "warnings", "converged"}:
             assert result[key] == value == ase_result[key]
         else:
             np.testing.assert_allclose(ase_result[key], value, rtol=1e-9, atol=1e-12)

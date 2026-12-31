@@ -652,7 +652,7 @@ pub trait Perturbation {
 
     /// Which kernel sectors act. Derived from the parity, because the
     /// derivation is a property of the parity and not of the perturbation:
-    /// an antisymmetric `δP` kills every `SymmetricDualPopulation` and
+    /// an antisymmetric `δP` removes every `SymmetricDualPopulation` and
     /// `SpinPopulation` term (theory §2, [`antihermitian_silent_terms`]).
     fn kernel_sectors(&self) -> KernelSectors {
         match self.parity() {
@@ -3116,8 +3116,9 @@ mod tests {
             // rests on the term being ABSENT at zero field rather than on the
             // real-symmetry argument the other twenty use — see
             // `antihermitian_silent_terms`.
-            21,
-            "the registry currently classifies 21 terms as silent; update this count \
+            // 21 → 22 with `nn_density`, a function of Mulliken populations.
+            22,
+            "the registry currently classifies 22 terms as silent; update this count \
              together with the registry, deliberately"
         );
     }

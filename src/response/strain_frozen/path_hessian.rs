@@ -93,6 +93,9 @@ pub(crate) struct ParameterPath {
     pub(crate) rates: Matrix,
     /// The second-order coefficients.
     pub(crate) curvature: SlotCurvature,
+    /// `∂f/∂c` of the features the density head reads (`nfeature × 3N`), for a
+    /// model that has one. Their own second derivatives are the caller's.
+    pub(crate) features: Option<Matrix>,
 }
 
 impl ParameterPath {
@@ -547,7 +550,7 @@ fn multipole_values(
     let geometry = context.seed().seed_route_a::<1, 1, 2>(&dirs)?;
     let density = super::jet_constant_matrix::<1, 1, 2>(context.density);
     let charges: Vec<Value> = q_atom.iter().map(|&q| Value::constant(q)).collect();
-    let moments = super::aes_moments_jet(context.seed(), inputs, &geometry, &density, &charges)?;
+    let moments = super::aes_moments_jet(context.seed(), inputs, &geometry, &density, &charges, None)?;
     Ok(Some(
         (0..context.nat)
             .map(|atom| {
@@ -591,6 +594,18 @@ fn mulliken_shell_values(context: &FrozenContext<'_>) -> Result<Vec<f64>> {
         &context.potential.reference_shell_populations,
     );
     Ok(charges.iter().map(|q| q.value()).collect())
+}
+
+/// The Mulliken atom charges: the sums of [`mulliken_shell_values`].
+pub(super) fn mulliken_atom_charges(context: &FrozenContext<'_>) -> Result<Vec<f64>> {
+    let mut charges = vec![0.0; context.nat];
+    for (value, &atom) in mulliken_shell_values(context)?
+        .into_iter()
+        .zip(&context.potential.shell_atoms)
+    {
+        charges[atom] += value;
+    }
+    Ok(charges)
 }
 
 type DriverColumn = (usize, Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>);
@@ -3778,11 +3793,24 @@ pub(crate) fn frozen_path_hessian(
         fill_intermediate_rows(&mut frame.w, &locals);
         acc.absorb_all(locals);
     }
+    // The density head: its charge potential joins the Mulliken adjoint here,
+    // its curvature needs the finished Mulliken rows of W below.
+    let head = context
+        .potential
+        .density_head
+        .as_ref()
+        .filter(|_| sectors.is_none_or(|names| names.contains(&"nn_density")));
+    if let Some(head) = head {
+        let slopes = head.evaluate(&frame.q_atom, &vec![0.0; context.nat])?;
+        for (shell, &atom) in context.potential.shell_atoms.iter().enumerate() {
+            acc.adjoint[frame.space.q_shell(shell)] += slopes.charge_potential[atom];
+        }
+    }
     // The overlap blocks: the Pulay weight and the Mulliken adjoint, and the
     // Mulliken rows of W.
     let pulay = want("overlap.pulay");
     let mut d_overlap: Option<Vec<Matrix>> = None;
-    let mulliken = MULLIKEN_SECTORS.iter().any(|name| want(name));
+    let mulliken = head.is_some() || MULLIKEN_SECTORS.iter().any(|name| want(name));
     if pulay || mulliken {
         let nao = context.nao;
         let mut adjoint_s = if pulay {
@@ -3841,6 +3869,20 @@ pub(crate) fn frozen_path_hessian(
     }
     if let Some(outer) = exchange_part {
         hessian.add_assign(&outer)?;
+    }
+    if let Some(head) = head {
+        let mut charges = Matrix::zeros(context.nat, frame.ncols);
+        for (shell, &atom) in context.potential.shell_atoms.iter().enumerate() {
+            for c in 0..frame.ncols {
+                charges[(atom, c)] += frame.w[(space.q_shell(shell), c)];
+            }
+        }
+        let still = Matrix::zeros(head.feature_count(), frame.ncols);
+        hessian.add_assign(&head.closed_shell_curvature(
+            &frame.q_atom,
+            &charges,
+            path.features.as_ref().unwrap_or(&still),
+        )?)?;
     }
     Ok(hessian)
 }
@@ -3911,6 +3953,7 @@ mod tests {
             parameters,
             rates,
             curvature: SlotCurvature::Dense(dense),
+            features: None,
         }
     }
 
@@ -4049,6 +4092,7 @@ mod tests {
                 second: vec![0.0; n],
                 raw: Matrix::zeros(n, 1),
             },
+            features: None,
         }
     }
 

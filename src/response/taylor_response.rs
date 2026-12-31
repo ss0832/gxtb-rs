@@ -741,7 +741,7 @@ pub fn taylor_response(
             stage: "mixed-direction arbitrary-order response (design §4b nuclear directions, D > 1)".to_string(),
         });
     }
-    let mut options = scf_options.clone();
+    let mut options = crate::nn::path::fitted(scf_options, molecule)?;
     options.include_derivative_buffers = false;
     let mut generated = calculator.generate_scf_state(molecule, options.clone())?;
     taylor_response_from_state(&mut generated, &options, directions, order, taylor_options)
@@ -764,7 +764,7 @@ pub fn taylor_response_along_pattern(
     order: usize,
     taylor_options: &TaylorResponseOptions,
 ) -> Result<TaylorResponse> {
-    let mut options = scf_options.clone();
+    let mut options = crate::nn::path::fitted(scf_options, molecule)?;
     options.include_derivative_buffers = true;
     let mut generated = calculator.generate_scf_state(molecule, options.clone())?;
     taylor_response_along_pattern_from_state(
@@ -800,15 +800,41 @@ pub fn taylor_response_along_pattern_from_state(
     order: usize,
     taylor_options: &TaylorResponseOptions,
 ) -> Result<TaylorResponse> {
+    taylor_response_along_line_from_state(
+        calculator,
+        molecule,
+        options,
+        generated,
+        pattern,
+        [0.0; 3],
+        order,
+        taylor_options,
+    )
+}
+
+/// [`taylor_response_along_pattern_from_state`] with the uniform electric
+/// field moving along the same variable, `F(t) = F₀ + t·field`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn taylor_response_along_line_from_state(
+    calculator: &GxtbCalculator,
+    molecule: &Molecule,
+    options: &GeneratedScfOptions,
+    generated: &mut GeneratedScfState,
+    pattern: &[[f64; 3]],
+    field: [f64; 3],
+    order: usize,
+    taylor_options: &TaylorResponseOptions,
+) -> Result<TaylorResponse> {
     if crate::solvation::cpcmx_post::requested(options) {
         let mut reference_options = options.clone();
         reference_options.solvation.as_mut().unwrap().cpcmx = None;
-        let mut response = taylor_response_along_pattern_from_state(
+        let mut response = taylor_response_along_line_from_state(
             calculator,
             molecule,
             &reference_options,
             generated,
             pattern,
+            field,
             order,
             taylor_options,
         )?;
@@ -839,7 +865,9 @@ pub fn taylor_response_along_pattern_from_state(
     }
     let table = MultiIndexTable::new(1, order)?;
     let source =
-        NuclearTaylorSource::new(calculator, molecule, options, generated, pattern, order)?;
+        NuclearTaylorSource::new(
+        calculator, molecule, options, generated, pattern, field, order,
+    )?;
     let directions = vec![PerturbationId::NuclearPattern { index: 0 }];
     let mut response = run_recursion(
         generated,
@@ -1028,6 +1056,20 @@ pub fn taylor_response_with_frozen(
     // never fires downstream — returned a plausible number under an analytic
     // label.
     admissible_directions(generated, frozen.ids())?;
+    taylor_response_with_sources(generated, options, frozen, table, taylor_options)
+}
+
+/// [`taylor_response_with_frozen`] for frozen coefficients whose directions
+/// need not be uniform fields. The caller vouches that every direction acts
+/// through its frozen Fock and metric coefficients alone.
+pub(crate) fn taylor_response_with_sources(
+    generated: &mut GeneratedScfState,
+    options: &GeneratedScfOptions,
+    frozen: &TaylorFrozen,
+    table: MultiIndexTable,
+    taylor_options: &TaylorResponseOptions,
+) -> Result<TaylorResponse> {
+    admissible_state(generated)?;
     frozen
         .provenance()
         .require_analytic("arbitrary-order response frozen coefficients")?;

@@ -713,7 +713,7 @@ pub fn phonon_band_report(
     ));
     log.say(format!(
         "phonons band: Z ASR projection removed {:.3e} e (the Born-charge ASR projection: an unprojected Z would \
-         inject a fake acoustic non-analyticity)",
+         inject an artificial acoustic non-analyticity)",
         born.asr_removed()
     ));
     // Negated form so a NaN warns. A LARGE removal is not a rounding

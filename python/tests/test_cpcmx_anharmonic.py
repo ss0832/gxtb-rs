@@ -8,6 +8,7 @@ from typing import Any
 
 import numpy as np
 import pytest
+from _ase_native import in_atomic_units
 from ase import Atoms
 from gxtb_rs import gxtb_native, gxtb_rs
 from gxtb_rs.gxtb_ase import Bohr, GxTB
@@ -47,6 +48,8 @@ def test_open_shell_cpcmx_analytic_force_constants_are_public(tmp_path, capfd):
         and str(warning.message).startswith("cpcmx: PROVISIONAL PARAMETERS")
         for warning in caught
     )
+    cubic = (*cubic[:2], in_atomic_units(cubic[2], cubic[1]))
+    quartic = (*quartic[:2], in_atomic_units(quartic[2], quartic[1]))
     for family in (cubic, quartic):
         values = family[0]["values"]
         assert np.shape(values) == (2,) and np.all(np.abs(values) > 1e-6)

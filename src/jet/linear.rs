@@ -11,7 +11,7 @@
 //! genericized assembly produced them).
 //!
 //! Differentiating a Jet-valued LU factorization would be both wasteful and
-//! numerically pointless. Instead, compare Taylor coefficients on both sides.
+//! numerically uninformative. Instead, compare Taylor coefficients on both sides.
 //! Because the Jet product is the plain truncated convolution (Taylor
 //! normalization, **no binomial factors** — design §1.1, CONV-TAYLOR),
 //!
@@ -68,7 +68,7 @@
 //! matrix costs `O(n²)` and would have to answer, for itself, the bitwise
 //! question this module refuses to guess at. What `solve_with` does check is
 //! the DIMENSION, so a factorization from a differently sized problem is a
-//! typed error rather than silent nonsense.
+//! typed error rather than a wrong value without a message.
 
 use super::Jet;
 use crate::error::{GxtbError, Result};

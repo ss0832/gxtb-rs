@@ -31,6 +31,7 @@ use rayon::prelude::*;
 
 use super::*;
 use crate::nn::layers::{rows_times_weights, rows_times_weights_t, silu_derivative};
+use crate::nn::simd::mul_silu_derivative;
 
 /// The raw outputs and their forward tangents.
 #[derive(Clone, Debug)]
@@ -658,9 +659,7 @@ fn radial_hidden_derivative(
             &mut p,
             false,
         );
-        for (value, &pre) in p.iter_mut().zip(&cache.pre[index]) {
-            *value *= silu_derivative(pre);
-        }
+        mul_silu_derivative(&mut p, &cache.pre[index]);
         x = p;
     }
     x
@@ -691,9 +690,7 @@ fn mlp_rows_tangent(
             let width = layer.out_features;
             for (row, block) in p.chunks_exact_mut(width).enumerate() {
                 let pre = &cache.pre[index][(row / planes) * width..(row / planes + 1) * width];
-                for (value, &pre) in block.iter_mut().zip(pre) {
-                    *value *= silu_derivative(pre);
-                }
+                mul_silu_derivative(block, pre);
             }
         }
         x = p;
@@ -730,9 +727,7 @@ fn mlp_single_tangent(
             let mut pre = vec![0.0f64; layer.out_features];
             layer.forward(parameters, &inputs[index], &mut pre);
             for block in p.chunks_exact_mut(layer.out_features) {
-                for (value, &pre) in block.iter_mut().zip(&pre) {
-                    *value *= silu_derivative(pre);
-                }
+                mul_silu_derivative(block, &pre);
             }
         }
         x = p;
@@ -1874,9 +1869,9 @@ fn add_into(out: &mut [f64], x: &[f64]) {
 /// `coordinate::silu_second`.
 fn silu_second_derivative(x: f64) -> f64 {
     let s = if x >= 0.0 {
-        1.0 / (1.0 + (-x).exp())
+        1.0 / (1.0 + crate::nn::simd::exp(-x))
     } else {
-        let e = x.exp();
+        let e = crate::nn::simd::exp(x);
         e / (1.0 + e)
     };
     s * (1.0 - s) * (2.0 + x * (1.0 - 2.0 * s))
@@ -1949,12 +1944,7 @@ fn mlp_dual_reverse(
         let out = layer.out_features;
         for (row, block) in next.chunks_exact_mut(out).enumerate() {
             let value_row = row / planes;
-            for (slot, &p) in block
-                .iter_mut()
-                .zip(&pre[index][value_row * out..(value_row + 1) * out])
-            {
-                *slot *= silu_derivative(p);
-            }
+            mul_silu_derivative(block, &pre[index][value_row * out..(value_row + 1) * out]);
         }
         d_pre.push(dp);
         dx = next;
@@ -1979,12 +1969,7 @@ fn mlp_dual_reverse(
                 }
             }
             for (value_row, block) in g.chunks_exact_mut(out).enumerate() {
-                for (slot, &p) in block
-                    .iter_mut()
-                    .zip(&pre[index][value_row * out..(value_row + 1) * out])
-                {
-                    *slot *= silu_derivative(p);
-                }
+                mul_silu_derivative(block, &pre[index][value_row * out..(value_row + 1) * out]);
             }
         }
         if let Some(inputs) = inputs {
@@ -2243,9 +2228,7 @@ fn radial_chain(
             false,
         );
         let mut next = p.clone();
-        for (value, &pre) in next.iter_mut().zip(&cache.pre[index]) {
-            *value *= silu_derivative(pre);
-        }
+        mul_silu_derivative(&mut next, &cache.pre[index]);
         pre_prime.push(p);
         x = next;
     }
@@ -2279,12 +2262,7 @@ fn radial_value_reverse(
             grad_hidden[index] = upstream.clone();
             let width = layer.out_features;
             for (block, &row) in upstream.chunks_exact_mut(width).zip(list) {
-                for (slot, &pre) in block
-                    .iter_mut()
-                    .zip(&cache.pre[index][row * width..(row + 1) * width])
-                {
-                    *slot *= silu_derivative(pre);
-                }
+                mul_silu_derivative(block, &cache.pre[index][row * width..(row + 1) * width]);
             }
         }
         let mut grad_input = vec![0.0f64; list.len() * layer.in_features];

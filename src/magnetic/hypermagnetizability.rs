@@ -30,16 +30,15 @@ use super::field::{
 use super::giao::MagneticModel;
 use super::gradient::acp_phase_angles;
 use super::scf_complex::{
-    ComplexMatrix, ExchangeInputs, complex_onsite_fx_hadamard_add, exchange_inputs,
+    ComplexMatrix, ExchangeInputs, complex_onsite_diagonal_add, complex_onsite_fx_hadamard_add,
+    exchange_inputs,
 };
 use super::susceptibility::{
     ImaginarySector, MagneticOperators, MagnetizabilityReference, ReferenceDensities,
     UnrestrictedImaginarySector,
 };
 use crate::error::{GxtbError, Result};
-use crate::formula::fock::{
-    atom_hadamard_add, onsite_fx_symv, onsite_ri_hadamard_add, shell_hadamard_add,
-};
+use crate::formula::fock::{atom_hadamard_add, onsite_ri_hadamard_add, shell_hadamard_add};
 use crate::hessian::cpscf::{
     KernelSectors, OccVirtResponsePropagator, cpscf_analytic_kernel_apply_sectors,
     refuse_smeared_reference,
@@ -252,11 +251,14 @@ fn exchange_energy(
                 );
                 onsite_ri_hadamard_add(&mut out[degree].re, &x[degree - j].re, &ri[j], ao_shell);
                 onsite_ri_hadamard_add(&mut out[degree].im, &x[degree - j].im, &ri[j], ao_shell);
-                let diag: Vec<f64> = (0..n).map(|i| x[degree - j].re[(i, i)]).collect();
-                let symv = onsite_fx_symv(&diag, &lambda[j], ao_shell, &inputs.kernel.ao_atom);
-                for i in 0..n {
-                    out[degree].re[(i, i)] += 0.5 * symv[i];
-                }
+                complex_onsite_diagonal_add(
+                    &mut out[degree],
+                    &x[degree - j],
+                    0.5,
+                    &lambda[j],
+                    ao_shell,
+                    &inputs.kernel.ao_atom,
+                );
             }
         }
         Ok(out)
@@ -363,7 +365,7 @@ impl Direction {
     }
 }
 
-fn kernel(
+pub(super) fn kernel(
     generated: &mut GeneratedScfState,
     options: &GeneratedScfOptions,
     base: &[Matrix],
@@ -519,7 +521,7 @@ fn set_symmetric(t: &mut MagneticFourthTensor, mut indices: [usize; 4], value: f
     }
 }
 
-fn tensor_from_directions(values: &[f64]) -> MagneticFourthTensor {
+pub(super) fn tensor_from_directions(values: &[f64]) -> MagneticFourthTensor {
     let mut t = [[[[0.0; 3]; 3]; 3]; 3];
     for a in 0..3 {
         set_symmetric(&mut t, [a, a, a, a], values[a]);
@@ -548,61 +550,43 @@ fn tensor_from_directions(values: &[f64]) -> MagneticFourthTensor {
     t
 }
 
-/// Default response controls, on a converged zero-magnetic-field reference.
-pub fn hypermagnetizability(
-    generated: &mut GeneratedScfState,
-    options: &GeneratedScfOptions,
-    model: MagneticModel,
-) -> Result<Hypermagnetizability> {
-    hypermagnetizability_with_config(generated, options, model, &ResponseSolverConfig::default())
+/// The zero-field reference and the three first-order magnetic amplitudes
+/// that a higher magnetic derivative starts from.
+pub(super) struct FirstOrderReference {
+    /// One propagator per spin channel (a single one for a closed shell).
+    pub(super) props: Vec<OccVirtResponsePropagator>,
+    /// The reference density of every channel.
+    pub(super) base: Vec<Matrix>,
+    /// `K1` per channel and field axis: `U^B = i K1`.
+    pub(super) first: Vec<[Matrix; 3]>,
+    pub(super) system: ResponseSystem<f64>,
+    pub(super) reference: MagnetizabilityReference,
+    /// The pair-local Fock per channel WITHOUT the shell potential of the
+    /// dynamic-OFX `lambda(q)` chain, which belongs to the exchange energy.
+    pub(super) pair_fock: Vec<Matrix>,
+    pub(super) max_residual: f64,
+    pub(super) converged: bool,
+    pub(super) warnings: Vec<String>,
 }
 
-pub fn hypermagnetizability_with_config(
-    generated: &mut GeneratedScfState,
+/// Solve the three first-order magnetic responses on a zero-field reference.
+///
+/// # Errors
+///
+/// A state without a converged density or Fock, and whatever the solver and
+/// the operator builders refuse.
+pub(super) fn first_order_reference(
+    generated: &GeneratedScfState,
     options: &GeneratedScfOptions,
     model: MagneticModel,
     config: &ResponseSolverConfig,
-) -> Result<Hypermagnetizability> {
-    config.validate()?;
-    if generated.scc_potential.molecule.cell().is_some() {
-        return Err(GxtbError::NotImplemented {
-            feature: "pure magnetic hypermagnetizability under PBC requires a fourth-order covariant magnetic Bloch response".to_string(),
-            stage: "periodic hypermagnetizability".to_string(),
-        });
-    }
-    if options.magnetic_field.is_some() || generated.magnetic_field.is_some() {
-        return Err(GxtbError::InvalidInput(
-            "hypermagnetizability requires a zero-magnetic-field reference".into(),
-        ));
-    }
-    if !generated.scf.converged
-        || !generated.scc_converged
-        || generated
-            .unrestricted_scf
-            .as_ref()
-            .is_some_and(|s| !s.converged)
-    {
-        return Err(GxtbError::InvalidInput(
-            "hypermagnetizability requires a converged SCF and SCC reference".into(),
-        ));
-    }
-    if crate::diagnostics::flag("DIAG_UHF_OFX_TOTAL") {
-        return Err(GxtbError::InvalidInput("hypermagnetizability does not support the DIAG_UHF_OFX_TOTAL diagnostic exchange functional".into()));
-    }
-    refuse_smeared_reference(&generated.electronic_state, "hypermagnetizability")?;
-    if options.include_first_order_onsite_charge
-        && !options.include_first_order_onsite_switch_derivative
-    {
-        return Err(GxtbError::InvalidInput(
-            "hypermagnetizability requires the variational first-order onsite switch derivative"
-                .into(),
-        ));
-    }
+    what: &str,
+) -> Result<FirstOrderReference> {
     let electronic = &generated.electronic_state;
     let missing = || {
-        GxtbError::InvalidInput("hypermagnetizability needs a converged density and Fock".into())
+        GxtbError::InvalidInput(format!("{what} needs a converged density and Fock"))
     };
-    let mut warnings = vec![model.declaration().into(),"MODEL [hypermagnetizability] pure orbital B^4 response; spin-Zeeman excluded; magnetic absolute accuracy is experimental".into()];
+    let mut warnings = Vec::new();
     let mut max_residual = 0.0_f64;
     let mut converged = true;
     let (props, base, first, system, reference) = if generated.unrestricted_scf.is_some() {
@@ -636,7 +620,7 @@ pub fn hypermagnetizability_with_config(
             let response = sector.solve(
                 [&operators.phi[0][axis], &operators.phi[1][axis]],
                 Some(&operators.sigma[axis]),
-                "hypermagnetizability first B",
+                &format!("{what} first B"),
             )?;
             for (s, leg) in response.into_iter().enumerate() {
                 max_residual = max_residual.max(leg.residual);
@@ -670,7 +654,7 @@ pub fn hypermagnetizability_with_config(
             let leg = sector.solve(
                 &operators.phi[0][axis],
                 Some(&operators.sigma[axis]),
-                "hypermagnetizability first B",
+                &format!("{what} first B"),
             )?;
             max_residual = max_residual.max(leg.residual);
             converged &= leg.converged;
@@ -734,6 +718,84 @@ pub fn hypermagnetizability_with_config(
             fock.add_scaled_assign(&vsh, -1.0)?;
         }
     }
+    Ok(FirstOrderReference {
+        props,
+        base,
+        first,
+        system,
+        reference,
+        pair_fock,
+        max_residual,
+        converged,
+        warnings,
+    })
+}
+
+/// Default response controls, on a converged zero-magnetic-field reference.
+pub fn hypermagnetizability(
+    generated: &mut GeneratedScfState,
+    options: &GeneratedScfOptions,
+    model: MagneticModel,
+) -> Result<Hypermagnetizability> {
+    hypermagnetizability_with_config(generated, options, model, &ResponseSolverConfig::default())
+}
+
+pub fn hypermagnetizability_with_config(
+    generated: &mut GeneratedScfState,
+    options: &GeneratedScfOptions,
+    model: MagneticModel,
+    config: &ResponseSolverConfig,
+) -> Result<Hypermagnetizability> {
+    config.validate()?;
+    if options.magnetic_field.is_some() || generated.magnetic_field.is_some() {
+        return Err(GxtbError::InvalidInput(
+            "hypermagnetizability requires a zero-magnetic-field reference".into(),
+        ));
+    }
+    if !generated.scf.converged
+        || !generated.scc_converged
+        || generated
+            .unrestricted_scf
+            .as_ref()
+            .is_some_and(|s| !s.converged)
+    {
+        return Err(GxtbError::InvalidInput(
+            "hypermagnetizability requires a converged SCF and SCC reference".into(),
+        ));
+    }
+    if crate::diagnostics::flag("DIAG_UHF_OFX_TOTAL") {
+        return Err(GxtbError::InvalidInput("hypermagnetizability does not support the DIAG_UHF_OFX_TOTAL diagnostic exchange functional".into()));
+    }
+    refuse_smeared_reference(&generated.electronic_state, "hypermagnetizability")?;
+    if options.include_first_order_onsite_charge
+        && !options.include_first_order_onsite_switch_derivative
+    {
+        return Err(GxtbError::InvalidInput(
+            "hypermagnetizability requires the variational first-order onsite switch derivative"
+                .into(),
+        ));
+    }
+    if generated.scc_potential.molecule.cell().is_some() {
+        return super::periodic::cell_hypermagnetizability(generated, model, config);
+    }
+    let mut warnings = vec![model.declaration().into(),"MODEL [hypermagnetizability] pure orbital B^4 response; spin-Zeeman excluded; magnetic absolute accuracy is experimental".into()];
+    let mut max_residual = 0.0_f64;
+    let mut converged = true;
+    let FirstOrderReference {
+        props,
+        base,
+        first,
+        system,
+        reference,
+        pair_fock,
+        max_residual: first_residual,
+        converged: first_converged,
+        warnings: first_warnings,
+        ..
+    } = first_order_reference(generated, options, model, config, "hypermagnetizability")?;
+    max_residual = max_residual.max(first_residual);
+    converged &= first_converged;
+    warnings.extend(first_warnings);
     let mut vectors = vec![[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
     for (a, b) in [(0, 1), (0, 2), (1, 2)] {
         for sign in [1.0, -1.0, 2.0] {

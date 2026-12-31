@@ -417,7 +417,7 @@ pub struct BoundOverride {
 
 /// Build a class table with `overrides` applied, without touching the process.
 ///
-/// Pure, so the validation can be tested without poisoning a test binary's
+/// Pure, so the validation can be tested without changing a test binary's
 /// global state.
 ///
 /// # Errors

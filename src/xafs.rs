@@ -62,11 +62,22 @@
 //! limit `k_BT/(μω²)`, its zero-point value at `T = 0`, and monotonicity in
 //! `T`.
 //!
-//! For a PERIODIC cell the correct `σ²` is a `q`-integral over the phonon
-//! Brillouin zone, not a Γ-point sum, so the vibrational route REFUSES there
-//! by name (periodic EXAFS Debye-Waller factors) and `σ²` must be supplied per path. The path
-//! enumeration itself is periodic — it is the image sum the lattice code
-//! already does.
+//! In a PERIODIC cell the scatterer sits in a lattice image `n`, and the sum
+//! runs over the phonons of the Brillouin zone,
+//!
+//! ```text
+//!   σ_j² = (1/N_q) Σ_{q,ν}  ħ coth(ħω_{qν} / 2k_BT) / (2ω_{qν}) · |e_{qν}|²,
+//!   e_{qν} = Σ_α R̂_α ( e_{qν,aα}/√m_a − e_{qν,bα} e^{2πi q·n}/√m_b ),
+//! ```
+//!
+//! on the q grid of a Born–von Kármán torus ([`crystal_path_debye_waller`],
+//! from [`crate::phonon::band::phonon_grid_report`]). The three rigid
+//! translations at Γ move both atoms together and are left out exactly as in a
+//! molecule. A finite torus closes on itself: it reports the displacement of
+//! an image beyond half of its length as that of a nearer one, and it has no
+//! acoustic wave longer than itself. The first is reported per path; both
+//! vanish as the grid grows, so converge `σ²` in it. The path enumeration is
+//! the image sum the lattice code already does.
 //!
 //! # Scattering amplitudes and phases: where every number comes from
 //!
@@ -100,6 +111,7 @@ use crate::hessian::atomic_mass;
 use crate::hessian::rigid_body::{RigidBodyTreatment, harmonic_modes};
 use crate::matrix::Matrix;
 use crate::molecule::{BOHR_PER_ANGSTROM, Molecule};
+use crate::phonon::band::PhononGridReport;
 
 /// Å per bohr.
 const ANGSTROM_PER_BOHR: f64 = 1.0 / BOHR_PER_ANGSTROM;
@@ -563,28 +575,6 @@ pub struct DebyeWallerReport {
     pub warnings: Vec<String>,
 }
 
-/// The refusal a PERIODIC cell earns when it asks for `σ²` from this crate's
-/// own vibrations (periodic EXAFS Debye-Waller factors).
-///
-/// Public so that a caller which can see the refusal coming — a command line
-/// that names a periodic input and no supplied `σ²` — can raise it BEFORE it
-/// pays for an SCF and a Hessian, and raise the identical text while doing so.
-#[must_use]
-pub fn periodic_debye_waller_refusal() -> GxtbError {
-    GxtbError::NotImplemented {
-        feature: "the EXAFS Debye-Waller factor of a PERIODIC cell from the crate's own \
-                  vibrations. The mean-square RELATIVE displacement of a pair in a crystal \
-                  is an integral over the phonon Brillouin zone, sigma^2 = sum_q,nu ..., and \
-                  a Gamma-point sum over one cell is not that integral — it would converge \
-                  to it only in the limit of a large supercell, and returning it under the \
-                  same name would be a silently wrong number. Supply sigma^2 per path \
-                  instead, or use a molecular cluster"
-            .to_string(),
-        stage: "periodic EXAFS Debye-Waller factors (design §11g): the q-resolved mean-square relative displacement"
-            .to_string(),
-    }
-}
-
 /// `σ²` for every path, from the crate's own Hessian (module docs).
 ///
 /// The sum runs over the ECKART-PROJECTED genuine vibrations: a rigid
@@ -593,9 +583,8 @@ pub fn periodic_debye_waller_refusal() -> GxtbError {
 /// directions would add pure numerical noise with a `1/ω → ∞` weight.
 ///
 /// # Errors
-/// A PERIODIC cell (periodic EXAFS Debye-Waller factors: the correct `σ²` there is a `q`-integral
-/// over the Brillouin zone, not a Γ sum); a negative temperature; an
-/// imaginary frequency among the genuine modes (the geometry is not a
+/// A PERIODIC cell, whose `σ²` is a Brillouin-zone sum
+/// ([`crystal_path_debye_waller`]); a negative temperature; an imaginary frequency among the genuine modes (the geometry is not a
 /// minimum, so `⟨Q²⟩` is not defined); any dimension mismatch.
 pub fn path_debye_waller(
     molecule: &Molecule,
@@ -605,14 +594,13 @@ pub fn path_debye_waller(
     minimum_frequency_cm: f64,
 ) -> Result<DebyeWallerReport> {
     if molecule.cell().is_some() {
-        return Err(periodic_debye_waller_refusal());
+        return Err(GxtbError::InvalidInput(
+            "EXAFS Debye-Waller: a Gamma-point Hessian of one cell does not hold the \
+             displacement of a lattice image; a periodic cell takes its phonons on a q grid"
+                .to_string(),
+        ));
     }
-    if !(temperature_kelvin >= 0.0) || !temperature_kelvin.is_finite() {
-        return Err(GxtbError::InvalidInput(format!(
-            "EXAFS Debye-Waller: the temperature must be non-negative and finite, got \
-             {temperature_kelvin} K"
-        )));
-    }
+    check_temperature(temperature_kelvin)?;
     let nat = molecule.len();
     if paths.iter().any(|p| {
         p.degeneracy != 1.0
@@ -708,17 +696,7 @@ pub fn path_debye_waller(
                 projection += unit[axis]
                     * (vector[ia] * inverse_sqrt_mass[ia] - vector[ib] * inverse_sqrt_mass[ib]);
             }
-            // <Q²> in amu·bohr²: coth(ħω/2kT)/(2 ω_au · amu/mₑ).
-            let occupation = if kt > 0.0 {
-                let x = omega_au / (2.0 * kt);
-                // coth(x) via tanh, which saturates cleanly at large x.
-                1.0 / x.tanh()
-            } else {
-                1.0
-            };
-            let mean_square_q =
-                occupation / (2.0 * omega_au * crate::anharmonic::vpt2::AMU_TO_ELECTRON_MASS);
-            sigma2_bohr2 += mean_square_q * projection * projection;
+            sigma2_bohr2 += mean_square_amplitude(*omega_au, kt) * projection * projection;
         }
         sigma_squared_angstrom2.push(sigma2_bohr2 * ANGSTROM_PER_BOHR * ANGSTROM_PER_BOHR);
     }
@@ -745,6 +723,232 @@ pub fn path_debye_waller(
     })
 }
 
+fn check_temperature(temperature_kelvin: f64) -> Result<()> {
+    if !(temperature_kelvin >= 0.0) || !temperature_kelvin.is_finite() {
+        return Err(GxtbError::InvalidInput(format!(
+            "EXAFS Debye-Waller: the temperature must be non-negative and finite, got \
+             {temperature_kelvin} K"
+        )));
+    }
+    Ok(())
+}
+
+/// `⟨Q²⟩ = coth(ħω/2kT)/(2 ω_au · amu/mₑ)` in amu·bohr², for `ω` and `kT` in
+/// atomic units.
+fn mean_square_amplitude(omega_au: f64, kt: f64) -> f64 {
+    let occupation = if kt > 0.0 {
+        // coth(x) via tanh, which saturates cleanly at large x.
+        1.0 / (omega_au / (2.0 * kt)).tanh()
+    } else {
+        1.0
+    };
+    occupation / (2.0 * omega_au * crate::anharmonic::vpt2::AMU_TO_ELECTRON_MASS)
+}
+
+/// Whether an EXAFS request says where its `σ²` comes from, checked before
+/// any SCF: a periodic cell needs the q grid of its phonons or supplied
+/// values, and a q grid needs a cell and no supplied values.
+///
+/// # Errors
+/// An incomplete or contradictory request; a zero in the grid.
+pub fn check_phonon_grid(periodic: bool, supplied: bool, grid: Option<[usize; 3]>) -> Result<()> {
+    let message = match grid {
+        None if periodic && !supplied => {
+            "a periodic cell needs a phonon q grid N1 N2 N3 (--exafs-qgrid, qgrid=) for its \
+             sigma^2, a sum over the Brillouin zone that one Gamma-point Hessian does not hold; \
+             or supply sigma^2 per path"
+        }
+        Some(_) if !periodic => "a phonon q grid needs a periodic cell",
+        Some(_) if supplied => {
+            "supplied sigma^2 values leave the phonon q grid nothing to compute; give one of them"
+        }
+        Some(grid) if grid.contains(&0) => "the phonon q grid entries must be at least 1",
+        _ => return Ok(()),
+    };
+    Err(GxtbError::InvalidInput(format!("EXAFS: {message}")))
+}
+
+/// `σ²` for every path of a PERIODIC cell, from its phonons on the q grid of a
+/// Born–von Kármán torus (module docs).
+///
+/// `phonons` is the [`crate::phonon::band::phonon_grid_report`] of the same
+/// cell and geometry.
+///
+/// # Errors
+/// A molecule; a report of another cell; merged paths; a negative temperature;
+/// a path whose scatterer is the absorber itself on the torus; an imaginary
+/// frequency (the structure is not a minimum, so `⟨Q²⟩` is not defined).
+pub fn crystal_path_debye_waller(
+    molecule: &Molecule,
+    phonons: &PhononGridReport,
+    paths: &[ScatteringPath],
+    temperature_kelvin: f64,
+    minimum_frequency_cm: f64,
+) -> Result<DebyeWallerReport> {
+    let invalid = |message: String| GxtbError::InvalidInput(format!("EXAFS Debye-Waller: {message}"));
+    let Some(lattice) = molecule.cell() else {
+        return Err(invalid("a molecule has no Brillouin zone; pass its Hessian".to_string()));
+    };
+    check_temperature(temperature_kelvin)?;
+    let nat = molecule.len();
+    let grid = phonons.replication;
+    let consistent = phonons.q_points.len() == grid.iter().product::<usize>()
+        && phonons.frequencies_cm.len() == phonons.q_points.len()
+        && phonons.eigenvectors.len() == phonons.q_points.len()
+        && phonons.eigenvectors.iter().zip(&phonons.frequencies_cm).all(|(vectors, omegas)| {
+            vectors.len() == 3 * nat
+                && omegas.len() == 3 * nat
+                && vectors.iter().all(|vector| vector.len() == 3 * nat)
+        });
+    if !consistent {
+        return Err(invalid(format!(
+            "the phonon report does not hold every mode of a {nat}-atom cell on its q grid {grid:?}"
+        )));
+    }
+    let mut folded = Vec::new();
+    for path in paths {
+        if path.degeneracy != 1.0 || path.absorber >= nat || path.scatterer >= nat {
+            return Err(invalid(
+                "displacement projections require individual atom pairs; use \
+                 individual_scattering_paths"
+                    .to_string(),
+            ));
+        }
+        let on_torus = |axis: usize| path.image[axis].rem_euclid(grid[axis] as i32);
+        if path.absorber == path.scatterer && (0..3).all(|axis| on_torus(axis) == 0) {
+            return Err(invalid(format!(
+                "the image {:?} of absorber {} is the absorber itself on the {grid:?} q grid, so \
+                 their relative displacement cannot be resolved; use a larger grid",
+                path.image,
+                path.absorber + 1
+            )));
+        }
+        if (0..3).any(|axis| 2 * path.image[axis].unsigned_abs() as usize > grid[axis]) {
+            folded.push(path.distance_angstrom);
+        }
+    }
+
+    let masses: Vec<f64> = molecule
+        .atoms()
+        .iter()
+        .map(|atom| atomic_mass(atom.atomic_number))
+        .collect::<Result<_>>()?;
+    let mut log = crate::features::ReportLog::new();
+    let mut used: Vec<(usize, usize, f64)> = Vec::new();
+    let mut soft = 0usize;
+    for (q, frequencies) in phonons.frequencies_cm.iter().enumerate() {
+        let gamma = phonons.q_points[q].iter().all(|x| (x - x.round()).abs() < 1.0e-9);
+        let rigid = if gamma {
+            crate::phonon::thermo::gamma_acoustic_modes(&phonons.eigenvectors[q], &masses)?.0
+        } else {
+            Vec::new()
+        };
+        for (mode, &frequency) in frequencies.iter().enumerate() {
+            if rigid.contains(&mode) {
+                continue;
+            }
+            if !(frequency >= 0.0) {
+                return Err(invalid(format!(
+                    "an IMAGINARY phonon ({frequency:.2} cm^-1) at q = {:?}. The structure is not \
+                     a minimum, so <Q^2> of that mode is not defined",
+                    phonons.q_points[q]
+                )));
+            }
+            if frequency <= minimum_frequency_cm {
+                soft += 1;
+                continue;
+            }
+            used.push((q, mode, frequency / crate::anharmonic::vpt2::HARTREE_TO_CM));
+        }
+    }
+    if used.is_empty() {
+        return Err(invalid(format!("no phonon above {minimum_frequency_cm} cm^-1")));
+    }
+    if soft > 0 {
+        log.warn(format!(
+            "  WARNING: {soft} phonon(s) below {minimum_frequency_cm} cm^-1 were EXCLUDED from \
+             sigma^2. A soft mode carries a LARGE mean-square displacement (the weight goes as \
+             1/omega); lowering the floor raises every sigma^2 reported here"
+        ));
+    }
+    if let Some(nearest) = folded.iter().copied().reduce(f64::min) {
+        log.warn(format!(
+            "  WARNING: {} path(s) from R = {nearest:.4} A reach a lattice image beyond half of \
+             the {grid:?} torus, which moves with a nearer image there, so their sigma^2 is a \
+             lower estimate; use a larger q grid",
+            folded.len()
+        ));
+    }
+
+    let kt = crate::scf::KT_PER_KELVIN * temperature_kelvin;
+    let weight = 1.0 / phonons.q_points.len() as f64;
+    let mut sigma_squared_angstrom2 = Vec::with_capacity(paths.len());
+    for path in paths {
+        let (a, b) = (path.absorber, path.scatterer);
+        let translation = lattice.translation(path.image);
+        let delta: [f64; 3] = std::array::from_fn(|axis| {
+            molecule.atoms()[b].position[axis] + translation[axis]
+                - molecule.atoms()[a].position[axis]
+        });
+        let norm = delta.iter().map(|x| x * x).sum::<f64>().sqrt();
+        if !(norm > 0.0) {
+            return Err(invalid("a path of zero length".to_string()));
+        }
+        let mut sigma2 = 0.0_f64;
+        for &(q, mode, omega) in &used {
+            let vector = &phonons.eigenvectors[q][mode];
+            let along = |atom: usize| -> [f64; 2] {
+                std::array::from_fn(|part| {
+                    (0..3)
+                        .map(|axis| delta[axis] / norm * vector[3 * atom + axis][part])
+                        .sum::<f64>()
+                        / masses[atom].sqrt()
+                })
+            };
+            let phase = 2.0
+                * std::f64::consts::PI
+                * (0..3)
+                    .map(|axis| phonons.q_points[q][axis] * f64::from(path.image[axis]))
+                    .sum::<f64>();
+            let (sin, cos) = phase.sin_cos();
+            let (home, image) = (along(a), along(b));
+            let real = home[0] - (image[0] * cos - image[1] * sin);
+            let imaginary = home[1] - (image[0] * sin + image[1] * cos);
+            sigma2 += weight
+                * mean_square_amplitude(omega, kt)
+                * (real * real + imaginary * imaginary);
+        }
+        sigma_squared_angstrom2.push(sigma2 * ANGSTROM_PER_BOHR * ANGSTROM_PER_BOHR);
+    }
+    log.say(format!(
+        "EXAFS Debye-Waller: sigma^2 from the crate's OWN phonons ({} modes above \
+         {minimum_frequency_cm} cm^-1 on the {grid:?} q grid) at T = {temperature_kelvin} K — no \
+         fitted frequency, no correlated-Debye model, no fitted sigma^2",
+        used.len()
+    ));
+    for (path, sigma2) in paths.iter().zip(&sigma_squared_angstrom2) {
+        log.say(format!(
+            "  R = {:.4} A  image {:?}  Z = {}  sigma^2 = {:.6e} A^2",
+            path.distance_angstrom, path.image, path.element, sigma2
+        ));
+    }
+    if !phonons.converged {
+        log.warn(
+            "  WARNING: the supercell Hessian behind these phonons carries an unconverged \
+             response solve; every sigma^2 inherits that verdict"
+                .to_string(),
+        );
+    }
+    let (messages, warnings) = log.into_parts();
+    Ok(DebyeWallerReport {
+        sigma_squared_angstrom2,
+        temperature_kelvin,
+        modes_used: used.len(),
+        messages,
+        warnings,
+    })
+}
+
 // ---------------------------------------------------------------------------
 // chi(k), the R-space transform and the spectrum file
 // ---------------------------------------------------------------------------
@@ -755,6 +959,9 @@ pub fn path_debye_waller(
 pub enum DebyeWallerSource {
     /// From the crate's own analytic Hessian at a stated temperature.
     Vibrational,
+    /// From the crate's own phonons of a periodic cell at a stated
+    /// temperature.
+    Phonons,
     /// Supplied by the caller, one value for every path.
     Supplied,
 }
@@ -767,6 +974,10 @@ impl DebyeWallerSource {
             Self::Vibrational => {
                 "the crate's OWN normal modes (analytic Hessian, stated temperature, no \
                  fitted parameter)"
+            }
+            Self::Phonons => {
+                "the crate's OWN phonons on a q grid (analytic supercell Hessian, stated \
+                 temperature, no fitted parameter)"
             }
             Self::Supplied => "SUPPLIED by the caller (not computed here)",
         }
@@ -811,7 +1022,7 @@ pub struct ExafsOptions {
     /// warned about, because a soft mode carries a large displacement.
     pub minimum_frequency_cm: f64,
     /// `σ²` per path in Å², supplied by the caller. `None` computes it from
-    /// the Hessian.
+    /// the vibrations.
     pub sigma_squared_angstrom2: Option<Vec<f64>>,
 }
 
@@ -929,17 +1140,39 @@ fn exafs_axis(start: f64, end: f64, step: f64, axis: &str) -> Result<Vec<f64>> {
 /// `χ(k)` and its windowed transform (module docs).
 ///
 /// `hessian` is used only when `options.sigma_squared_angstrom2` is `None`;
-/// pass the analytic Hessian of the same geometry.
+/// pass the analytic Hessian of the same geometry. A periodic cell takes its
+/// phonons through [`exafs_spectrum_from`].
 ///
 /// # Errors
 /// A non-positive `S₀²`, mean free path, `k` step, `R` step or window; an
 /// empty `k` range; a supplied `σ²` list of the wrong length; a negative
-/// supplied `σ²`; a missing scattering table (by element, named); a periodic
-/// cell without a supplied `σ²` (periodic EXAFS Debye-Waller factors); everything the path
-/// enumeration and the Debye–Waller route refuse.
+/// supplied `σ²`; a missing scattering table (by element, named); everything
+/// the path enumeration and the Debye–Waller route refuse.
 pub fn exafs_spectrum(
     molecule: &Molecule,
     hessian: Option<&Matrix>,
+    scattering: &ScatteringData,
+    options: &ExafsOptions,
+) -> Result<ExafsSpectrum> {
+    exafs_spectrum_from(molecule, hessian.map(Vibrations::Hessian), scattering, options)
+}
+
+/// The vibrations behind a computed `σ²`.
+#[derive(Clone, Copy, Debug)]
+pub enum Vibrations<'a> {
+    /// The analytic Hessian of a molecule.
+    Hessian(&'a Matrix),
+    /// The phonons of a periodic cell on a q grid.
+    Phonons(&'a PhononGridReport),
+}
+
+/// [`exafs_spectrum`] with the vibrations of a molecule or of a periodic cell.
+///
+/// # Errors
+/// As [`exafs_spectrum`], with [`crystal_path_debye_waller`]'s for phonons.
+pub fn exafs_spectrum_from(
+    molecule: &Molecule,
+    vibrations: Option<Vibrations<'_>>,
     scattering: &ScatteringData,
     options: &ExafsOptions,
 ) -> Result<ExafsSpectrum> {
@@ -1027,22 +1260,26 @@ pub fn exafs_spectrum(
             DebyeWallerSource::Supplied
         }
         None => {
-            let hessian = hessian.ok_or_else(|| {
+            let vibrations = vibrations.ok_or_else(|| {
                 GxtbError::InvalidInput(
-                    "EXAFS: no sigma^2 was supplied and no Hessian was given, so the \
+                    "EXAFS: no sigma^2 was supplied and no Hessian or phonons were given, so the \
                      Debye-Waller factor has nowhere to come from. It is NOT defaulted to \
                      zero: sigma^2 = 0 is a real physical claim (a rigid lattice at T = 0) \
                      and would silently raise every shell amplitude"
                         .to_string(),
                 )
             })?;
-            let report = path_debye_waller(
-                molecule,
-                hessian,
-                &paths,
-                options.temperature_kelvin,
-                options.minimum_frequency_cm,
-            )?;
+            let (temperature, floor) = (options.temperature_kelvin, options.minimum_frequency_cm);
+            let (report, source) = match vibrations {
+                Vibrations::Hessian(hessian) => (
+                    path_debye_waller(molecule, hessian, &paths, temperature, floor)?,
+                    DebyeWallerSource::Vibrational,
+                ),
+                Vibrations::Phonons(phonons) => (
+                    crystal_path_debye_waller(molecule, phonons, &paths, temperature, floor)?,
+                    DebyeWallerSource::Phonons,
+                ),
+            };
             for line in &report.messages {
                 if report.warnings.contains(line) {
                     log.warn(line.clone());
@@ -1053,7 +1290,7 @@ pub fn exafs_spectrum(
             for (path, value) in paths.iter_mut().zip(&report.sigma_squared_angstrom2) {
                 path.sigma_squared_angstrom2 = Some(*value);
             }
-            DebyeWallerSource::Vibrational
+            source
         }
     };
 

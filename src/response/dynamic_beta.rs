@@ -96,7 +96,9 @@ use crate::molecule::Molecule;
 use crate::response::assembly_2np1::{
     AssemblyOptions, SolveStatus, ThirdOrderFrozen, restricted_system, third_derivative,
 };
-use crate::response::dynamic_hyperpolarizability::{field_leg_at_frequency, odd_odd_trace};
+use crate::response::dynamic_hyperpolarizability::{
+    field_leg_at_frequency_with, odd_odd_trace,
+};
 use crate::response::dynamic_polarizability::{
     DynamicPolarizabilityOptions, frequency_shift_scale, rpa_field_spectrum,
 };
@@ -303,6 +305,13 @@ pub struct DynamicBetaOptions {
     /// Positive adiabatic line width in Hartree per incident field.
     /// None selects the undamped off-resonant equations.
     pub damping: Option<f64>,
+    /// Include the time-odd exchange kernel
+    /// (`DynamicPolarizabilityOptions::time_odd_exchange`): the legs solve
+    /// with `(A−B) = Δ + K⁻`, their odd halves are `D = ω (A−B)⁻¹ Z`, and
+    /// the `2n+1` table gains the odd-sector terms of
+    /// `response::time_odd_exchange::beta_correction`. `false` (the default)
+    /// keeps the real-symmetric extension `E(Sym P)`.
+    pub time_odd_exchange: bool,
 }
 
 impl DynamicBetaOptions {
@@ -330,6 +339,7 @@ impl Default for DynamicBetaOptions {
             assembly: AssemblyOptions::default(),
             near_resonance_window: DynamicPolarizabilityOptions::default().near_resonance_window,
             damping: None,
+            time_odd_exchange: false,
         }
     }
 }
@@ -506,13 +516,8 @@ pub fn dynamic_first_hyperpolarizability(
     frequencies.validate()?;
     // Ahead of the SCF: an inadmissible request must cost nothing.
     options.validate()?;
-    if crate::solvation::cpcmx_post::requested(scf_options) {
-        crate::solvation::cpcmx_post::electric::require_undamped_static(
-            frequencies.is_static(),
-            options.damping,
-        )?;
-    }
     analytic_beta_applies(molecule, scf_options)?;
+    let scf_options = &crate::nn::path::fitted(scf_options, molecule)?;
     let mut generated = calculator.generate_scf_state(molecule, scf_options.clone())?;
     dynamic_beta_from_state(&mut generated, scf_options, frequencies, options)
 }
@@ -543,6 +548,63 @@ pub fn dynamic_beta_from_state(
         "second",
     )?;
     let post = crate::solvation::cpcmx_post::requested(options_scf);
+    if options.time_odd_exchange {
+        super::time_odd_exchange::refuse_unsupported(
+            generated,
+            "the frequency-dependent first hyperpolarizability",
+            false,
+            post,
+            options.damping,
+        )?;
+    }
+    if post
+        && crate::solvation::cpcmx_post::electric::is_driven(
+            frequencies.is_static(),
+            options.damping,
+        )
+    {
+        use crate::solvation::cpcmx_post::electric;
+        let conductor = electric::conductor_options(options_scf);
+        let mut result = dynamic_beta_from_state(generated, &conductor, frequencies, options)?;
+        let correction = electric::driven_corrections(
+            generated,
+            options_scf,
+            &[&frequencies.input],
+            options.damping,
+            &options.solver,
+        )?
+        .remove(0);
+        correction
+            .status
+            .check("post-SCF CPCM-X quasi-energy response", &options.assembly)?;
+        for (index, value) in correction.values.iter().enumerate() {
+            result.tensor[index / 9][index / 3 % 3][index % 3] += value.re;
+            if let Some(imaginary) = result.tensor_imaginary.as_mut() {
+                imaginary[index / 9][index / 3 % 3][index % 3] += value.im;
+            }
+        }
+        let values: Vec<faer::c64> = (0..correction.values.len())
+            .map(|index| {
+                faer::c64::new(
+                    result.tensor[index / 9][index / 3 % 3][index % 3],
+                    result
+                        .tensor_imaginary
+                        .map_or(0.0, |imaginary| imaginary[index / 9][index / 3 % 3][index % 3]),
+                )
+            })
+            .collect();
+        let symmetry = damped::symmetry(&values, &frequencies.leg_frequencies());
+        result.kleinman_dispersion = symmetry.dispersion;
+        result.intrinsic_asymmetry = symmetry.intrinsic;
+        result.overall_permutation_residual = symmetry.overall;
+        result.intrinsic_comparisons = symmetry.intrinsic_count;
+        result.overall_comparisons = symmetry.overall_count;
+        result.converged &= correction.status.converged;
+        result.max_cg_residual = result.max_cg_residual.max(correction.status.max_residual);
+        result.solve_count += correction.count;
+        result.warnings.push(electric::DRIVEN_NOTE.into());
+        return Ok(result);
+    }
     let equilibrium = frequencies.is_static()
         && options.damping.is_none()
         && generated
@@ -553,12 +615,6 @@ pub fn dynamic_beta_from_state(
         use crate::response::hyperpolarizability::{
             BetaOptions, static_post_scf_beta_from_state, static_thermal_beta_from_state,
         };
-        if post {
-            crate::solvation::cpcmx_post::electric::require_undamped_static(
-                frequencies.is_static(),
-                options.damping,
-            )?;
-        }
         analytic_beta_applies(&generated.scc_potential.molecule, options_scf)?;
         let static_options = BetaOptions {
             solver: options.solver,
@@ -635,6 +691,8 @@ pub fn dynamic_beta_from_state(
                 options_scf,
                 &dynamic,
             )?
+        } else if options.time_odd_exchange {
+            super::time_odd_exchange::lowest_excitation_of_state(generated, options_scf, &dynamic)?
         } else {
             let spectrum = rpa_field_spectrum(generated, options_scf, 1, &dynamic)?;
             *spectrum.omegas.first().ok_or_else(|| {
@@ -847,6 +905,14 @@ fn restricted_beta_tensor(
     let sc = overlap.mul(&propagator.orbital_coefficients)?;
     let sc_t = sc.transpose();
     let scale = frequency_shift_scale(&propagator)?;
+    let odd = if options.time_odd_exchange {
+        Some(super::time_odd_exchange::TimeOddExchange::restricted(
+            generated,
+            &propagator,
+        )?)
+    } else {
+        None
+    };
 
     let mut solve_count = 0usize;
     let mut converged = true;
@@ -855,7 +921,7 @@ fn restricted_beta_tensor(
     for omega in &plan.groups {
         let mut group_legs = Vec::with_capacity(3);
         for axis in 0..3 {
-            let (leg, report) = field_leg_at_frequency(
+            let (leg, report) = field_leg_at_frequency_with(
                 generated,
                 options_scf,
                 &propagator,
@@ -867,6 +933,7 @@ fn restricted_beta_tensor(
                 axis,
                 *omega,
                 &options.solver,
+                odd.as_ref(),
             )?;
             solve_count += 1;
             converged &= report.0;
@@ -897,15 +964,53 @@ fn restricted_beta_tensor(
         .map(|slot| {
             (0..3)
                 .map(|axis| {
-                    SignedFirstOrder::time_even(
-                        &propagator,
-                        &legs[plan.slot_group[slot]][axis].rotation,
-                        plan.slot_frequency[slot],
-                    )
+                    let rotation = &legs[plan.slot_group[slot]][axis].rotation;
+                    let omega = plan.slot_frequency[slot];
+                    match &odd {
+                        None => SignedFirstOrder::time_even(&propagator, rotation, omega),
+                        Some(odd) => Ok(SignedFirstOrder {
+                            parity: crate::response::perturbation::OperatorParity::Hermitian,
+                            omega,
+                            even: rotation.clone(),
+                            odd: odd.odd_half(omega, std::slice::from_ref(rotation))?.remove(0),
+                        }),
+                    }
                 })
                 .collect::<Result<Vec<_>>>()
         })
         .collect::<Result<Vec<_>>>()?;
+    // The odd-sector objects of every slot leg (time-odd exchange only).
+    let odd_legs: Option<Vec<Vec<super::time_odd_exchange::OddLeg>>> = match &odd {
+        None => None,
+        Some(odd) => Some(
+            (0..3)
+                .map(|slot| {
+                    (0..3)
+                        .map(|axis| {
+                            odd.leg(0, &signed[slot][axis].even, &signed[slot][axis].odd)
+                        })
+                        .collect::<Result<Vec<_>>>()
+                })
+                .collect::<Result<Vec<_>>>()?,
+        ),
+    };
+    let charge_response: Option<Vec<Vec<Vec<f64>>>> = match &odd {
+        None => None,
+        Some(odd) => Some(
+            (0..3)
+                .map(|slot| {
+                    (0..3)
+                        .map(|axis| {
+                            odd.shell_charge_response(
+                                &generated.scc_potential,
+                                &legs[plan.slot_group[slot]][axis].density,
+                            )
+                        })
+                        .collect::<Result<Vec<_>>>()
+                })
+                .collect::<Result<Vec<_>>>()?,
+        ),
+    };
     let mut tensor = [[[0.0f64; 3]; 3]; 3];
     for b in 0..3 {
         for c in 0..3 {
@@ -953,6 +1058,30 @@ fn restricted_beta_tensor(
                         &slot_legs[i].multiplier_mo,
                         &signed_j.odd,
                         &signed_k.odd,
+                    )?;
+                }
+                // The time-odd exchange: the antisymmetric halves the
+                // symmetric Fock does not see, and the charge dependence of
+                // the odd energy.
+                if let (Some(odd), Some(odd_legs), Some(charges)) =
+                    (&odd, &odd_legs, &charge_response)
+                {
+                    let slot_odd = [&odd_legs[0][a], &odd_legs[1][b], &odd_legs[2][c]];
+                    let potential = &generated.scc_potential;
+                    let base = &generated.shell_charges;
+                    let mut derivative = |slot: usize, density: &Matrix| -> Result<Matrix> {
+                        odd.kernel_charge_derivative(
+                            potential,
+                            base,
+                            &charges[slot][axes[slot]],
+                            density,
+                        )
+                    };
+                    e3 += super::time_odd_exchange::beta_correction(
+                        odd,
+                        0,
+                        slot_odd,
+                        &mut derivative,
                     )?;
                 }
                 // beta = -d^3 E / dF^3, the SAME sign convention the static
@@ -1086,6 +1215,7 @@ fn missing(what: &str) -> GxtbError {
 mod tests {
     use super::*;
     use crate::molecule::Atom;
+    use crate::response::dynamic_hyperpolarizability::field_leg_at_frequency;
     use crate::parameters::ParameterStore;
     use crate::response::dynamic_polarizability::dynamic_polarizability;
     use crate::response::hyperpolarizability::analytic_hyperpolarizability;
@@ -1197,7 +1327,7 @@ mod tests {
 
     /// The `gamma` module's fixture, verbatim — so the two oracles are
     /// measured on the same molecule and a difference between them cannot be
-    /// blamed on the input.
+    /// attributed to the input.
     fn water() -> Molecule {
         Molecule::new(
             vec![

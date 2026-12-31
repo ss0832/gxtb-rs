@@ -313,7 +313,9 @@ pub fn static_second_hyperpolarizability_with_options(
     gamma_options: &GammaOptions,
 ) -> Result<SecondHyperpolarizability> {
     analytic_second_hyperpolarizability_applies(molecule, options)?;
+    let options = &crate::nn::path::fitted(options, molecule)?;
     let mut generated = calculator.generate_scf_state(molecule, options.clone())?;
+    crate::response::degenerate_shell::warn_derivatives(&generated, "second hyperpolarizability");
     static_gamma_from_state(&mut generated, options, gamma_options)
 }
 

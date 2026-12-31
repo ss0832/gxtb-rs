@@ -214,6 +214,14 @@ pub(crate) trait DerivativeSink {
     fn contracts(&self) -> bool {
         false
     }
+
+    /// Of how many equal cells the system is made, for a sink that takes the
+    /// derivative of one of them: a builder leaves out the pairs with no
+    /// member among the first `1/cells` of the atoms. What it returns beside
+    /// the derivatives is then incomplete.
+    fn cells(&self) -> usize {
+        1
+    }
 }
 
 /// `Σ_ij adjoint[row0+i, col0+j]·block_ij` (plus the transposed half when
@@ -379,6 +387,9 @@ impl DerivativeSink for MaterializeSink {
 pub(crate) struct ContractSink {
     slots: Vec<ContractSlot>,
     record_chain_traces: bool,
+    /// `n > 1`: the adjoints and matrices repeat over `n` cells
+    /// ([`ContractSink::over_cells`]).
+    cells: Option<usize>,
 }
 
 #[derive(Debug)]
@@ -420,8 +431,45 @@ impl ContractSink {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn new() -> Self {
         Self::default()
+    }
+
+    /// A sink for a system of `cells` translated copies of the first cell,
+    /// with all indices ordered by cell and adjoints of the same symmetry.
+    ///
+    /// Every pair `(i, j)` has `cells` translated copies. Those with a member
+    /// in the first cell are kept: two of them, weighted ½, for members in
+    /// different cells, and one for members in the same cell. What the kept
+    /// pairs give to any copy of an atom belongs to the atom itself.
+    pub(crate) fn over_cells(cells: usize) -> Self {
+        Self {
+            cells: Some(cells),
+            ..Self::default()
+        }
+    }
+
+    /// The weight of every element that [`Self::over_cells`] describes. A row
+    /// of the projector overlaps is no atom pair of a symmetric matrix: the
+    /// projectors of the first cell stand for all.
+    fn keep_first_cell(&self, family: DerivativeFamily, adjoint: &mut Matrix) {
+        let cells = self.cells();
+        if cells == 1 {
+            return;
+        }
+        let (rows, columns) = (adjoint.nrows(), adjoint.ncols());
+        for row in 0..rows {
+            let first_row = row < rows / cells;
+            for column in 0..columns {
+                let first_column = column < columns / cells;
+                adjoint[(row, column)] *= match (family, first_row, first_column) {
+                    (DerivativeFamily::AcpProjector, true, _) | (_, true, true) => 1.0,
+                    (DerivativeFamily::AcpProjector, false, _) | (_, false, false) => 0.0,
+                    _ => 0.5,
+                };
+            }
+        }
     }
 
     /// Register `adjoint` for `family`: the sink will accumulate
@@ -434,9 +482,10 @@ impl ContractSink {
     pub(crate) fn register(
         &mut self,
         family: DerivativeFamily,
-        adjoint: Matrix,
+        mut adjoint: Matrix,
         components: usize,
     ) {
+        self.keep_first_cell(family, &mut adjoint);
         self.slots.push(ContractSlot {
             family,
             adjoint,
@@ -475,12 +524,22 @@ impl ContractSink {
         self,
         mut capture: Option<&mut Vec<(DerivativeFamily, Matrix)>>,
     ) -> Vec<Vec<f64>> {
+        let cells = self.cells();
         self.slots
             .into_iter()
             .map(|mut slot| {
                 slot.resolve_chains();
                 if let Some(families) = &mut capture {
                     families.push((slot.family, slot.adjoint));
+                }
+                if cells > 1 {
+                    let first = slot.output.len() / cells;
+                    for component in first..slot.output.len() {
+                        slot.output[component % first] += slot.output[component];
+                    }
+                    for component in first..slot.output.len() {
+                        slot.output[component] = slot.output[component % first];
+                    }
                 }
                 slot.output
             })
@@ -583,6 +642,10 @@ impl DerivativeSink for ContractSink {
 
     fn contracts(&self) -> bool {
         true
+    }
+
+    fn cells(&self) -> usize {
+        self.cells.unwrap_or(1)
     }
 }
 
@@ -863,5 +926,67 @@ mod tests {
                 .reserve(DerivativeFamily::MfxBocorr, 3, 3, 6)
                 .is_ok()
         );
+    }
+
+    /// A symmetric matrix over two, three and four cells of two atoms whose
+    /// elements depend on the relative cell: keeping the pairs of the first
+    /// cell gives the whole contraction, for pairs in one cell, in cells `±T`
+    /// and in a cell that is its own opposite.
+    #[test]
+    fn the_first_cell_stands_for_all() {
+        for cells in [2usize, 3, 4] {
+            let atoms = 2 * cells;
+            let number = |a: usize, b: usize, relative: usize| {
+                ((3 * a + 5 * b + 7 * relative) % 11) as f64 - 4.3
+            };
+            let periodic = |i: usize, j: usize| {
+                let forward = number(i % 2, j % 2, (j / 2 + cells - i / 2) % cells);
+                let backward = number(j % 2, i % 2, (i / 2 + cells - j / 2) % cells);
+                forward + backward
+            };
+            let mut adjoint = Matrix::zeros(atoms, atoms);
+            let mut projector = Matrix::zeros(atoms, atoms);
+            for i in 0..atoms {
+                for j in 0..atoms {
+                    adjoint[(i, j)] = periodic(i, j);
+                    projector[(i, j)] = number(i % 2, j % 2, (j / 2 + cells - i / 2) % cells);
+                }
+            }
+            let run = |mut sink: ContractSink| {
+                sink.register(DerivativeFamily::RawOverlap, adjoint.clone(), 3 * atoms);
+                sink.register(DerivativeFamily::AcpProjector, projector.clone(), 3 * atoms);
+                let first = atoms / sink.cells();
+                for i in 0..first {
+                    for j in 0..atoms {
+                        let slope = 0.3 * number(i % 2, j % 2, (j / 2 + cells - i / 2) % cells);
+                        for (atom, slope) in [(i, slope), (j, -slope)] {
+                            sink.add_element(DerivativeFamily::AcpProjector, 3 * atom, i, j, slope);
+                        }
+                        if j < i {
+                            continue;
+                        }
+                        // Antisymmetric in the pair, as a distance slope is.
+                        let slope = periodic(i, j) * 0.1 * (j as f64 % 2.0 - i as f64 % 2.0);
+                        for (atom, slope) in [(i, slope), (j, -slope)] {
+                            for (row, col) in [(i, j), (j, i)] {
+                                sink.add_element(DerivativeFamily::RawOverlap, 3 * atom + 1, row, col, slope);
+                            }
+                        }
+                        // A chain through each member.
+                        for atom in [i, j] {
+                            sink.add_element(DerivativeFamily::RawOverlap, 3 * atom + 2, i, j, periodic(i, j));
+                        }
+                    }
+                }
+                sink.finish()
+            };
+            let (whole, folded) = (run(ContractSink::new()), run(ContractSink::over_cells(cells)));
+            for (whole, folded) in whole.iter().zip(&folded) {
+                assert!(whole.iter().any(|v| v.abs() > 1.0));
+                for (a, b) in whole.iter().zip(folded) {
+                    assert!((a - b).abs() < 1.0e-12, "{cells} cells: {a} against {b}");
+                }
+            }
+        }
     }
 }

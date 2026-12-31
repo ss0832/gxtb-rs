@@ -19,7 +19,7 @@ cargo run --release --example <name> -- [args]
 
 | program | what it is for |
 |---|---|
-| `scaling_probe.rs` | design §12 (the scaling measurement gate): the scaling harness. Self-generated fixtures, a `log t = a + p log N` fit, CPU time and per-stage peak RSS, with a `nao²` derivative-buffer budget that skips a size instead of running it out of memory. `docs/development.md#performance-and-measurement-records` holds its invocations and the baseline table; `tests/scaling_smoke.rs` includes it by path so the harness itself cannot rot. |
+| `scaling_probe.rs` | design §12 (the scaling measurement gate): the scaling harness. Self-generated fixtures, a `log t = a + p log N` fit, CPU time and per-stage peak RSS, with a `nao²` derivative-buffer budget that skips a size instead of running it out of memory. `docs/development.md#performance-and-measurement-records` holds its invocations and the baseline table; `tests/scaling_smoke.rs` includes it by path so the harness itself cannot go out of date. |
 | `forces_check.rs` | Discriminates whether a residual force is a real gradient defect or a geometry that is simply not at a stationary point. Companion to `stress_bisect.rs`. |
 | `stress_bisect.rs` | Bisects a stress discrepancy across the term switches, to name the term that carries it. |
 | `sn2_ts.rs` | An SN2 transition-state walk: the smallest fixture that exercises the optimizer, the Hessian and the imaginary mode together. |

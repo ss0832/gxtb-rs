@@ -190,3 +190,98 @@ electric-dipole strength. The first allowed s₁/₂ gap is 5.30402676
 hartree, with oscillator strength 0.98818454 after averaging the four
 initial components and summing over both final components.
 
+
+## Molecular two-component attachment levels
+
+`ionic_two_component_excitations` extends the spin–orbit operator to
+molecules that contain Fr, Ra or Lr. The parent must be a doublet whose
+ion is a closed-shell singlet. The frozen ionic Fock operator is then the
+same for both spins, and the single active electron carries the whole
+spin–orbit interaction. In the Pauli-projected attachment space of the
+scalar calculation the program diagonalizes
+
+```text
+H = F ⊗ 1 − (i/2) Σ_k B^k ⊗ σ_k
+B^k_μν = Σ_l ∫ r² U_l(r) Σ_mm' A_μm(r) (Λ_k)_mm' A_νm'(r) dr
+```
+
+`U_l` is the tabulated semilocal spin–orbit radial term of each heavy atom,
+`A_μm(r)` is the angular projection of AO μ on the normalized real harmonic
+m about that nucleus, and `Λ_k` are the real antisymmetric rotation
+generators (`ℓ_k = −iΛ_k`) in the same harmonics. The angular projections
+use the analytic sphere moments of the scalar ECP projector, so displaced
+AOs on other atoms are included. Only the radial integral uses
+Gauss–Legendre quadrature, refined until every entry agrees within 10⁻¹⁰.
+The Hamiltonian is time-reversal symmetric, so every level is reported as an
+even (Kramers) multiplet with its energy, degeneracy, dominant scalar parent
+root and the Cartesian line-strength tensor from the lowest bound level.
+[Semilocal spin–orbit operator](https://doi.org/10.1021/j100322a011).
+
+```rust
+use gxtb_rs::virtual_orbitals::{IonicVirtualOptions, ionic_two_component_excitations};
+let levels = ionic_two_component_excitations(&calc, &raf, &scf, &IonicVirtualOptions::default(), 8)?;
+```
+
+The command line is `gxtb-rs excited raf.xyz --uhf 1 --ionic-two-component-excitations 8`,
+with the usual `--ionic-shells`, `--ionic-exponent`, `--ionic-ratio` and
+`--ionic-max-l` controls. Python calls
+`gxtb_native.ionic_two_component_excitations(numbers, positions, n_levels=8, uhf=1)`
+or `GxTB(uhf=1).get_ionic_two_component_excitations(atoms, n_levels=8)`; the
+ASE method reports energies in eV and line strengths in (e Å)².
+
+Numerical checks (`tests/ionic_two_component.rs`, `src/virtual_orbitals/two_component_tests.rs`):
+
+| Check | Result |
+| --- | --- |
+| Single Fr, Ra⁺ and Lr¹⁶⁺ atoms, three layers, against the separate radial (l, j) route | Levels within 3.1 × 10⁻¹⁴ Eh, oscillator strengths within 3.5 × 10⁻¹⁴, line-strength tensors within 1.2 × 10⁻¹² (e a₀)²; every degeneracy equals 2j+1 |
+| Displaced Ra potential, s–f AOs on three centres, against brute-force product quadrature of ⟨P_l χ_μ, (r×∇)_k χ_ν⟩ | Largest entry error 1.2 × 10⁻¹⁵ (largest entry 0.36) |
+| Rotation generators l = 1–4 | Harmonic Gram error below 10⁻¹³, [Λx, Λy] = −Λz and ΣΛ² = −l(l+1) |
+| RaF rotated by 0.83 rad about (1, 2, 2)/3 | Levels within 1.5 × 10⁻⁹ Eh, line-strength tensors rotate as R S Rᵀ within 2.8 × 10⁻⁹ |
+| Spin–orbit operator scaled to zero | Kramers-doubled scalar spectrum within 10⁻¹¹ Eh |
+
+### Comparison with measured lines
+
+`tests/ionic_experiment_comparison.rs` (ignored by default, run with
+`--ignored --nocapture`) prints the calculated gaps beside measured lines.
+Exponent 0.75 bohr⁻², ratio 2.5, s and p layers. All values in cm⁻¹.
+
+| System | Quantity | 6 layers | 8 layers | Experiment |
+| --- | --- | ---: | ---: | ---: |
+| Na | 3s–3p centre (scalar) | 15983.2 | 15984.7 | 16967.6 |
+| K | 4s–4p centre (scalar) | 11455.5 | 11455.3 | 13023.6 |
+| Rb | 5s–5p centre (scalar) | 10835.3 | 10834.7 | 12737.3 |
+| Cs | 6s–6p centre (scalar) | 9395.7 | 9394.8 | 11547.6 |
+| Fr | 7p₁/₂, 7p₃/₂ | 9660.0, 10819.6 | 9657.1, 10819.0 | 12237.4, 13924.0 |
+| Fr | fine-structure splitting | 1159.6 | 1161.8 | 1686.6 |
+| Ra⁺ | 7p₁/₂, 7p₃/₂ | 18738.8, 22570.8 | 18738.6, 22568.4 | 21351.2, 26208.9 |
+| Ra⁺ | fine-structure splitting | 3832.0 | 3829.8 | 4857.7 |
+
+The alkali centres use the degeneracy-weighted resonance doublet of the
+[NIST Atomic Spectra Database](https://physics.nist.gov/asd); Ra⁺ uses the
+[NIST Ra II table](https://physics.nist.gov/PhysRefData/Handbook/Tables/radiumtable6.htm).
+The gaps are converged in the diffuse basis and lie below experiment by 6 %
+(Na) rising to 21 % (Fr) and 12 % (Ra⁺). The fine-structure splittings are
+69 % (Fr) and 79 % (Ra⁺) of the measured values. A frozen one-electron
+ionic core has no core polarization or valence–core correlation, which
+raise both resonance energies and fine-structure splittings in heavy
+alkali-like systems, so the deficits are model errors of this operator and
+not quadrature or basis errors.
+
+For RaF at 4.23 bohr the two lowest bright Kramers pairs of Π parentage are
+compared with the band origins of
+[Athanasakis-Kaklamanakis et al. (arXiv:2308.14862), Table I](https://arxiv.org/abs/2308.14862):
+
+| Basis | A²Π₁/₂ | A²Π₃/₂ | Splitting |
+| --- | ---: | ---: | ---: |
+| 3 s/p layers | 12760.6 | 14223.2 | 1462.6 |
+| 6 s/p layers | 12083.8 | 13569.7 | 1485.8 |
+| 3 s/p/d layers | 11572.8 | 13061.2 | 1488.4 |
+| Experiment (T₀) | 13284.4 | 15335.7 | 2051.3 |
+
+The molecular splitting is 71–73 % of experiment, the same fraction as the
+Ra⁺ atomic deficit. The A–X band position moves away from experiment as the
+basis grows, as the Ra⁺ atomic lines do. With d layers the two dark Δ pairs
+appear at 17374 and 18480 cm⁻¹, above the measured B²Δ₃/₂ (14333) and
+B²Δ₅/₂ (15140) levels, so this model does not reproduce the observed ordering
+of the A²Π₃/₂ and B²Δ states. Calculated values are vertical orbital gaps;
+the measured values are band origins.

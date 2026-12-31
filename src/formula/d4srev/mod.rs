@@ -71,6 +71,10 @@ pub struct D4SRevParameters {
     pub a4: f64,
     pub kcn: f64,
     pub ncoord_cutoff: f64,
+    /// The interactions are summed over the images of a cell, so they fade out
+    /// before the cutoffs of those sums ([`fade::Fade`]). A molecule keeps
+    /// every pair as it is. The calculation sets this from its molecule.
+    pub periodic: bool,
 }
 
 impl Default for D4SRevParameters {
@@ -88,6 +92,7 @@ impl Default for D4SRevParameters {
             a4: 0.654,
             kcn: 16.0,
             ncoord_cutoff: 7.5,
+            periodic: false,
         }
     }
 }
@@ -272,8 +277,12 @@ pub struct D4ModelUpdate {
     pub three_body_triples: Vec<D4ThreeBodyTriple>,
 }
 
+mod atm_images;
+pub(crate) use atm_images::{PairCoefficient, atm_image_second};
+pub(crate) mod pair_images;
 mod damping_energy;
 mod dual;
+pub(crate) mod fade;
 mod model;
 mod scf_energy;
 
@@ -301,13 +310,16 @@ mod tests {
         let view = store.gxtb();
         let tables = crate::integrals::build_d4_reference_tables(&view).expect("tables");
         let frequencies = store.float_array("freq").expect("freq").to_vec();
-        let params = view.d4srev_parameters().expect("d4 params");
 
         let a = 6.2;
-        // Reduced cutoffs keep the debug-suite cost down; FD and analytic
-        // share the SAME image sets, so the gate's validity is unaffected.
-        let scf_cutoff = 30.0;
-        let triple_cutoff = 15.0;
+        // The sums of a calculation, with pairs and edges inside both fading
+        // windows. FD and analytic share the same image sets.
+        let scf_cutoff = crate::formula::D4_SCF_PAIR_CUTOFF;
+        let triple_cutoff = crate::formula::D4_ATM_TRIPLE_CUTOFF;
+        let params = D4SRevParameters {
+            periodic: true,
+            ..view.d4srev_parameters().expect("d4 params")
+        };
         let numbers = [11u8, 17u8];
         let base_positions = [[0.0, 0.0, 0.0], [2.6, 1.4, 0.9]];
         let charges = [0.3, -0.3];
@@ -396,7 +408,7 @@ mod tests {
         )
         .expect("atm analytic");
 
-        let step = 1.0e-6;
+        let step = 1.0e-4;
         for component in 0..6 {
             let (scf_plus, atm_plus) = evaluate(&[(component, step)]);
             let (scf_minus, atm_minus) = evaluate(&[(component, -step)]);
@@ -410,14 +422,14 @@ mod tests {
             }
             let fd = (scf_plus - scf_minus) / (2.0 * step);
             assert!(
-                (analytic - fd).abs() < 1.0e-7,
+                (analytic - fd).abs() < 1.0e-11,
                 "periodic D4 SCF-piece gradient mismatch at {component}: {analytic} vs {fd}"
             );
 
             // ATM piece: internal CN chain.
             let fd = (atm_plus - atm_minus) / (2.0 * step);
             assert!(
-                (atm.gradient[atom][axis] - fd).abs() < 1.0e-7,
+                (atm.gradient[atom][axis] - fd).abs() < 1.0e-11,
                 "periodic D4 ATM gradient mismatch at {component}: {} vs {fd}",
                 atm.gradient[atom][axis]
             );

@@ -239,7 +239,7 @@ and the two `Σ_{(a|bc)}` lines with `F^{(a)}_frozen` and `K[P^a]` combine into
         W^{(bc)}_UU = C( U^b f ε U^{cᴴ} + U^c f ε U^{bᴴ} + U^b f ε^c_o + f ε^c_o U^{bᴴ} + U^c f ε^b_o + f ε^b_o U^{cᴴ} )Cᴴ
     − Σ_{(a|bc)} Tr( f ε^a_o ( U^{bᴴ}U^c + U^{cᴴ}U^b ) )         [one derivative on each of Λ, C_oᴴ, C_o; CᴴSC = 1]
 
-Summing gives design §5.1 exactly. Only the `·o` columns of every `U` enter (`f` kills virtual
+Summing gives design §5.1 exactly. Only the `·o` columns of every `U` enter (`f` removes virtual
 columns; `U^{bᴴ}U^c` restricted to the oo block uses `U_oo` and `U_vo`), so the vv gauge is
 irrelevant — the assembly re-runs with `U_vv := 0` and asserts invariance. Under PBC every
 trace becomes the k-conserving trace with the −q partner rule of §5 and the `g`-weighted
@@ -890,8 +890,17 @@ is the transpose of `−⅛(stage[D] + stage^⋆[D])`. The test `kernel.rs:437-4
 
     Sym( stage^⋆[X] ) = Sym( stage[X] )   for real symmetric X,                              (15.11)
 
-i.e. the production Fock is the gradient of the production energy; the antisymmetric
-remainder (~2e-3 on water) is the ERI-pairing ambiguity and is not zero.
+i.e. the production Fock is the gradient of the production energy. The identity holds without
+the projection: every pass `h` of (15.9) is a real Hadamard factor with a symmetric kernel, a
+transposed read with a symmetric kernel, or a symmetric map of the diagonal, so
+`tr(A h(B)) = tr(h(A) B)`. With `h₁` the passes of `K1` and `P`, `h₂` that of `T1`,
+
+    stage[X] = h₁(½ S X S) + h₂(S X) S + ½ S h₁(X) S,
+    tr(A h₂(S X) S) = tr(h₂(S A) S X),     tr(A h₁(½ S X S)) = tr(½ S h₁(A) S X),
+    ⇒   stage^⋆[X] = stage[X]     for every X and every S, real or complex.                    (15.11a)
+
+`stage[P]` of a symmetric `P` is not symmetric; its antisymmetric part (~2e-3 on water) is
+removed by the closing symmetrization.
 
 **UHF as coded** (`src/integrals/potential.rs:1460-1500`, `src/hessian/cpscf_uhf.rs:89-129`):
 `nonlinear_energy_and_fock(P_tot)` contains `E^R[P_tot]` and `K[P_tot]` once; the swap adds
@@ -1009,7 +1018,8 @@ ring `Tr_spin(X_uv X_vu)`; the collinear limit and SU(2) invariance do not disti
 does, which is why the non-collinear build must be derived from one stage. The split OFX
 term 1 (`ofx_bocorr.rs:441-453`, `P̃_kl λ_kl P̃_kl`) is the same-pair shadow
 `Tr_spin(P̃_kl P̃_kl)`, consistent with (15.21) but restricted to same-l. Same-shell mixed
-branch (`u ≠ v`, same shell, `r = ri[shell]`, `fac = l(l+1)/2`):
+branch (`u ≠ v`, same shell, `r = ri[shell]`, `fac = 2l−1`,
+the diagonal's own coefficient `(2l+1) − 2`, so the shell stays invariant under rotations):
 
     Σ_{uv} X_vu · r[(fac+2) X_vu − 2 X_uv]  →  r Σ_{uv} [ (fac+2) Tr_spin(X_vu X_vu) − 2 Tr_spin(X_vu X_uv) ],   (15.22)
 
@@ -1134,12 +1144,9 @@ and the replacement. "Complex Frobenius convention": `δE = Re Σ_IJ conj(X̄_IJ
 3. `ps = sp.transpose()` (`mfx.rs:50`, assumes `Pᵀ = P`, `Sᵀ = S`). Replace by `PS = (SP)†`
    for Hermitian `P`, blockwise `(P^{στ}S) = (S P^{τσ})†`.
 4. `finalize_ktrue = −⅛(stage + stageᵀ)` (`kfock.rs:313-326`). Valid only because of (15.11)
-   on real symmetric input. Replace by (15.15): `−⅛(stage[X] + stage^⋆[X] + h.c.[X†])`, which
-   needs the trace adjoint `stage^⋆ = Mᵀ` (`kfock_stage_density_adjoint`, `kernel.rs:84-115`)
-   as well as `stage`. **Open 15.5(4).** Whether `Herm(stage^⋆[X]) = Herm(stage[X])` extends to
-   Hermitian complex `X` (which would allow the cheaper `−¼ Herm(stage[X])`) is exactly the
-   untested antisymmetric-sector identity: for `X = X_R + iX_A` it requires
-   `Anti(stage^⋆[X_A]) = Anti(stage[X_A])`, not implied by (15.11). Until measured, use (15.15).
+   on real symmetric input. Replace by (15.15), which by (15.11a) is
+   `−¼(stage[X] + (stage[X†])†)`, i.e. `−¼·2 Herm(stage[X])` for Hermitian `X`. This settles the
+   former open point 15.5(4) (`Herm(stage^⋆[X]) = Herm(stage[X])` on Hermitian complex `X`).
 5. Adjoint seed `Σ̄ = −(1/16)(P + Pᵀ)` (`kfock.rs:714-724`, from `fock_adjoint = ½P` through the
    finalize adjoint). For (15.13) in the complex Frobenius convention:
 
@@ -1451,9 +1458,14 @@ consistent with `χ` being second order and with `E^{(B)} = 0` for a real ground
 `∂_S stage[P][Σ]` = the stage with one slot at a time replaced by `Σ` (four terms), and
 `Herm(iY) = i·Anti(Y)` for real `Y`. The production shortcut of §14 ("one `S` replaced by
 `Σ^{(B)}` in the production Fock") is `−⅛ Anti(∂_S stage[Σ] + (∂_S stage[Σ])ᵀ) = −¼ Anti(∂_S stage[Σ])`;
-it equals (15.52) iff `Anti(∂_S stage^⋆[P][Σ]) = Anti(∂_S stage[P][Σ])`, the S-directional
-form of open 15.5(4). **Open 15.8(a)**: measure both on one fixture before §8.2 ships; the
-N1 translation-covariance gate does not distinguish them (both are covariant).
+it equals (15.52) because (15.11a) holds for every `S` and therefore for its derivative. This
+settles the former open point 15.8(a). It is a statement about the closing symmetrization
+alone. The transposed read inside the stage stays a plain transpose (§15.5 item 7): conjugating
+it changes the sign of the on-site exchange of the imaginary part, 14.6 % of `K_x[iA]` on
+water, and no gate on a real density, on Hermiticity or on the gauge origin sees that. The
+permutation symmetry of the integrals of real functions does,
+`(mk|ln) = S(mn;kl) + S(ml;kn) − S(mk;ln)` with `S(mn;kl) = ½[(mk|ln) + (ml|kn)]` the image of a
+symmetric density (`magnetic/scf_complex/exchange_tests.rs`).
 
 **Second order at fixed P.** With `𝓗_S` the real Hessian of `E_hol` in the slot matrices on
 real `S` (`E_hol` real there) and `δS = iΣ`:
@@ -1794,14 +1806,11 @@ gauge covariance).
 
 (d) **Sign/transpose of the anti-Hermitian exchange kernel** (§15.5 item 16, (15.32); §15.8
 Open (a)). The operator projected in the imaginary CPSCF must be `K₁[A]ᵀ` (trace gradient),
-not `K₁[A]`; they differ by a sign when `K₁[A]` is antisymmetric. And the S-directional
-first-order Fock (15.52) uses `stage + stage^⋆`, the production shortcut `stage + stageᵀ`;
-equal only under the untested `Anti(∂_S stage^⋆[Σ]) = Anti(∂_S stage[Σ])`. Both must be
-measured on one fixture before §8.2 / §8.6 step 2 ship; no real-symmetric gate sees them.
+not `K₁[A]`; they differ by a sign when `K₁[A]` is antisymmetric. The production shortcut
+`stage + stageᵀ` for the S-directional first-order Fock (15.52) is exact, by (15.11a).
 
-(e) **`Herm(stage^⋆[X]) = Herm(stage[X])` on Hermitian complex `X`** (open 15.5(4)). Decides
-whether the cheap `−¼Herm(stage[X])` may replace (15.15) for non-collinear blocks and for the
-imaginary `K_x[δP](k)` of (16.14). Until measured, (15.15) with both `stage` and `stage^⋆`.
+(e) **`Herm(stage^⋆[X]) = Herm(stage[X])` on Hermitian complex `X`**: settled by (15.11a);
+`K_x[δP](k)` of (16.14) may use `stage` alone.
 
 (f) **BOCORR split vs unified on symmetric `P`** (open (15.20)): the dual form carries an
 extra `⅛Σκ([S,P]_bc)²`; measure `DIAG_SPLIT_KFOCK` vs unified on one converged density. The
@@ -1939,7 +1948,7 @@ Apply §5 with Hellmann–Feynman in `m_N` and response in `B` (the `(a, b)` ord
     R^{(m_β)} = [ C† F^{(m_β)} C ]_{ai}        (no `−ε_i S^{(m)}` term, by (16.35)),
     U^{(α)} = the three `B`-responses of (16.15).
 
-**Which metric term (16.35) kills, and which it does not.** The general mixed assembly of §5
+**Which metric term (16.35) removes, and which it does not.** The general mixed assembly of §5
 carries two metric terms, `Tr(F^{(a)} P^{S,(b)})` and `−Tr(S^{(a)}_eff W^{S,(b)})`. With
 `a = m_β` only the second vanishes, because it is the one proportional to `S^{(a)}`. The first
 survives and must be kept: it carries the metric half of the `B`-response density, and
@@ -2469,7 +2478,7 @@ any later, real divergence between the two.
 
 #### 17.9 Numerically stable evaluation of `Θ_mn` (the one place a naive transcription fails)
 
-The defining quotient `(f_n − f_m)/(ε_m − ε_n)` cancels catastrophically when `|Δε| ≪ kT` —
+The defining quotient `(f_n − f_m)/(ε_m − ε_n)` loses its leading digits when `|Δε| ≪ kT` —
 precisely the near-degenerate Fermi-surface pairs the whole stage exists to handle. With
 `y_n = (ε_n(k) − μ)/kT`, `y_m = (ε_m(k+q) − μ)/kT`, `Δ = y_m − y_n`:
 
@@ -2628,7 +2637,7 @@ so `∂N_σ/∂μ_τ = δ_στ D_σ` with `D_σ := Σ_n Θ^σ_n` (§17.4's (17.8
     η_NN = η_SS = ¼(1/D_α + 1/D_β),        η_NS = ¼(1/D_α − 1/D_β).                (18.10)
 
 **At the independent-particle level the spin hardness is the charge hardness.** That is a true
-statement about that level of theory and a useless deliverable for item 66: it would ship a
+statement about that level of theory and not a sufficient deliverable for item 66: it would ship a
 charge hardness under a spin label, which is precisely what
 `conceptual::spin_conceptual_descriptors`'s deferral text warned against. Everything that makes
 `η_SS ≠ η_NN` lives in the OFF-DIAGONAL of `H`, i.e. in the kernel `K^στ` — which is why the design notes
@@ -3311,7 +3320,7 @@ the `oo` part not — `R_oo⁻ᵀ = 1 + h𝒲^b_oo`), and
   (A+B)^b_can[V] = (A+B)^b_trans[V] + [ℛ̇, (A+B)]V.                                     (20.14)
 ```
 
-The `oo` sign is load-bearing and treacherous: a plain `−𝒲^b·V`
+The `oo` sign is load-bearing and easy to get wrong: a plain `−𝒲^b·V`
 product gets it backwards; that error contracts to ~0 with `Z`
 (`ω^b` stays exact to 10 digits) but breaks the symmetry-decoupled
 pairs of the amplitude response at O(1e-2) — found by the spike's
@@ -3528,9 +3537,28 @@ the biorthogonal root normalisation, (20.14) for `T^σ`, and the `V₋` half of
 its amplitude variation `½[V₊^bV₊ᵀ + … + V₋^bV₋ᵀ + …]`, with `(V₊^b, V₋^b)`
 moved to the transported gauge spin by spin (`rpa_to_transport_gauge`).
 
-What remains refused on the excited-state track: triplet higher roots (the
-triplet amplitude responses are CG-only) and periodic cells (§20.6's three
-Γ blockers).
+**(d) Triplet higher roots and degenerate orbitals.** The triplet operators
+enter the same MINRES responses, so every isolated triplet root has a Hessian.
+The paired RPA response is solved in the transported gauge itself. It then
+contains no `1/(ε_p − ε_q)`, and a degenerate pair of occupied or virtual
+orbitals (NH₃, planar CH₃) needs no special case.
+
+**(e) Periodic cells.** At the Γ point of a cell the frozen geometry terms come
+from the frozen ground-state functional `E[P; R]`, which carries the lattice
+images, the Ewald sums and the reciprocal terms in every sector. Along the
+density path
+
+```text
+  P(t) = P + t D + t² Y/(2m),     Y = T + 2Z_s,
+  m d²E/dt²|₀ = c_ω + ⟨Y, F⟩,     c_ω = m ⟨D, K[D]⟩,                                      (20.16)
+```
+
+with `m = 2` for a singlet, `1` for per-spin directions and `½` for a triplet on
+the split `(P/2, P/2)` with direction `(+D, −D)`, one evaluation gives the
+gradient `ω_a = ∂_a(m ∂²_t E − ⟨W, S⟩)`, and its second geometry derivatives give
+the frozen pair legs (20.5). The remaining first-order objects of §20.6 are
+those of the periodic frozen kernel. A k mesh is the Γ point of its
+Born–von Kármán supercell.
 
 #### 20.7 Gates (assert-not-symmetrize throughout)
 
@@ -3665,9 +3693,48 @@ makes `F^{(ab)}` and `F^{(a)}_P` those of the full SCF energy.
 
 Closed shell: `3N + 1` first-order solves per Hessian (against `3N +
 3N(3N+1)/2` for the pairwise route) plus one order-3 frozen-Jet evaluation
-per coordinate pair — the same frozen cost as before. Open shell: the
-pairwise route stays until the unrestricted 2n+1 assembly accepts mixed
-tuples (the open-shell frozen-kernel engine).
+per coordinate pair — the same frozen cost as before. Open shells
+use the same assembly with two spin channels. At finite electronic temperature the
+extra leg is the adjoint of the isothermal response, and one solve again serves
+every coordinate pair.
+
+#### 21.6 The strength of the free energy as a variable
+
+Put the whole term into the SCF at strength `s`,
+
+```text
+  E(s; x) = min_P { E_c(P; x) + s ΔG(q[P]; x) } ,                              (21.4)
+```
+
+with `x` any set of nuclear coordinates and external fields and `E_c` the conductor
+energy. Hellmann–Feynman at `s = 0` gives `∂E/∂s = ΔG(q[P_c]; x)`, so
+
+```text
+  E_post(x) = E(0; x) + ∂E/∂s |_{s=0} ,                                        (21.5)
+```
+
+for every `x`, and every `x`-derivative of `E_post` is the same combination of that
+derivative of `E(s; x)`. The derivatives of the self-consistent model are analytic at
+each `s`. The code takes the one remaining derivative by central differences at
+`s = ±0.02` and `±0.01` with the leading error removed, and refuses a slope that
+changes by more than a thousandth on refinement. It uses this route where the
+second-order charge response of the reference has no closed form here: spinors, ROKS
+and MRSF, magnetic fields, and the polar and Raman tensors of thermal and
+open-shell references. Under oscillating fields the same argument holds for the
+quasi-energy, with `ΔG` averaged over a period.
+
+#### 21.7 The dipole moment
+
+`ΔG` is not stationary in the density, so the moment of the total energy is not the
+moment of the conductor density:
+
+```text
+  μ_a = −dE_post/dF_a = μ_a[P_c] − Σ_A v_A dq_A/dF_a .                  (21.6)
+```
+
+The polar tensor is its geometry derivative and carries `d²q/dF dR`, evaluated from
+the Taylor coefficients of the energy along `R + t(u ± e)`.
+
 
 ### 23. The periodic first hyperpolarizability `β(F, F, F)` on the Bloch `k` stack — the covariant `i∂_k` leg and its closed-form `k·p` Sternheimer (serves design §13 row "β" under PBC, periodic β; built on §4, §8, §12 and the periodic electric-field response field operator)
 
@@ -3947,13 +4014,12 @@ Contracted with the velocity-type amplitude `q_n`,
     q_n·ΔG ∝ −⟨D q_n | Λ^g⟩ = −ω_n ⟨p_n | Λ^g⟩        if and only if  D q_n = ω_n p_n ,                   (22.2c)
 
 which is the RPA equation `(A − B)(X − Y) = ω(X + Y)` of this crate: `response::rpa` builds
-`A − B = Δε` (its `include_antisym_exchange` is TDA-only), so the velocity and length vectors
+`A − B = Δε` unless `include_antisym_exchange` is set, so the velocity and length vectors
 of an RPA state are related by the bare denominators. Two consequences: (i) the covariant
 property gradient is the KERNEL-FREE one — adding `K_x^{anti}[A^S]` to `G` would need the same
 kernel inside the RPA's `A − B` to be cancelled by (22.2c), and with `A − B = Δε` it leaves an
 exchange-sized residual (measured: part of the 4.4e-2 above); should `response::rpa` ever
-carry the anti-Hermitian kernel of §8.2, `G` must carry it too — the two readings must be one
-(Open 15.8(a) restated for the residue); (ii) for TDA (`q = p = X`, `AX = ωX` with the
+carry the anti-Hermitian kernel of §8.2, `G` must carry it too — the two readings must be one; (ii) for TDA (`q = p = X`, `AX = ωX` with the
 SYMMETRIC-sector `A`) no such identity holds and the residue is not covariant — the
 London-orbital analogue of the known fact that CIS/TDA rotatory strengths are not
 origin-independent with London orbitals while RPA ones are. Finally
@@ -3981,9 +4047,9 @@ differ by `½(ε_a − ε_i)Σ_ai` — a term proportional to the RPA diagonal. 
 pair-defined, so N1 cannot tell them apart. The identity that can is the static sum rule
 `Σ_n |q_n·V|²/ω_n = V·Ũ^B` over the full RPA manifold, with `V` the same vector on both sides:
 it holds with the CPSCF's own `V` (it is the spectral form of `(A − B)⁻¹`) provided the RPA
-`A − B` and the imaginary-sector operator `D + K̃_anti` are one operator — which is theory's open
-15.8(a) in another guise (`rpa.rs`'s `A − B` exchange versus `Im F_x(S, iA)`). That gate is
-the London-orbital ECD sum-rule gate and its outcome, whichever way it falls, is a measurement of 15.8(a).
+`A − B` and the imaginary-sector operator `D + K̃_anti` are one operator. With the exchange kept
+in `A − B` they are: `rpa.rs` and `Im F_x(S, iA)` apply the same kernel (§15.8). That gate is
+the London-orbital ECD sum-rule gate.
 
 **Original single-kernel prototype.** The construction
 (22.1)–(22.2) was built (`magnetic::ecd::london`, test-only) and its structural gates pass at
@@ -4140,7 +4206,7 @@ moment to the imaginary part of the transition derivative. The direct
 electric derivative contracts with \(D\), and the zero-field electric
 moment contracts with \(Z\). Use the complete projector of a degenerate
 band in both Faraday terms.
-[Seth, Ziegler, and Autschbach](https://doi.org/10.1063/1.2772849)
+[Seth and Ziegler](https://doi.org/10.1063/1.2772849)
 derive magnetically perturbed TD response. The spectral decomposition follows
 [Seth et al. for the A term](https://doi.org/10.1063/1.2933550) and
 [Seth et al. for the B term](https://doi.org/10.1063/1.2901967).
@@ -4339,7 +4405,7 @@ as converged, exactly as `ε∞` "converges to its dense-`k` limit in this numbe
 
 **The corrected gate.** Gate 4 asserts (23.15) — `|β^{sym} − β^{HF} − Δ| ≤ 1e-7·|β|` component
 by component with `Δ` built from the legs alone — on `[3,1,1]` and `[2,2,2]`, asserts the
-residue is NON-vacuous there (so the identity is tested where it bites), asserts it vanishes
+residue is NON-vacuous there (so the identity is tested where it matters), asserts it vanishes
 on the diagonal to `1e-12`, and keeps the two arms the old gate had (the routes agree to
 `6e-6` with the covariant pieces dropped; the symmetric tensor is Kleinman symmetric to
 machine precision).
@@ -6113,6 +6179,9 @@ Daleckii–Krein formula per `k` with the complex eigenvectors
 global — and back-folds `dP(T) = Σ_k w_k Re[e^{−ik·T} dP(k)]` into the
 block-circulant supercell matrix, exactly as the filling does.
 
+An unrestricted mesh carries one such map per spin channel, with its own level
+and its own level shift; the channels meet in the Focks only.
+
 #### 29.11 Divide and conquer: residual minimization
 
 The DC density `P_DC(H) = Σ_α w_α ⊙ P_α(H_α)` weights subsystem fillings
@@ -6670,7 +6739,7 @@ the images of each `κ`). No displacement solve.
    `analytic_raman_tensor_unrestricted` returns the Γ-torus tensor, equal
    to the FD of the Γ-grid `α^cell` corrected by (30.13).
 
-### 31. Mixed-reference spin-flip TDA on a ROKS triplet (MRSF-g-xTB) — the ROKS reference, the spin-flip kernel read as a four-index object, the union configuration space of the two references and its pairing block, the analytic gradient and Hessian (serves the MRSF rows `roks-reference`, `mrsf`, `mrsf-gradient`, `mrsf-hessian`; molecules only; written before the code, reviewed)
+### 31. Mixed-reference spin-flip TDA on a ROKS triplet (MRSF-g-xTB) — the ROKS reference, the spin-flip kernel read as a four-index object, the union configuration space of the two references and its pairing block, the analytic gradient and Hessian (serves the MRSF rows `roks-reference`, `mrsf`, `mrsf-gradient`, `mrsf-hessian`; written before the code, reviewed)
 
 Status: 31.1–31.7 derived; every formula marked **[toy]**
 was checked against a brute-force determinant CI (exact fermion algebra, C = {0,1},
@@ -6680,9 +6749,11 @@ of real ERIs is deliberately broken, so the index orientation of every formula i
 fixed). Sections 31.8–31.12 are the design of the gradient, the Hessian and the
 tooling; the decisions of 31.D are the maintainers'.
 
-Scope: molecules; a ROKS triplet reference with exactly two open shells; TDA;
-energy, analytic gradient, analytic Hessian of every MRSF state. Refused by name:
-cells, solvation, NN shifts, DC, RPA, `n_O ≠ 2`, quintets.
+Scope: a ROKS triplet reference with exactly two open shells; TDA; energy,
+analytic gradient, analytic Hessian of every MRSF state, for molecules (also in an
+electric field and in ALPB or CPCM-X) and Γ-point cells. Refused by name: k meshes,
+NN shifts, DC, RPA, `kT > 0`, `n_O ≠ 2`, quintets. The ROKS reference has a wider
+scope (31.2a, 31.2b, 31.10a).
 
 ---
 
@@ -6745,20 +6816,19 @@ density-independent — audited term by term); `F^σ = ∂E/∂P^σ`, `F̃^σ = 
   puts energy and forces on it) and the harmonic frequencies (`--roks-hessian`). It is
   the same Hamiltonian as the default spin-unrestricted g-xTB under a spin-restricted
   constraint — not a reparametrization — so the spin polarization of the UHF is lost and
-  `E_ROKS ≥ E_UHF`. ROKS response properties (field derivatives) are out of scope; an
-  applied field is refused by name.
+  `E_ROKS ≥ E_UHF`. A static electric field is a one-electron term of the functional,
+  and the dipole moment, static polarizability and polar tensors follow from the same
+  response as the Hessian (31.10a).
 
 #### 31.2a The ROKS reference in a Γ-point cell, with NN shifts, in a solvent, and at `kT > 0` (added)
 
-The reference is widened beyond the scope line above; MRSF itself (31.3–) is not.
+The reference is widened here; 31.2b adds the momentum mesh and the stress.
 
 **Γ-point cells.** The Born–von Kármán supercell at Γ is a real problem of the
 same shape: `S`, `H0` and the Focks are the Γ-folded band matrices, every orbital is
 real, and the Γ SCF already runs through the molecular driver (§29.7). 31.2 applies
 verbatim, with the periodic UCPHF kernel (Γ needs nothing extra, §29.3). A
-`k`-point run is refused by name. There, one spatial set shared by two spins is a
-set of complex Bloch orbitals per `k` with a shared filling, which is not derived
-here. Divide and conquer is out of scope.
+`k`-point run is 31.2b. Divide and conquer is out of scope.
 
 **NN shifts and solvation need nothing new.** `E[P^α, P^β]` is the production
 unrestricted functional as the SCF builds it: with an installed NN model its
@@ -6768,7 +6838,9 @@ variant, the default) are density-dependent terms of it. 31.2 applies verbatim, 
 CPCM-X `charge.alpb` channel and the shifted parameters. The CPCM-X `post-scf` mode
 is not part of the variational functional. As for UHF, it is evaluated once at the
 converged density, so a ROKS run in that mode minimizes the gas-phase-plus-`scf`
-functional and adds the post-SCF term at the ROKS density. The model-reproduces-UHF
+functional and adds the post-SCF term `ΔG(q)` at the ROKS density. Its nuclear
+derivative is `∂ΔG/∂R + Σ (∂ΔG/∂q) dq/dR`, with `dq/dR` from the first-order ROKS
+densities of 31.10. The model-reproduces-UHF
 check of the implementation guards all of this: the ROKS model must return the UHF
 energy at the UHF densities to 1e-8 relative before it is used.
 
@@ -6793,9 +6865,19 @@ spatial set `C` (all `n` orbitals) and per-spin occupations `f^σ ∈ [0,1]ⁿ` 
   Every pair whose occupations differ in either spin is non-redundant, which on a
   smeared reference is generically every pair. Pairs equal in both spins carry
   zero gradient and zero one-electron curvature and are left out.
-- Stationarity is both conditions at once. The implementation alternates: the
-  Fermi filling of the current diagonals (damped when the occupation change grows),
-  then an SOSCF step at fixed `f` (31.2's exact action). It stops when `max |g|`
+- Stationarity is both conditions at once. The implementation first alternates the
+  Fermi filling of the current diagonals with an SOSCF step at fixed `f`. It then
+  takes joint Newton steps. The unknowns are the rotations `t_pq` and level shifts
+  `η^σ_p`, with `δf^σ_p = −w²(η^σ_p − η̄^σ)`, `w² = f(1 − f)/kT` and `η̄^σ` the
+  `w²`-weighted mean, which conserves each `N^σ`. The second variation in these
+  unknowns is
+
+      δ²A = ⟨t, H_f t⟩ + 2⟨t, G δf⟩ + ⟨δf, (𝒦 + w⁻²) δf⟩,
+
+  and in terms of `η` the entropy part is `Σ w²(η − η̄)²`, so nothing divides by the
+  small `w²` of an almost full or empty level. A trust-region conjugate gradient in
+  the metric `diag(H_f) ⊕ w²` solves it. A step that raises `A` beyond roundoff, or a
+  direction of negative curvature, ends at the trust radius. It stops when `max |g|`
   and `max |Δf|` are both below the tolerance.
 - `kT → 0`: `f^σ` tends to the aufbau filling of the diagonals, which for the
   high-spin reference is `n^α = 1` on `C∪O` and `n^β = 1` on `C`; `A → E` of 31.2.
@@ -6808,6 +6890,31 @@ differences of `E(t)`; the occupations reproduce themselves at convergence;
 `kT → 0` against the integer ROKS; `A_UHF ≤ A_ROKS` reported (UHF relaxes one
 more constraint). The same Hessian and model gates run with NN shifts, with ALPB,
 and with CPCM-X (`scf`).
+
+#### 31.2b The ROKS reference on a momentum mesh, and its stress (added)
+
+A Γ-centred `N₁×N₂×N₃` mesh is the Γ point of the Born–von Kármán torus of
+`N = N₁N₂N₃` primitive cells, where every matrix is real. The torus orbitals span the
+Bloch orbitals of all mesh points, and one spatial set shared by both spins on the
+torus is one shared set of Bloch orbitals per `k`. So 31.2 and 31.2a apply to the
+torus, and energies, gradients and Hessians are divided by `N`.
+
+The minimization must stay in the translation-invariant densities. With the
+translations `T` acting on the AO indices, `[P^σ, T] = 0` at the start, and the exact
+gradient keeps it. Roundoff in a soft direction does not. Each rotation generator and
+the effective Fock are therefore projected, `X → (1/N) Σ_T TᵀXT`, before they are
+used. The reported translation defect is
+`max |P^σ_{(T+T')μ, T'ν} − P^σ_{Tμ, 0ν}|`, and a value above 1e-6 is an error.
+
+**Stress.** `σ = (1/V) dA/dε` at fixed `N^σ`. Under a homogeneous strain the orbitals
+follow as `C(ε) = C(1 − ½CᵀS^{(ε)}C)e^{K(ε)}`. The stationarity argument of 31.9 then
+gives the explicit strain derivative of the unrestricted functional at the ROKS spin
+densities minus `⟨W, S^{(ε)}⟩`, with the `W` of the gradient.
+
+**Hessian.** The second derivative is that of displacements repeated in every cell.
+The right-hand side `g^{(b)}` and the response `κ^b` are translation invariant, so the
+linear equations are solved on the projected space. A soft mode that breaks the
+translation symmetry cannot enter.
 
 #### 31.3 The spin-flip kernel and its four-index reading
 
@@ -7133,6 +7240,31 @@ MINRES — the TD Hessian's solver; `A − ω` is indefinite there above the low
   two ROKS routes; the frame at its expansion point against `K_SF`; asymmetry and the
   translational sum rule.
 
+#### 31.10a Thermal ROKS Hessian, environments and electric response (added)
+
+**`kT > 0`.** The first-order response has rotations and occupation changes. With
+`P^{σ(b)} = C(Δ^b f^σ + f^σΔ^{bᵀ} + f^{σ(b)})Cᵀ` the response equation is the second
+variation of 31.2a on `(κ^b, η^b)` against `−(g^{(b)}, h^{(b)})`, where `h^{(b)}` is
+the first-order diagonal `F̃^{σ[b]}_pp` at fixed orbitals and occupations. The
+assembly of 31.10 holds with `f^σ + f^{σ(b)}` in `P^{(b)}` and `W^{(b)}`, and the
+result is the Hessian of the free energy.
+
+**Field, ALPB, CPCM-X.** They are density-dependent or one-electron terms of the
+functional, so they enter through `F^{σ(b)}`, `𝒦` and the frozen Hessian `L`. The
+ROKS and MRSF Hessians use the same contributions as the unrestricted one. The
+post-SCF CPCM-X term is outside the functional. Its Hessian is the slope of the
+self-consistent one in the strength of the free energy (§21.6).
+
+**Electric response.** A field `F` changes the Fock matrices by the g-xTB dipole
+operator `D_γ` (Mulliken charges times positions plus atomic dipoles), the same for
+both spins. The three legs `P^{(γ)}` solve the same equations with `F^{σ(γ)} = −D_γ`
+and no overlap derivative. Then
+
+    μ_γ = −dA/dF_γ,   α_{γδ} = ⟨D_γ, P^{(δ)}⟩,
+    dμ_γ/dR_b = ∂μ_γ/∂R_b|_P + ⟨D_γ, P^{(b)}⟩.
+
+The spinor reference uses the same three formulas with its total density.
+
 **Design as written before the code** (kept for the review record):
 
 Mirrors theory §20 (closed-shell TDA Hessian) on the ROKS reference:
@@ -7218,7 +7350,7 @@ O→O state is a `Θ` eigenstate, so inside one sector both references' contribu
 add to `√2·a`), 31.6, 31.9's one-body part. Fixed: point 1 (31.3), 3 (31.7), 5
 (31.9), 6 (31.13); added: 2 and 4 (31.13). Citation: the review reports a
 peer-reviewed version (J. Chem. Phys. 165, 104101, 2026) of the Chakraborty et al.
-preprint; not verified here — the equation numbers above are those of preprint v2 and
+preprint, doi:10.1063/5.0340840; not verified here — the equation numbers above are those of preprint v2 and
 are to be checked against the published version when it is at hand (it is not
 available here); every citation of an equation number in this section is to v2. Future
 option (review point 7, not verified here): a 2026 preprint adds the missing C→V
@@ -7292,8 +7424,7 @@ density is exactly its odd half `C(D | −Dᵀ)Cᵀ` (33.18), and `K_TD` annihil
 convention of `α(ω)`, `β(ω)`, `γ(ω)` and the magneto-optical response (33.7.4), now written as a property of one functional
 instead of a kernel. The other choice, `K_anti = −2K₁` (15.32) on the collinear side, would turn
 The magneto-optical response into `D = ω(Δ + K_anti)⁻¹Z` with a solve in its odd sector, and would change the collinear UHF
-`α(ω)` the `ζ = 0` gate is stated against (`include_antisym_exchange` is TDA-only; `response::rpa`
-refuses it): four shipped dynamic properties and a second exchange Hamiltonian in the dynamic
+`α(ω)` the `ζ = 0` gate is stated against (`response::rpa` holds `A − B = Δ` by default): four shipped dynamic properties and a second exchange Hamiltonian in the dynamic
 response.
 
 (b) **The convention must govern the reference, not only the response kernel.** the magneto-optical response carries `λ` as
@@ -7540,7 +7671,7 @@ On a spin-diagonal imaginary antisymmetric perturbation `X = iA` (`A` real, `A�
 which is (15.32) without the `K₁` shorthand (`K₁[D] := −⅛(stage[D] + stage^⋆[D])ᵀ`, the Frobenius
 gradient of `response::kernel`; (32.19) `= 2iK₁[A]ᵀ = −2iK₁[A]` when `K₁[A]` is antisymmetric). It
 does not vanish in general — it is the anti-Hermitian exchange `K_anti` of the static magnetic sector
-(design §8.2, open 15.8(a)) — and its effect on the oracle is what gate 7 measures. Under `E_TD` the same
+(design §8.2) — and its effect on the oracle is what gate 7 measures. Under `E_TD` the same
 perturbation meets `Π_s(iA) = 0` first.
 
 The magneto-optical response (§33.7) in the conventions §32 shares. Both sections define
@@ -7688,7 +7819,7 @@ Im F_x(S, iA)` the anti-Hermitian exchange kernel (`imaginary_sector_exchange_ke
 | Λ=0 | `⟨P^{(BF)}, g[iA^B, P^F]⟩` (4) | pair-local 0 (one imaginary leg); exchange `λ`-chain `(∂K_x^{anti}[A]/∂λ)(∂λ/∂q) q[P^F]`, imaginary antisymmetric | small, yes |
 | Λ=0 | `⟨P^{(BB)}, K[P^{(FF)}]⟩` | the full Hermitian kernel | Yes |
 | Λ=0 | `⟨P^{(B_αF_γ)}, K[P^{(B_βF_δ)}]⟩` (2 pairings) | `K` on an imaginary antisymmetric density = `iK_x^{anti}` only (the charge/spin/`λ` sectors are silent, §8.2) | Yes |
-| constraint | `−Tr(W^{(FF)} S^{(BB)})` | the field second-order energy-weighted density against the phased `S^{(BB)}`; `S^{(BF)} = S^{(FF)} = 0` kill the rest | Yes |
+| constraint | `−Tr(W^{(FF)} S^{(BB)})` | the field second-order energy-weighted density against the phased `S^{(BB)}`; `S^{(BF)} = S^{(FF)} = 0` remove the rest | Yes |
 | constraint | `S^{(B)}` inside `T^{(BF)}`, `T^{(BB)}` | the normalizations of the second-order occupied blocks, below | Yes |
 
 Two remarks the table forces. (i) The `(BF|BF)` pairing and the `(BB|FF)` pairing must give the
@@ -7698,8 +7829,7 @@ interchange of (33.1), and it is what makes `P^{(BF)}` NON-optional: an assembly
 against the other one. (ii) Every `λ`-chain entry is a derivative of the anti-Hermitian
 exchange kernel with respect to the OFX `λ`, which no production kernel publishes; on a
 parameter set with the OFX `λ` frozen they vanish, and the first implementation should measure
-their size (evaluate `K_x^{anti}` at `λ ± δλ`) before building them, exactly as §15.8(a) was
-measured before being believed.
+their size (evaluate `K_x^{anti}` at `λ ± δλ`) before building them.
 
 #### 33.3 The mixed pair `U^{(BF)}`: normalization with `S^{(B)}` present and `S^{(F)}` absent
 
@@ -7737,7 +7867,7 @@ antisymmetric part (an orthogonal occupied-occupied rotation). For `X = iY` with
 (anti-Hermitian sector), `X + X^H = iY - iY^T = 2i Anti(Y)`: the constraint fixes the
 Antisymmetric part of `Y` and the free gauge is the symmetric part. The constrained and the free
 halves swap. That is the whole of the difference, and it is why `U^{(BF)}_oo = -1/2 T^{(BF)}_oo`
-written with a complex `T` is true but useless: the production objects are the real `U~` and the
+written with a complex `T` is true but does not apply here: the production objects are the real `U~` and the
 real `T~`, and in those variables the rule reads `Anti(U~_oo) = -1/2 T~_oo`, not
 `U~_oo = -1/2 T~_oo`.
 
@@ -7828,7 +7958,7 @@ implementation must therefore carry explicitly rather than inherit:
 
 1. **The metric terms do not pair up.** In §3.3's fixed-projector RHS the two metric
    contributions enter as `s^a U^b_{.o} eps_o + s^b U^a_{.o} eps_o` and `s^a eps^b_o + s^b eps^a_o`
-   — a symmetric pair in `(a,b)`. Here `s^F = 0` kills one member of each pair outright, so the
+   — a symmetric pair in `(a,b)`. Here `s^F = 0` removes one member of each pair outright, so the
    surviving `Sigma`-terms are single, and their sign cannot be fixed by appealing to the
    symmetry of the pair; it comes from `Sigma~^T = -Sigma~` alone.
 2. **The left-hand operator is the ANTI-Hermitian one.** The solve is `D + K~_anti` — the same
@@ -8303,7 +8433,7 @@ channel's own (`f = 1`, its `X, Y, Z, D`, its `𝔉^x` with the coupled kernel o
 
 The dynamic response of this crate carries no anti-Hermitian exchange (`A − B = Δ`, the frozen
 default of THEORY.md §2, the same for `α(ω)`, `β(ω)`, `γ(ω)`); the static magnetic sector's `K_anti`
-(design §8.2, theory open 15.8(a)) is a different Hamiltonian for the antisymmetric sector, and
+(design §8.2) is left out of it, a different choice for the antisymmetric sector, and
 MOKE — a dynamic property built on the Casida legs — inherits the TD one. Under that convention
 (33.24) is exact and needs no CG; under a Hamiltonian with `K_anti` the odd sector would carry
 `K_anti[𝒜]` on the left and the odd `g` terms on the right, and (33.18) would be

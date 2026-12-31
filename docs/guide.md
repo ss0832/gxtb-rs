@@ -342,7 +342,7 @@ resp["polarizability"], np.asarray(resp["dp_dfield"]).shape
 
 `hyper_raman` assembles all 27 field orders per requested coordinate; restrict
 `coordinates` unless you need all 3N. `response_derivatives` withholds `dp_dr`
-(with the reason in `messages`) for open shells and under an NN model.
+(with the reason in `messages`) for open shells.
 
 ### A molecule in a magnetic field
 
@@ -501,7 +501,7 @@ rows of the periodic Hessian are analytic (check `provenance` in the report);
 supplied basis charges or a nonzero H0-anisotropy override fall back to
 central differences of the analytic frozen-density gradient rows for AES, ACP
 and H0 anisotropy, labelled `FiniteDifference`. The supercell represents the commensurate q grid without
-interpolation. These calls accept closed-shell periodic input only. An imaginary mode is refused by `phonon_thermodynamics` (pass
+interpolation. These calls accept periodic input only, closed or open shell. An imaginary mode is refused by `phonon_thermodynamics` (pass
 `imaginary="exclude"` to exclude it by name) and by `static_dielectric`,
 because neither quantity exists for an unstable structure. `phonon_band`
 refuses naive interpolation: the Gonze-Lee split is always used, and a
@@ -676,7 +676,29 @@ This distinction matters — read it before trusting a number:
 - **Reproduces the official g-xTB.** Molecular ground-state
   single points (energy, Mulliken charges, dipole) match the reference
   program to ~1e-7 Hartree with the default settings. This is the only part
-  with an external ground truth.
+  with an external ground truth. Two default steps can move an open-shell
+  state away from the one the reference program reaches. (1) Settling a
+  degenerate shell reaches a lower state for some molecules (measured on the
+  `validation/oracle` structures: NdCl3 -0.129 Eh, FmCl3 -3.1e-3 Eh, PmCl3,
+  DyCl3, HoCl3 about -1.5e-3 Eh, CuCl2 -6.4e-4 Eh, PrCl3 and the benzene
+  cation about -6e-5 Eh); `--keep-degenerate-state`
+  (`keep_degenerate_state=True`) keeps the SCF's own state, which matches the
+  reference program within 2e-7 Eh for these. (2) Where the default mixer
+  does not converge, the SCF is retried with a direct minimiser and a
+  `RESULT MAY DIFFER FROM THE REFERENCE PROGRAM` line is printed.
+- **Saddles of the SCF.** A converged SCF can sit on a saddle of the energy
+  in the orbital rotations, and the reference program stops on the same
+  saddles. For molecules with a d- or f-block element the lowest eigenvalue
+  of the electronic Hessian is computed and a saddle is reported with a
+  `RESULT LIKELY WRONG` line on the energy and on every derivative; the
+  state is kept, so the energy is still the reference program's. In the 487
+  official records, 17 of the 158 with such an element were saddles, none of
+  the 44 with main-group metals only, and one of the 285 organic ones (the
+  benzene cation). `--saddle-check all|off` (`saddle_check=`) widens or
+  switches off the probe; `--descend-saddle` (`descend_saddle=True`) takes the
+  lower state. Periodic Gamma cells are always probed (one SCF from a turned
+  start) and descended. Not checked: linear cells, k-point stacks, smeared
+  references and runs in a field.
 - **Analytic extensions on the molecular ground state (internally validated).**
   The analytic gradient, analytic relaxed Hessian, and their derived
   quantities are checked against finite differences of the (oracle-matching)
@@ -746,7 +768,7 @@ that rule has reached.
 | `γ` (second hyperpolarizability) | analytic, 9 solves | — | refused |
 | cubic force constants | analytic | analytic | displaced Hessians |
 | quartic force constants, hyper-Raman | analytic | analytic | refused |
-| elastic constants `C_IJ` | — | — | analytic (the `2n+1` form over six strain CPHF solves); the stress difference is the cross gate and the open-shell route |
+| elastic constants `C_IJ` | — | — | analytic (the `2n+1` form over six strain CPHF solves); the stress difference is the cross gate. Open-shell cells take the analytic route too, clamped-ion and relaxed-ion, since v0.6.0 |
 | TOEC, FOEC | — | — | strain differences of the analytic stress |
 | phonons `D(q)` | — | — | analytic (DFPT and the BvK supercell) |
 | `ε∞`, Born charges | — | — | analytic (d/dk) |
@@ -880,8 +902,8 @@ for validation.
 | --- | --- | --- |
 | Ground-state and periodic calculations | The default molecular g-xTB model, analytic Cartesian gradients and Hessians, harmonic modes, and periodic calculations through the Rust, CLI, Python and ASE interfaces. Periodic tests include full and reduced periodicity, tilted cells, large-cell Ewald sums and commensurate finite-q nuclear and electron–phonon response for tested collinear references. Christoffel velocities include the initial stress in the supported clamped-ion and relaxed-ion paths. | The proposed fixed-fragment and switching EEQ-BC modes and a change to the default charge initialization are deferred. The verified finite-q cases use a wave vector commensurate with the Born–von Kármán torus. Electric-field derivatives of electrostriction and higher proper piezoelectric coefficients retain the documented finite-difference paths. [Periodic methods](periodic.md) |
 | Molecular electric and vibrational response | Fixed-basis collinear molecular static and frequency-dependent response includes finite-temperature occupations, positive damping, and the specified off-resonant lossless processes. Analytic APT and nonresonant Raman support finite electronic temperature and static electric bias in the verified models. Analytic force constants, VPT2 polyads and vibronic intensities have separate numerical domains. | Iterated basis charges have a coupled static polarizability path. Their higher and nonzero-frequency response needs additional basis-charge derivatives. NN-shift geometry response, mixed high-order solvent derivatives, thermally occupied anharmonic force constants and supported analytic vibrational routes vary by method. The reported provenance identifies applicable finite differences. [Molecular response](molecular-response-numerics.md) · [Damped response](damped-nonlinear-response.md) · [Vibronic spectra](vibronic-absorption.md) |
-| Implicit solvation | CPCM-X supports the documented integer-occupation self-consistent or post-SCF optical and nuclear responses. For the post-SCF mode, targeted finite-temperature validation covers energy, analytic Cartesian gradients, and static equilibrium α, β and γ in closed-shell water and open-shell amidogen. | Post-SCF time-dependent restoration, mixed optical and nuclear higher derivatives, and convergence to the continuous cavity remain open. The finite-temperature Cartesian Hessian evidence is recorded separately below. [Solvation](solvation.md) |
-| Spin and molecular magnetism | Noncollinear GKS supplies energy, analytic Cartesian gradient and Hessian for documented molecular and periodic inputs, with fixed electron count at finite temperature, optional on-site SOC, and total-spin mixture weights where applicable. Molecular verification covers London/GIAO ECD, MCD A/B and selected nonzero Curie C, open-shell NMR shielding and full J coupling, and open-shell optical rotation and ROA. | The GKS derivatives hold the lattice fixed and apply the documented reference, SOC and stability conditions. The MCD Curie calculation uses a finite active space. The complete analytic nuclear derivative of the molecular magnetizability remains unimplemented. [Spinor model](molecular-spinor-gxtb.md) · [Magnetic response](excited-states-and-magnetism.md) |
+| Implicit solvation | Both CPCM-X modes cover energy, gradient, Hessian, dipole moment, IR and Raman intensities and static and frequency-dependent α, β and γ of closed and collinear open shells, at integer and thermal occupation, and the Hessians of spinor, ROKS and MRSF references. | Iterated basis charges have no β, γ or analytic Raman tensor. The time-odd exchange kernel excludes the post-SCF mode. Convergence to the continuous cavity remains open. [Solvation](solvation.md) |
+| Spin and molecular magnetism | Noncollinear GKS supplies energy, analytic Cartesian gradient, Hessian and stress for documented molecular and periodic inputs, with fixed electron count at finite temperature, optional on-site SOC, and total-spin mixture weights where applicable. Molecular verification covers London/GIAO ECD, MCD A/B and selected nonzero Curie C, open-shell NMR shielding and full J coupling, and open-shell optical rotation and ROA. | The GKS Cartesian derivatives hold the lattice fixed. All GKS derivatives apply the documented reference, SOC and stability conditions. The MCD Curie calculation uses a finite active space. The complete analytic nuclear derivative of the molecular magnetizability remains unimplemented. [Spinor model](molecular-spinor-gxtb.md) · [Magnetic response](excited-states-and-magnetism.md) |
 | Periodic magnetism | The periodic projected orbital magnetization and projected direct/converse NMR use the supported electronic references. Self-consistent finite magnetic flux is available at magnetic Γ for zero-temperature fixed-basis restricted and collinear unrestricted references. The open-shell solver preserves each spin population. | General magnetic k-point sampling, finite-temperature magnetic SCF, and the excluded integral interactions require separate implementation. Full periodic NMR, static magnetizability and higher magnetic susceptibility remain open. [Scope and validation](periodic.md#self-consistent-orbital-response-at-magnetic-γ) |
 | Excited states and diffuse orbitals | The frozen ionic-core model and the self-consistent augmented-space TDA/RPA model use distinct operators. The documented molecular routes include excitation energies, oscillator strengths and analytic Cartesian derivatives in their supported domains. The scalar core partition spans H–Lr. Validation includes state-character assignment, ethylene, and small closed- and open-shell molecules. | Basis convergence is system dependent. The atomic SOC extension is restricted to its stated ions and states. The scalar molecular derivatives and square-integrable diffuse basis do not supply general spin–orbit-resolved excitation surfaces or continua. [Ionic virtual orbitals](ionic-virtual-orbitals.md) · [Extended TDA/RPA](extended-excitations.md) |
 | Molecular Floquet response | Frozen and self-consistent field-periodic molecular response, quasienergies, optical harmonics and branch tracking share the same Rust solver across the published interfaces. Frozen and SCC scalar surfaces have analytic nuclear gradients and Hessians in their documented models, with independently reconverged water and H₂ checks. | The dense SCC Hessian requires a restricted singlet, monochromatic time-reversal-symmetric solution and at most 256 combined response variables. Crystal Floquet and general strong-field continuum physics remain outside the supported model. [Floquet methods](floquet-validation.md) |
@@ -926,16 +948,24 @@ failures, skips, and artifact checks. See the [testing policy](testing.md)
 for the release procedure and the method pages above for physical
 reference comparisons.
 
-The retained SCF snapshots come from earlier releases. In verification of
-the 0.5.0 calculation changes, two of five cases matched those snapshots
-within the existing tolerance and none matched bit for bit. Rebuilding the
-0.4.10 source reproduced all five within tolerance and three bit for bit.
-In an independent check of the cobaltocene stationary state, the maximum
-alpha and beta occupation-density differences obtained by rediagonalizing
-the physical Fock matrices were 3.35 × 10⁻⁶ and 3.87 × 10⁻⁶ in the updated
-calculation. The corresponding earlier values were 2.78 × 10⁻⁴ and
-4.92 × 10⁻⁴. The stored snapshots and comparison tolerances remain in
-place. Archived GXNN checkpoint reproducibility is described separately
+The SCF snapshots of closed-shell water, a water crystal and cobaltocene were
+taken again for 0.6.0-alpha.5. The files they replace came from 0.4.x, and
+0.5.0 changed the convergence path. The atomic charges had moved by
+6 × 10⁻¹⁰, 5 × 10⁻¹⁰ and 4.4 × 10⁻⁵ e. In each case the earlier file was the
+less converged one. An SCF with thresholds of 10⁻¹¹ gives water charges
+9.7 × 10⁻¹⁰ e from the earlier file and 3.3 × 10⁻¹⁰ e from the present default
+(8.2 and 3.6 × 10⁻¹⁰ e in the crystal). For cobaltocene the largest asymmetry
+of F P S was 9.2 × 10⁻⁶ and is now 5.9 × 10⁻⁷, and an SCF restarted from the
+earlier state ends in the present one. The snapshots with the other mixer and
+with k points still agree within 10⁻¹⁰, so the energy expression is the same.
+`tests/bitparity_snapshots.rs` repeats these checks; its tolerance is
+unchanged.
+
+The default open-shell SCF of cobaltocene ends in the solution of the
+reference program (3 × 10⁻⁷ Eh from its energy). A lower solution exists: the
+second-order mixer `adiis-cdiis-soscf` finds it 0.27 Eh below.
+
+Archived GXNN checkpoint reproducibility is described separately
 in the [NN-xTB guide](nn-xtb.md).
 
 ## Known numerical test failures

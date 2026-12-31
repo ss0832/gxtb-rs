@@ -57,7 +57,7 @@ and H (−1.52, 1.04, 0.17). The finite magnetic field comparison solves
 the complex SCF at each signed field in the Cartesian and mixed stencils.
 Magnetic steps are 1.6, 0.8, 0.4 and 0.2 Gaussian atomic units. The two smallest
 steps give the Richardson reference. The largest absolute discrepancy
-at the finite electric field is 2.919e−13 in atomic units.
+at the finite electric field is 2.901e−13 in atomic units.
 
 ## Distorted-structure energy oracle
 
@@ -76,8 +76,8 @@ comparison**, not failed gxtb-rs predictions and not passes. Each JSON records
 the reason. Do not substitute unconverged energies or loosen a tolerance to
 turn unavailable references into results.
 
-The energy gate compares 167 references at the unchanged 1e-6 Eh bar. 164
-rows are same-state comparisons and agree. The other three are reported in
+The energy gate compares 167 references at the unchanged 1e-6 Eh bar. 165
+rows are same-state comparisons and agree. The other two are reported in
 their own sections of the test output (decision 2026-09-27), not dropped:
 
 * **Official state ambiguous** — `B020_C2H4_twist90`. The official program
@@ -88,11 +88,21 @@ their own sections of the test output (decision 2026-09-27), not dropped:
   165 of 170 rows give the same result at 1, 2 and 4 threads). The row must
   match one of the observed official states at the same 1e-6 Eh bar; gxtb-rs
   matches the second to 5.5e-8 Eh.
-* **Different SCF solutions** — `A094_PuF6`, `A098_CfCl3` (open-shell f
-  systems with near-degenerate configurations). The two programs converge to
-  different UHF solutions of the same charge and multiplicity; the test prints
-  both energies side by side and requires convergence, and scores neither as
-  agreement nor as disagreement.
+* **Different SCF solutions** — `A094_PuF6` (an open-shell f system with
+  near-degenerate configurations). The two programs converge to different
+  UHF solutions of the same charge and multiplicity; the test prints both
+  energies side by side and requires convergence, and scores neither as
+  agreement nor as disagreement. `A098_CfCl3` was listed here too: its
+  default SCF does not converge, and since the retry with a direct minimiser
+  also runs with the degenerate shell kept, it reaches the reference
+  program's state (4.9e-8 Eh) and is scored with the others.
+
+The comparison runs with `settle_degenerate_shell = false`
+(`--keep-degenerate-state`), so it compares the state each program's SCF
+reaches. With the default settling, some open-shell rows reach a lower state
+than the reference program (NdCl3 -0.129 Eh, FmCl3 -3.1e-3 Eh, PmCl3, DyCl3,
+HoCl3 about -1.5e-3 Eh, CuCl2 -6.4e-4 Eh, PrCl3 and the benzene cation about
+-6e-5 Eh); with it kept, those rows agree within 2e-7 Eh.
 
 ### Layout
 
@@ -288,6 +298,13 @@ not as optimized reference geometries. Where the official program's output
 was recorded, a `<name>.engrad` (energy and Cartesian gradient) sits next to
 the `<name>.xyz`.
 
+`uranium_tetrachloride` (triplet) converges slowly: with the degenerate
+shell kept, the default mixer does not converge in 500 cycles; the retry
+with a direct minimiser reaches -3.6e-5 Eh against the official energy, the
+default mixer given 3000 cycles -3.0e-5 Eh, and a tightly converged direct
+minimisation a state 9.2e-3 Eh lower. Which of these is the official
+solution has not been settled.
+
 The original small set of non-water inputs:
 
 - `phosphine.xyz`: PH3, trigonal pyramidal
@@ -295,7 +312,14 @@ The original small set of non-water inputs:
 - `methane.xyz`: CH4, tetrahedral
 - `ethane.xyz`: C2H6, staggered
 - `benzene.xyz`: C6H6, near-planar aromatic ring
-- `ferrocene.xyz`: Fe(C5H5)2, transition-metal sandwich complex
+- `ferrocene.xyz`: Fe(C5H5)2, transition-metal sandwich complex. The
+  geometry is compressed (C-H 0.529 Å, Fe-C 1.18 Å; it looks like a unit
+  conversion applied twice), and its `.engrad` holds the official energy at
+  that same geometry. The SCF has several solutions there: the default
+  state of gxtb-rs lies 0.49 Eh below the official one (-1629.9777 against
+  -1629.4902 Eh), and whether gxtb-rs reaches the official solution has not
+  been checked. The ferrocene of the official records at a normal geometry
+  (`official-v2.0.1`, `om29_ferrocene`) agrees within 2.7e-7 Eh.
 - `cucl.xyz`: neutral CuCl diatomic
 - `uranium_hexafluoride.xyz`: neutral UF6 octahedral
 

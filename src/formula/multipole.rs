@@ -9,6 +9,8 @@ use crate::periodic::ewald::{EwaldSummationT, ReciprocalPhase};
 use crate::periodic::{Lattice, LatticeImage};
 use crate::profiler;
 
+pub(crate) mod lattice_tensors;
+
 // ---------------------------------------------------------------------------
 // `f64 ∘ f64` hoists (design §1.2, the `LhsOps` rule; the periodic Jet seed)
 // ---------------------------------------------------------------------------
@@ -1179,104 +1181,109 @@ pub fn aes_atomic_multipole_energy_gradient_periodic(
 ) -> Result<Vec<[f64; 3]>> {
     validate_atomic_multipoles(positions.len(), multipoles)?;
     let nat = positions.len();
-    let mut gradient = vec![[0.0; 3]; nat];
     let qmu_sign = aes_qmu_sign();
-
-    // Short range: damped pair gradient minus the bare LR form.
     let sr_cutoff = aes_periodic_sr_cutoff();
     let images = crate::periodic::lattice_translations_within(
         cell,
         sr_cutoff,
         crate::periodic::neighbors::pair_margin_positions(cell, positions),
     )?;
-    for image in &images {
-        let t = image.translation;
-        for i in 0..nat {
-            for j in i..nat {
-                if i == j {
-                    // Self-image terms move rigidly: zero gradient per term.
-                    continue;
-                }
-                let rvec = [
-                    positions[i][0] - positions[j][0] + t[0],
-                    positions[i][1] - positions[j][1] + t[1],
-                    positions[i][2] - positions[j][2] + t[2],
-                ];
-                let r = (rvec[0] * rvec[0] + rvec[1] * rvec[1] + rvec[2] * rvec[2]).sqrt();
-                if r <= 1.0e-12 || r > sr_cutoff {
-                    continue;
-                }
-                let r0 = multipoles
-                    .pair_radii
-                    .as_ref()
-                    .and_then(|radii| radii.get(i * nat + j))
-                    .copied()
-                    .unwrap_or_else(|| multipoles.radii[i] + multipoles.radii[j]);
-                let pair = aes_pair_atomic_energy_gradient(i, j, rvec, r0, multipoles);
-                let hessian = bare_field_gradient(rvec, r);
-                let third = bare_field_hessian(rvec, r);
-                // Inside the switch window: s·∂D/∂r⃗ + D·s′(r)·r⃗/r, with
-                // D = E_damped − E_bare the switched pair difference.
-                let switch = aes_sr_switch_with_derivative(r, sr_cutoff).map(|(s, ds)| {
-                    let bare_energy = aes_lr_pair_energy_form(
-                        i,
-                        j,
-                        bare_field(rvec, r),
-                        hessian,
-                        multipoles,
-                        qmu_sign,
-                    );
-                    (s, ds * (pair.energy - bare_energy) / r)
-                });
-                for axis in 0..3 {
-                    let mut g_axis = [0.0; 3];
-                    let mut h_axis = [[0.0; 3]; 3];
-                    for a in 0..3 {
-                        g_axis[a] = hessian[a][axis];
-                        for b in 0..3 {
-                            h_axis[a][b] = third[a][b][axis];
-                        }
-                    }
-                    let bare = aes_lr_pair_energy_form(i, j, g_axis, h_axis, multipoles, qmu_sign);
-                    let difference = pair.d_rvec[axis] - bare;
-                    let value = match switch {
-                        None => difference,
-                        Some((s, radial)) => s * difference + radial * rvec[axis],
-                    };
-                    gradient[i][axis] += value;
-                    gradient[j][axis] -= value;
+    let ewald = crate::periodic::EwaldSummation::new(cell, nat, 1.0e-10)?;
+    let pairs = map_atom_pairs(nat, |i, j| {
+        let mut value = [0.0; 3];
+        if i == j {
+            // The images of an atom move with it.
+            return value;
+        }
+        let separation = std::array::from_fn(|c| positions[i][c] - positions[j][c]);
+        for image in &images {
+            let rvec: [f64; 3] = std::array::from_fn(|c| separation[c] + image.translation[c]);
+            if let Some(term) =
+                aes_sr_pair_force_term(i, j, rvec, nat, multipoles, qmu_sign, sr_cutoff)
+            {
+                for (sum, term) in value.iter_mut().zip(term) {
+                    *sum += term;
                 }
             }
         }
-    }
-
-    // Long range: Ewald derivative kernels through the same energy form.
-    let ewald = crate::periodic::EwaldSummation::new(cell, nat, 1.0e-10)?;
-    for i in 0..nat {
-        for j in (i + 1)..nat {
-            let displacement = [
-                positions[i][0] - positions[j][0],
-                positions[i][1] - positions[j][1],
-                positions[i][2] - positions[j][2],
-            ];
-            let hessian = ewald.field_gradient_kernel(displacement, false);
-            let third = ewald.field_hessian_kernel(displacement, false);
-            for axis in 0..3 {
-                let mut g_axis = [0.0; 3];
-                let mut h_axis = [[0.0; 3]; 3];
-                for a in 0..3 {
-                    g_axis[a] = hessian[a][axis];
-                    for b in 0..3 {
-                        h_axis[a][b] = third[a][b][axis];
-                    }
-                }
-                let value = aes_lr_pair_energy_form(i, j, g_axis, h_axis, multipoles, qmu_sign);
-                gradient[i][axis] += value;
-                gradient[j][axis] -= value;
-            }
+        // Long range: the Ewald derivative kernels through the bare form.
+        let kernels = ewald.field_derivatives(separation, false, true);
+        let long_range = aes_lr_pair_force(i, j, kernels.gradient, kernels.hessian, multipoles, qmu_sign);
+        for (sum, term) in value.iter_mut().zip(long_range) {
+            *sum += term;
+        }
+        value
+    });
+    let mut gradient = vec![[0.0; 3]; nat];
+    for ((i, j), value) in pairs {
+        for axis in 0..3 {
+            gradient[i][axis] += value[axis];
+            gradient[j][axis] -= value[axis];
         }
     }
     Ok(gradient)
+}
+
+/// `f` of every atom pair `i ≤ j`, in row order.
+fn map_atom_pairs<R: Send>(
+    nat: usize,
+    f: impl Fn(usize, usize) -> R + Sync,
+) -> Vec<((usize, usize), R)> {
+    use rayon::prelude::*;
+    let pairs: Vec<(usize, usize)> = (0..nat)
+        .flat_map(|i| (i..nat).map(move |j| (i, j)))
+        .collect();
+    pairs
+        .into_par_iter()
+        .map(|(i, j)| ((i, j), f(i, j)))
+        .collect()
+}
+
+/// `∂/∂R_i` of the bare long-range pair energy, from the second and third
+/// derivatives of its potential.
+fn aes_lr_pair_force(
+    i: usize,
+    j: usize,
+    hessian: [[f64; 3]; 3],
+    third: [[[f64; 3]; 3]; 3],
+    multipoles: &AesAtomicMultipoles,
+    qmu_sign: f64,
+) -> [f64; 3] {
+    std::array::from_fn(|axis| {
+        let g_axis = std::array::from_fn(|a| hessian[a][axis]);
+        let h_axis = std::array::from_fn(|a| std::array::from_fn(|b| third[a][b][axis]));
+        aes_lr_pair_energy_form(i, j, g_axis, h_axis, multipoles, qmu_sign)
+    })
+}
+
+/// The derivative of the switched short-range pair energy, damped minus bare,
+/// by the image separation `rvec`: `s ∂D/∂r⃗ + D s′(r) r⃗/r`. `None` outside
+/// the cutoff.
+fn aes_sr_pair_force_term(
+    i: usize,
+    j: usize,
+    rvec: [f64; 3],
+    nat: usize,
+    multipoles: &AesAtomicMultipoles,
+    qmu_sign: f64,
+    cutoff: f64,
+) -> Option<[f64; 3]> {
+    let r = dot(rvec, rvec).sqrt();
+    if r <= 1.0e-12 || r > cutoff {
+        return None;
+    }
+    let r0 = pair_reference_radius(multipoles, i, j, nat);
+    let pair = aes_pair_atomic_energy_gradient(i, j, rvec, r0, multipoles);
+    let hessian = bare_field_gradient(rvec, r);
+    let bare = aes_lr_pair_force(i, j, hessian, bare_field_hessian(rvec, r), multipoles, qmu_sign);
+    let difference: [f64; 3] = std::array::from_fn(|axis| pair.d_rvec[axis] - bare[axis]);
+    let Some((s, ds)) = aes_sr_switch_with_derivative(r, cutoff) else {
+        return Some(difference);
+    };
+    let bare_energy =
+        aes_lr_pair_energy_form(i, j, bare_field(rvec, r), hessian, multipoles, qmu_sign);
+    let radial = ds * (pair.energy - bare_energy) / r;
+    Some(std::array::from_fn(|axis| s * difference[axis] + radial * rvec[axis]))
 }
 
 /// SHORT-RANGE interaction virial of the periodic AES multipole electrostatics
@@ -1298,7 +1305,6 @@ pub fn aes_atomic_multipole_sr_stress_periodic(
 ) -> Result<[[f64; 3]; 3]> {
     validate_atomic_multipoles(positions.len(), multipoles)?;
     let nat = positions.len();
-    let mut virial = [[0.0; 3]; 3];
     let qmu_sign = aes_qmu_sign();
     let sr_cutoff = aes_periodic_sr_cutoff();
     let images = crate::periodic::lattice_translations_within(
@@ -1306,68 +1312,42 @@ pub fn aes_atomic_multipole_sr_stress_periodic(
         sr_cutoff,
         crate::periodic::neighbors::pair_margin_positions(cell, positions),
     )?;
-    for image in &images {
-        let t = image.translation;
-        for i in 0..nat {
-            for j in i..nat {
-                if i == j && image.is_home() {
-                    continue;
-                }
-                let weight = if i == j { 0.5 } else { 1.0 };
-                let rvec = [
-                    positions[i][0] - positions[j][0] + t[0],
-                    positions[i][1] - positions[j][1] + t[1],
-                    positions[i][2] - positions[j][2] + t[2],
-                ];
-                let r = (rvec[0] * rvec[0] + rvec[1] * rvec[1] + rvec[2] * rvec[2]).sqrt();
-                if r <= 1.0e-12 || r > sr_cutoff {
-                    continue;
-                }
-                let r0 = multipoles
-                    .pair_radii
-                    .as_ref()
-                    .and_then(|radii| radii.get(i * nat + j))
-                    .copied()
-                    .unwrap_or_else(|| multipoles.radii[i] + multipoles.radii[j]);
-                let pair = aes_pair_atomic_energy_gradient(i, j, rvec, r0, multipoles);
-                let hessian = bare_field_gradient(rvec, r);
-                let third = bare_field_hessian(rvec, r);
-                // The switched pair difference strains like the force does:
-                // s·∂D/∂r⃗ + D·s′(r)·r⃗/r (see the gradient above).
-                let switch = aes_sr_switch_with_derivative(r, sr_cutoff).map(|(s, ds)| {
-                    let bare_energy = aes_lr_pair_energy_form(
-                        i,
-                        j,
-                        bare_field(rvec, r),
-                        hessian,
-                        multipoles,
-                        qmu_sign,
-                    );
-                    (s, ds * (pair.energy - bare_energy) / r)
-                });
-                for alpha in 0..3 {
-                    let mut g_axis = [0.0; 3];
-                    let mut h_axis = [[0.0; 3]; 3];
-                    for a in 0..3 {
-                        g_axis[a] = hessian[a][alpha];
-                        for b in 0..3 {
-                            h_axis[a][b] = third[a][b][alpha];
-                        }
-                    }
-                    let bare = aes_lr_pair_energy_form(i, j, g_axis, h_axis, multipoles, qmu_sign);
-                    let difference = pair.d_rvec[alpha] - bare;
-                    let value = match switch {
-                        None => difference,
-                        Some((s, radial)) => s * difference + radial * rvec[alpha],
-                    };
-                    for beta in 0..3 {
-                        virial[alpha][beta] += weight * value * rvec[beta];
-                    }
+    let pairs = map_atom_pairs(nat, |i, j| {
+        let mut virial = [[0.0; 3]; 3];
+        let weight = if i == j { 0.5 } else { 1.0 };
+        for image in &images {
+            if i == j && image.is_home() {
+                continue;
+            }
+            let rvec: [f64; 3] = std::array::from_fn(|c| {
+                positions[i][c] - positions[j][c] + image.translation[c]
+            });
+            let Some(term) =
+                aes_sr_pair_force_term(i, j, rvec, nat, multipoles, qmu_sign, sr_cutoff)
+            else {
+                continue;
+            };
+            for alpha in 0..3 {
+                for beta in 0..3 {
+                    virial[alpha][beta] += weight * term[alpha] * rvec[beta];
                 }
             }
         }
+        virial
+    });
+    Ok(sum_virials(&pairs))
+}
+
+fn sum_virials(pairs: &[((usize, usize), [[f64; 3]; 3])]) -> [[f64; 3]; 3] {
+    let mut total = [[0.0; 3]; 3];
+    for (_, virial) in pairs {
+        for alpha in 0..3 {
+            for beta in 0..3 {
+                total[alpha][beta] += virial[alpha][beta];
+            }
+        }
     }
-    Ok(virial)
+    total
 }
 
 /// LONG-RANGE multipole Ewald interaction virial of the periodic AES (multipoles
@@ -1376,7 +1356,7 @@ pub fn aes_atomic_multipole_sr_stress_periodic(
 /// `E_LR = Σ_{i≤j} w · contract(field(r_ij), field_grad(r_ij), moments)` is
 /// LINEAR in the two Ewald field kernels, so `∂E_LR/∂ε_αβ = Σ w · contract(
 /// ∂field/∂ε_αβ, ∂field_grad/∂ε_αβ, moments)` — the SAME multipole contraction
-/// (`aes_lr_pair_contract`) with the kernel STRAIN derivatives
+/// (`aes_lr_pair_energy_form`) with the kernel STRAIN derivatives
 /// (`EwaldSummation::field_kernel_strain` / `field_gradient_kernel_strain`, real
 /// virial + reciprocal `∂coeff/∂ε` + `∇→iG` prefactor strain). Same-site pairs
 /// (`weight = ½`) are included; their odd `field` strain vanishes by ±T/±G
@@ -1390,54 +1370,22 @@ pub fn aes_atomic_multipole_lr_stress_periodic(
     let nat = positions.len();
     let qmu_sign = aes_qmu_sign();
     let ewald = crate::periodic::EwaldSummation::new(cell, nat, 1.0e-10)?;
-    let scales = dipole_kernel_scales(multipoles, nat);
-    let mut virial = [[0.0; 3]; 3];
-    for i in 0..nat {
-        for j in i..nat {
-            let weight = if i == j { 0.5 } else { 1.0 };
-            let displacement = [
-                positions[i][0] - positions[j][0],
-                positions[i][1] - positions[j][1],
-                positions[i][2] - positions[j][2],
-            ];
-            let dfield = ewald.field_kernel_strain(displacement, i == j);
-            let dfield_grad = ewald.field_gradient_kernel_strain(displacement, i == j);
-            for alpha in 0..3 {
-                for beta in 0..3 {
-                    let field = [
-                        dfield[0][alpha][beta],
-                        dfield[1][alpha][beta],
-                        dfield[2][alpha][beta],
-                    ];
-                    let mut hessian = [[0.0; 3]; 3];
-                    for (row, hrow) in hessian.iter_mut().enumerate() {
-                        for (col, hval) in hrow.iter_mut().enumerate() {
-                            *hval = dfield_grad[row][col][alpha][beta];
-                        }
-                    }
-                    let mut tmp = AesAtomicMultipolePotential {
-                        energy: 0.0,
-                        charge_potential: vec![0.0; nat],
-                        dipole_potential: vec![[0.0; 3]; nat],
-                        quadrupole_potential: vec![[[0.0; 3]; 3]; nat],
-                    };
-                    aes_lr_pair_contract(
-                        i,
-                        j,
-                        field,
-                        hessian,
-                        multipoles,
-                        [scales[i], scales[j]],
-                        qmu_sign,
-                        weight,
-                        &mut tmp,
-                    );
-                    virial[alpha][beta] += tmp.energy;
-                }
-            }
-        }
-    }
-    Ok(virial)
+    let pairs = map_atom_pairs(nat, |i, j| {
+        let weight = if i == j { 0.5 } else { 1.0 };
+        let displacement = std::array::from_fn(|c| positions[i][c] - positions[j][c]);
+        let dfield = ewald.field_kernel_strain(displacement, i == j);
+        let dfield_grad = ewald.field_gradient_kernel_strain(displacement, i == j);
+        std::array::from_fn(|alpha| {
+            std::array::from_fn(|beta| {
+                let field = std::array::from_fn(|a| dfield[a][alpha][beta]);
+                let hessian = std::array::from_fn(|a| {
+                    std::array::from_fn(|b| dfield_grad[a][b][alpha][beta])
+                });
+                weight * aes_lr_pair_energy_form(i, j, field, hessian, multipoles, qmu_sign)
+            })
+        })
+    });
+    Ok(sum_virials(&pairs))
 }
 
 /// FULL periodic AES multipole-electrostatics interaction virial (multipoles
@@ -1494,6 +1442,26 @@ fn aes_lr_pair_scale_adjoint(
     )
 }
 
+/// The energy and potentials of
+/// [`aes_atomic_multipole_energy_potential_periodic`] with the scale adjoint of
+/// [`aes_atomic_multipole_dipole_scale_adjoint_periodic`], from one set of
+/// lattice sums.
+pub(crate) fn aes_energy_potential_scale_adjoint_periodic(
+    positions: &[[f64; 3]],
+    multipoles: &AesAtomicMultipoles,
+    cell: &crate::periodic::Lattice,
+) -> Result<(AesAtomicMultipolePotential, Vec<f64>)> {
+    validate_atomic_multipoles(positions.len(), multipoles)?;
+    if lattice_tensors::supports(multipoles) {
+        return lattice_tensors::AesLatticeInteraction::new(positions, multipoles, cell)?
+            .potential_and_scale_adjoint(multipoles);
+    }
+    Ok((
+        aes_atomic_multipole_energy_potential_periodic(positions, multipoles, cell, false)?,
+        aes_atomic_multipole_dipole_scale_adjoint_periodic(positions, multipoles, cell)?,
+    ))
+}
+
 /// Periodic `S_mu` adjoint `∂E_AES/∂S_mu(A)` for the CN chain of the
 /// dipole-kernel scale — the periodic sibling of
 /// [`aes_atomic_multipole_dipole_scale_adjoint`], mirroring the LR/SR split
@@ -1516,6 +1484,13 @@ pub fn aes_atomic_multipole_dipole_scale_adjoint_periodic(
             expected: format!("{nat} dipole-kernel scale entries"),
             actual: format!("{} dipole-kernel scale entries", scales.len()),
         });
+    }
+    if lattice_tensors::supports(multipoles) {
+        return Ok(
+            lattice_tensors::AesLatticeInteraction::new(positions, multipoles, cell)?
+                .potential_and_scale_adjoint(multipoles)?
+                .1,
+        );
     }
     let qmu_sign = aes_qmu_sign();
     let mut adjoint = vec![0.0; nat];
@@ -1595,6 +1570,284 @@ pub fn aes_atomic_multipole_dipole_scale_adjoint_periodic(
     Ok(adjoint)
 }
 
+/// Moments per atom in [`aes_interaction_first_moment`]: the charge, the
+/// dipole and the quadrupole elements `xx, xy, yy, xz, yz, zz`, the order of the
+/// moment integrals.
+pub(crate) const AES_MOMENTS: usize = 10;
+
+const AES_QUADRUPOLE_ELEMENTS: [(usize, usize); 6] =
+    [(0, 0), (0, 1), (1, 1), (0, 2), (1, 2), (2, 2)];
+
+/// Set moment `k` of an atom to one; an off-diagonal quadrupole element sets
+/// its transpose too.
+pub(crate) fn aes_unit_moment(multipoles: &mut AesAtomicMultipoles, atom: usize, k: usize) {
+    match k {
+        0 => multipoles.charges[atom] = 1.0,
+        1..=3 => multipoles.dipoles[atom][k - 1] = 1.0,
+        _ => {
+            let (row, col) = AES_QUADRUPOLE_ELEMENTS[k - 4];
+            multipoles.quadrupoles[atom][row][col] = 1.0;
+            multipoles.quadrupoles[atom][col][row] = 1.0;
+        }
+    }
+}
+
+/// The derivative of the interaction energy with respect to moment `k` of an
+/// atom, from its potentials.
+pub(crate) fn aes_moment_potential(
+    potential: &AesAtomicMultipolePotential,
+    atom: usize,
+    k: usize,
+) -> f64 {
+    match k {
+        0 => potential.charge_potential[atom],
+        1..=3 => potential.dipole_potential[atom][k - 1],
+        _ => {
+            let (row, col) = AES_QUADRUPOLE_ELEMENTS[k - 4];
+            let tensor = &potential.quadrupole_potential[atom];
+            if row == col {
+                tensor[row][row]
+            } else {
+                tensor[row][col] + tensor[col][row]
+            }
+        }
+    }
+}
+
+/// `Σ_T x_b ∂_c(1/x)` and `Σ_T x_b ∂_c∂_d(1/x)` with `x = r + T`, without the
+/// reciprocal zero mode, by `[b][c]` and `[b][c][d]`. The term `x = 0` is
+/// left out for `same_site`.
+///
+/// Both follow from `Φ_b = Σ_T x_b/x`. Its reciprocal series has the
+/// coefficients `i ∂/∂G_b` of those of the potential.
+fn aes_lr_kernel_first_moment(
+    ewald: &crate::periodic::EwaldSummation,
+    displacement: [f64; 3],
+    same_site: bool,
+) -> ([[f64; 3]; 3], [[[f64; 3]; 3]; 3]) {
+    let alpha = ewald.alpha();
+    let mut first = [[0.0; 3]; 3];
+    let mut second = [[[0.0; 3]; 3]; 3];
+    let gaussian = 2.0 * alpha / std::f64::consts::PI.sqrt();
+    for image in ewald.real_images() {
+        let x: [f64; 3] = std::array::from_fn(|c| displacement[c] + image.translation[c]);
+        let r2 = x[0] * x[0] + x[1] * x[1] + x[2] * x[2];
+        let r = r2.sqrt();
+        if (same_site && image.is_home()) || r <= 1.0e-14 || r > ewald.real_cutoff() {
+            continue;
+        }
+        let tail = crate::formula::special::erfc(alpha * r);
+        let bell = gaussian * (-alpha * alpha * r2).exp();
+        let g0 = tail / r;
+        let g1 = -(tail / (r2 * r) + bell / r2);
+        let g2 = 3.0 * tail / (r2 * r2 * r) + bell * (3.0 / (r2 * r2) + 2.0 * alpha * alpha / r2);
+        for b in 0..3 {
+            for c in 0..3 {
+                first[b][c] += x[b] * x[c] * g1;
+                for d in 0..3 {
+                    second[b][c][d] += x[b] * x[c] * x[d] * g2;
+                    if b == c {
+                        second[b][c][d] += x[d] * g1;
+                    }
+                    if b == d {
+                        second[b][c][d] += x[c] * g1;
+                    }
+                    if c == d {
+                        second[b][c][d] += x[b] * g1;
+                    }
+                }
+            }
+            first[b][b] += g0;
+        }
+    }
+    for term in ewald.reciprocal_terms() {
+        let g = term.g;
+        let g2 = g[0] * g[0] + g[1] * g[1] + g[2] * g[2];
+        let angle = g[0] * displacement[0] + g[1] * displacement[1] + g[2] * displacement[2];
+        let factor = term.coefficient * (2.0 / g2 + 0.5 / (alpha * alpha));
+        let (sine, cosine) = angle.sin_cos();
+        for b in 0..3 {
+            for c in 0..3 {
+                first[b][c] += factor * g[b] * g[c] * cosine;
+                for d in 0..3 {
+                    second[b][c][d] -= factor * g[b] * g[c] * g[d] * sine;
+                }
+            }
+        }
+    }
+    let potential = ewald.pair_potential(displacement, same_site);
+    let field = ewald.field_kernel(displacement, same_site);
+    for b in 0..3 {
+        if same_site {
+            first[b][b] -= ewald.self_term();
+        }
+        first[b][b] -= potential;
+        for c in 0..3 {
+            second[b][b][c] -= field[c];
+            second[b][c][b] -= field[c];
+        }
+    }
+    (first, second)
+}
+
+/// `−Σ_T x_b/x` with `x = r + T` and without the reciprocal zero mode: the
+/// first moment of the Coulomb interaction that [`aes_interaction_first_moment`]
+/// defines for the multipoles.
+pub(crate) fn coulomb_first_moment(
+    ewald: &crate::periodic::EwaldSummation,
+    displacement: [f64; 3],
+    same_site: bool,
+) -> [f64; 3] {
+    let alpha = ewald.alpha();
+    let mut out = [0.0; 3];
+    for image in ewald.real_images() {
+        let x: [f64; 3] = std::array::from_fn(|c| displacement[c] + image.translation[c]);
+        let r = (x[0] * x[0] + x[1] * x[1] + x[2] * x[2]).sqrt();
+        if (same_site && image.is_home()) || r <= 1.0e-14 || r > ewald.real_cutoff() {
+            continue;
+        }
+        let tail = crate::formula::special::erfc(alpha * r) / r;
+        for b in 0..3 {
+            out[b] -= x[b] * tail;
+        }
+    }
+    for term in ewald.reciprocal_terms() {
+        let g = term.g;
+        let g2 = g[0] * g[0] + g[1] * g[1] + g[2] * g[2];
+        let angle = g[0] * displacement[0] + g[1] * displacement[1] + g[2] * displacement[2];
+        let factor = term.coefficient * (2.0 / g2 + 0.5 / (alpha * alpha)) * angle.sin();
+        for b in 0..3 {
+            out[b] -= factor * g[b];
+        }
+    }
+    out
+}
+
+/// First moments of the anisotropic electrostatic interaction between the
+/// moments of two atoms, `Σ_T (R_j − R_i − T)_b κ_ij(R_i − R_j + T)`, by field
+/// component `b`. Rows and columns run over [`AES_MOMENTS`] per atom of `i`
+/// and `j`; `geometry` supplies the damping and the radii.
+///
+/// This is the derivative of the interaction with respect to the wave vector
+/// of a density modulation. The conditionally convergent parts are summed
+/// without the reciprocal zero mode, the macroscopic field.
+pub(crate) fn aes_interaction_first_moment(
+    positions: &[[f64; 3]],
+    geometry: &AesAtomicMultipoles,
+    cell: Option<&crate::periodic::Lattice>,
+) -> Result<[crate::matrix::Matrix; 3]> {
+    use crate::matrix::Matrix;
+    let nat = positions.len();
+    let scales = dipole_kernel_scales(geometry, nat);
+    let qmu_sign = aes_qmu_sign();
+    let cutoff = aes_periodic_sr_cutoff();
+    let lattice = cell
+        .map(|cell| -> Result<_> {
+            let images: Vec<([f64; 3], bool)> = crate::periodic::lattice_translations_within(
+                cell,
+                cutoff,
+                crate::periodic::neighbors::pair_margin_positions(cell, positions),
+            )?
+            .iter()
+            .map(|image| (image.translation, image.is_home()))
+            .collect();
+            // The slab term belongs to the zero mode, which the moments leave
+            // out.
+            let ewald = crate::periodic::EwaldSummation::new(cell, nat, 1.0e-10)?.over_the_stack();
+            Ok((images, ewald))
+        })
+        .transpose()?;
+    let home = vec![([0.0; 3], true)];
+    let images = lattice.as_ref().map_or(&home, |(images, _)| images);
+    let mut out = [(); 3].map(|_| Matrix::zeros(AES_MOMENTS * nat, AES_MOMENTS * nat));
+    for j in 0..nat {
+        for i in 0..nat {
+            let displacement: [f64; 3] = std::array::from_fn(|c| positions[i][c] - positions[j][c]);
+            let r0 = pair_reference_radius(geometry, i, j, nat);
+            let pair_scales = [scales[i], scales[j]];
+            let long_range = lattice
+                .as_ref()
+                .map(|(_, ewald)| aes_lr_kernel_first_moment(ewald, displacement, i == j));
+            for source in 0..AES_MOMENTS {
+                // Site 0 only probes the potential of the source on site 1.
+                let mut sites = AesAtomicMultipoles {
+                    charges: vec![0.0; 2],
+                    dipoles: vec![[0.0; 3]; 2],
+                    quadrupoles: vec![[[0.0; 3]; 3]; 2],
+                    damping: geometry.damping,
+                    radii: vec![geometry.radii[i], geometry.radii[j]],
+                    pair_radii: None,
+                    dipole_kernel_scale: None,
+                };
+                aes_unit_moment(&mut sites, 1, source);
+                let mut add = |b: usize, potential: &AesAtomicMultipolePotential, weight: f64| {
+                    for target in 0..AES_MOMENTS {
+                        out[b][(AES_MOMENTS * i + target, AES_MOMENTS * j + source)] +=
+                            weight * aes_moment_potential(potential, 0, target);
+                    }
+                };
+                let mut pair = AesAtomicMultipolePotential::zeros(2);
+                for &(translation, is_home) in images {
+                    if i == j && is_home {
+                        continue;
+                    }
+                    let x: [f64; 3] = std::array::from_fn(|c| displacement[c] + translation[c]);
+                    let r = (x[0] * x[0] + x[1] * x[1] + x[2] * x[2]).sqrt();
+                    if r <= 1.0e-12 || (lattice.is_some() && r > cutoff) {
+                        continue;
+                    }
+                    aes_pair_atomic_energy_potential(
+                        0,
+                        1,
+                        x,
+                        r0,
+                        &sites,
+                        pair_scales,
+                        true,
+                        &mut pair,
+                    );
+                    let mut switch = 1.0;
+                    if lattice.is_some() {
+                        aes_lr_pair_contract(
+                            0,
+                            1,
+                            bare_field(x, r),
+                            bare_field_gradient(x, r),
+                            &sites,
+                            pair_scales,
+                            qmu_sign,
+                            -1.0,
+                            &mut pair,
+                        );
+                        switch = aes_sr_switch(r, cutoff).unwrap_or(1.0);
+                    }
+                    for b in 0..3 {
+                        add(b, &pair, -x[b] * switch);
+                    }
+                }
+                if let Some((first, second)) = &long_range {
+                    for b in 0..3 {
+                        zero_pair_slots(0, 1, &mut pair);
+                        aes_lr_pair_contract(
+                            0,
+                            1,
+                            first[b],
+                            second[b],
+                            &sites,
+                            pair_scales,
+                            qmu_sign,
+                            1.0,
+                            &mut pair,
+                        );
+                        add(b, &pair, -1.0);
+                    }
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// Periodic AES energy + Fock potentials (PBC Phase 6, periodic/THEORY.md
 /// §8): Nymand–Linse split of the atomic-multipole electrostatics.
 ///
@@ -1632,8 +1885,8 @@ pub fn aes_atomic_multipole_energy_potential_periodic(
     out
 }
 
-/// Body of [`aes_atomic_multipole_energy_potential_periodic`] (pure code
-/// motion: the public entry above only adds the profile section).
+/// Body of [`aes_atomic_multipole_energy_potential_periodic`]: the lattice
+/// tensors where they apply, the generic pair loop otherwise.
 fn aes_atomic_multipole_energy_potential_periodic_body(
     positions: &[[f64; 3]],
     multipoles: &AesAtomicMultipoles,
@@ -1641,6 +1894,26 @@ fn aes_atomic_multipole_energy_potential_periodic_body(
     fock_second_order_only: bool,
 ) -> Result<AesAtomicMultipolePotential> {
     validate_atomic_multipoles(positions.len(), multipoles)?;
+    if lattice_tensors::supports(multipoles) {
+        return lattice_tensors::AesLatticeInteraction::new(positions, multipoles, cell)?
+            .potential(multipoles);
+    }
+    aes_atomic_multipole_energy_potential_periodic_loop(
+        positions,
+        multipoles,
+        cell,
+        fock_second_order_only,
+    )
+}
+
+/// The generic pair loop of the periodic AES at `f64`, on the production image
+/// set and Ewald evaluator.
+fn aes_atomic_multipole_energy_potential_periodic_loop(
+    positions: &[[f64; 3]],
+    multipoles: &AesAtomicMultipoles,
+    cell: &crate::periodic::Lattice,
+    fock_second_order_only: bool,
+) -> Result<AesAtomicMultipolePotential> {
     let nat = positions.len();
     // Short-range image sum: full damped kernel minus the bare LR limit.
     let sr_cutoff = aes_periodic_sr_cutoff();
@@ -1745,6 +2018,36 @@ pub(crate) fn aes_atomic_multipole_energy_potential_periodic_seeded_sets<T: Scal
 where
     f64: LhsOps<T>,
 {
+    seeded_sets_body(
+        positions,
+        images,
+        translations,
+        sr_cutoff,
+        ewald,
+        sets,
+        scales,
+        fock_second_order_only,
+        true,
+    )
+}
+
+/// The body of [`aes_atomic_multipole_energy_potential_periodic_seeded_sets`];
+/// without `same_site` an atom does not interact with its own images.
+#[allow(clippy::too_many_arguments)]
+fn seeded_sets_body<T: Scalar>(
+    positions: &[[T; 3]],
+    images: &[LatticeImage],
+    translations: &[[T; 3]],
+    sr_cutoff: f64,
+    ewald: &EwaldSummationT<T>,
+    sets: &[&AesAtomicMultipoles],
+    scales: &[T],
+    fock_second_order_only: bool,
+    same_site: bool,
+) -> Result<Vec<AesAtomicMultipolePotentialT<T>>>
+where
+    f64: LhsOps<T>,
+{
     let nat = positions.len();
     for multipoles in sets {
         validate_atomic_multipoles(nat, multipoles)?;
@@ -1781,7 +2084,7 @@ where
     for (image, t) in images.iter().zip(translations.iter()) {
         for i in 0..nat {
             for j in i..nat {
-                if i == j && image.is_home() {
+                if i == j && (!same_site || image.is_home()) {
                     continue;
                 }
                 // Self-image pairs (i,0)–(i,T) appear at both ±T: halve.
@@ -1899,6 +2202,9 @@ where
     // objects of this function; each is formed once for every set.
     for i in 0..nat {
         for j in i..nat {
+            if i == j && !same_site {
+                continue;
+            }
             let weight = if i == j { 0.5 } else { 1.0 };
             let displacement = [
                 positions[i][0] - positions[j][0],
@@ -2013,6 +2319,89 @@ where
         scales,
         fock_second_order_only,
     )
+}
+
+/// How the interaction of two atoms changes with their separation `R_i − R_j`
+/// at fixed moments, summed over the images of the pair.
+#[derive(Clone, Debug)]
+pub(crate) struct AesPairMotion {
+    pub atoms: [usize; 2],
+    /// `∂²E/∂R∂R`.
+    pub energy: [[f64; 3]; 3],
+    /// The derivative of the potential at each of the two atoms: by axis, the
+    /// charge, dipole and quadrupole parts.
+    pub potentials: [[(f64, [f64; 3], [[f64; 3]; 3]); 3]; 2],
+}
+
+/// [`AesPairMotion`] of every pair `i < j`. An atom and its own images move
+/// together and have none.
+pub(crate) fn aes_periodic_pair_motions(
+    positions: &[[f64; 3]],
+    multipoles: &AesAtomicMultipoles,
+    cell: &crate::periodic::Lattice,
+) -> Result<Vec<AesPairMotion>> {
+    use rayon::prelude::*;
+    type J = crate::jet::Jet<3, 2, 10>;
+    let nat = positions.len();
+    validate_atomic_multipoles(nat, multipoles)?;
+    let cutoff = aes_periodic_sr_cutoff();
+    let images = crate::periodic::lattice_translations_within(
+        cell,
+        cutoff,
+        crate::periodic::neighbors::pair_margin_positions(cell, positions),
+    )?;
+    let constant = |v: [f64; 3]| v.map(J::constant);
+    let translations: Vec<[J; 3]> = images.iter().map(|image| constant(image.translation)).collect();
+    let rows = (*cell.vectors()).map(constant);
+    let ewald = crate::periodic::EwaldSummation::new(cell, nat, 1.0e-10)?
+        .lift(&rows, ReciprocalPhase::General);
+    let scales = dipole_kernel_scales(multipoles, nat);
+    let pairs: Vec<[usize; 2]> =
+        (0..nat).flat_map(|i| (i + 1..nat).map(move |j| [i, j])).collect();
+    pairs
+        .into_par_iter()
+        .map(|atoms| {
+            let [i, j] = atoms;
+            let two = AesAtomicMultipoles {
+                charges: atoms.map(|a| multipoles.charges[a]).to_vec(),
+                dipoles: atoms.map(|a| multipoles.dipoles[a]).to_vec(),
+                quadrupoles: atoms.map(|a| multipoles.quadrupoles[a]).to_vec(),
+                damping: multipoles.damping,
+                radii: atoms.map(|a| multipoles.radii[a]).to_vec(),
+                pair_radii: Some(vec![pair_reference_radius(multipoles, i, j, nat); 4]),
+                dipole_kernel_scale: None,
+            };
+            let moving = std::array::from_fn(|axis| J::variable(positions[i][axis], axis));
+            let potential = seeded_sets_body(
+                &[moving, constant(positions[j])],
+                &images,
+                &translations,
+                cutoff,
+                &ewald,
+                &[&two],
+                &atoms.map(|a| J::constant(scales[a])),
+                false,
+                false,
+            )?
+            .remove(0);
+            let slope = |axis: usize| {
+                move |value: J| value.gradient()[axis]
+            };
+            Ok(AesPairMotion {
+                atoms,
+                energy: potential.energy.hessian(),
+                potentials: std::array::from_fn(|slot| {
+                    std::array::from_fn(|axis| {
+                        (
+                            slope(axis)(potential.charge_potential[slot]),
+                            potential.dipole_potential[slot].map(slope(axis)),
+                            potential.quadrupole_potential[slot].map(|row| row.map(slope(axis))),
+                        )
+                    })
+                }),
+            })
+        })
+        .collect()
 }
 
 pub fn aes_atomic_multipole_potential_gradient(
@@ -4222,7 +4611,7 @@ mod tests {
                 );
                 let cell =
                     Lattice::new([[7.0, 0.0, 0.0], [0.4, 7.0, 0.0], [-0.3, 0.5, 7.0]]).unwrap();
-                let actual = aes_atomic_multipole_energy_potential_periodic(
+                let actual = aes_atomic_multipole_energy_potential_periodic_loop(
                     &positions,
                     multipoles,
                     &cell,

@@ -45,7 +45,7 @@
 //! damping Λ and overall amplitude — the choice affects only how
 //! short-ranged `Φ̄(T)` is and therefore how well the interpolation
 //! converges. Z is ASR-projected before use: a violated
-//! `Σ_κ Z_κ = 0` would make the subtraction itself inject a fake acoustic
+//! `Σ_κ Z_κ = 0` would make the subtraction itself inject an artificial acoustic
 //! non-analyticity at Γ; the projection is measured and recorded, never
 //! silent.
 //!
@@ -401,7 +401,7 @@ impl DipoleDipoleSplit {
                             }
                         }
                     }
-                    // total_cmp, not f64::max: a NaN must poison the measure.
+                    // total_cmp, not f64::max: a NaN must carry through to the measure.
                     //
                     // The REAL part needs its own refusal: callers use the
                     // imaginary residue as the "did the arithmetic break"
@@ -1307,7 +1307,7 @@ mod tests {
     /// twisted vector `û_{(T,κ)} = u_κ e^{iq·T}` — two independent code
     /// paths (different lattices, different G sets) meeting at 1e-9
     /// relative. The supercell Γ sum keeps exactly the K that alias onto
-    /// q + G_prim; every other supercell G is killed by the twist
+    /// q + G_prim; every other supercell G is removed by the twist
     /// orthogonality, which is what this gate proves numerically.
     #[test]
     fn the_dd_kernel_satisfies_the_phase_twist_supercell_identity() {
@@ -1770,7 +1770,7 @@ mod tests {
             "per-pair WS weights broke on-grid exactness: {on_grid:.3e}"
         );
 
-        // 2. Off-grid, the per-pair assignment must actually bite. Reference:
+        // 2. Off-grid, the per-pair assignment must actually matter. Reference:
         //    the symmetric-representative (cell-index) scheme, written out
         //    here so the comparison is against a DIFFERENT rule, not against
         //    a re-run of the same code.

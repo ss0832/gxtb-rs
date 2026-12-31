@@ -54,8 +54,8 @@
 //! permission does not relicense the project's entire development history.
 //! `PARAMETER_NOTICES.md` records the table-specific scope, retained upstream
 //! notices and the LGPLv3-or-later to GPLv3-or-later distribution route.
-//! Attribution to g-xTB, axtb, tblite, dftd4 and other identified sources is
-//! retained; see `THIRD_PARTY_NOTICES.md` for Rust dependencies.
+//! Attribution to g-xTB, axtb, tblite, dftd4, multicharge (Apache-2.0) and other
+//! identified sources is retained; see `THIRD_PARTY_NOTICES.md` for Rust dependencies.
 
 // The binding policy is `[lints.rust] unsafe_code = "forbid"` in Cargo.toml
 // (every target, not overridable in source); this attribute restates it for
@@ -85,11 +85,13 @@ pub mod features;
 pub mod formula;
 pub mod gradient;
 pub mod hessian;
+pub(crate) mod index_maps;
 pub mod integrals;
 pub mod jet;
 pub mod floquet;
 pub mod magnetic;
 pub mod matrix;
+pub mod memory;
 pub mod molecule;
 pub mod multipole;
 pub mod nn;
@@ -104,6 +106,7 @@ pub mod profiler;
 mod python;
 pub mod response;
 pub mod scf;
+pub mod simd;
 pub mod solvation;
 pub mod spin;
 pub mod threads;

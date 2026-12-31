@@ -1,5 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // This file is part of gxtb-rs.
+//
+// The molecular model below follows the source of multicharge
+// (https://github.com/grimme-lab/multicharge, Apache-2.0), files
+// src/multicharge/model/eeqbc.f90 and src/multicharge/param.f90, and is treated
+// as a modified version of it. License text:
+// third_party/licenses/multicharge-0.6.0/LICENSE.
+// Changes: rewritten in Rust; g-xTB 2.0.1 constants and element parameters; no
+// `kqeta` term; element-scaled van der Waals radii; right-hand side formed from
+// pair differences; separate periodic image sums; generic Jet evaluation and
+// analytic derivatives.
 
 //! Bond-capacitor electronegativity equilibration charge model (EEQ-BC 2025).
 //!
@@ -15,6 +25,8 @@
 //! Globals are the g-xTB values (which differ from multicharge GitHub main):
 //! `kcnrad = 0.3`, `kbc = 0.75`, `cn_exp = 2.0`, `norm_exp = 0.75`, no `kqeta`
 //! term.
+
+use rayon::prelude::*;
 
 use crate::error::{GxtbError, Result};
 use crate::formula::eeqbc_data::{PAULING_EN, VDWRAD_PACKED};
@@ -99,6 +111,11 @@ pub fn eeqbc_en_normalized(z: u8) -> f64 {
 pub fn eeqbc_vdw_rad_pair(z1: u8, z2: u8) -> f64 {
     let (a, b) = (z1 as usize, z2 as usize);
     let (hi, lo) = if a >= b { (a, b) } else { (b, a) };
+    // Atomic number zero names no element. Without this line `hi - 1` leaves
+    // the range of `usize` for (0, 0), and (0, Z) reads the entry of another pair.
+    if lo == 0 {
+        return 0.0;
+    }
     // 1-based packed index lo + hi*(hi-1)/2; here 0-based subtract 1.
     let idx = lo + hi * (hi - 1) / 2;
     if idx >= 1 && idx <= VDWRAD_PACKED.len() {
@@ -1429,6 +1446,34 @@ fn periodic_eeqbc_first_order(input: &Eeqbc2025Input) -> Result<PeriodicEeqbcFir
     })
 }
 
+/// The image sums of one atom pair that the second derivatives of the folded
+/// solve need. With `u = (R_i − R_j + T)/r`, `c` the capacitance and `g(r, γ²)`
+/// the screened Coulomb kernel of the pair:
+#[derive(Clone, Copy, Debug, Default)]
+struct EeqbcPairFold {
+    gam2: f64,
+    /// `∂²/∂R_i² Σ_T c`.
+    capacitance: [[f64; 3]; 3],
+    /// `−∂²/∂R_i² Σ_T g c` at a fixed width.
+    coulomb: [[f64; 3]; 3],
+    /// `−∂/∂R_i ∂/∂γ² Σ_T g c`.
+    width_cross: [f64; 3],
+    /// `−∂/∂γ² Σ_T g c`.
+    width_first: f64,
+    /// `−∂²/∂(γ²)² Σ_T g c`.
+    width_second: f64,
+}
+
+/// `f'' u⊗u + (f'/r)(1 − u⊗u)`, the second derivative of `f(|r|)`, onto `block`.
+fn add_radial_curvature(block: &mut [[f64; 3]; 3], u: &[f64; 3], second: f64, first_over_r: f64) {
+    for a in 0..3 {
+        block[a][a] += first_over_r;
+        for b in 0..3 {
+            block[a][b] += (second - first_over_r) * u[a] * u[b];
+        }
+    }
+}
+
 /// PERIODIC EEQ-BC charge FIRST + SECOND derivatives (the periodic Γ Hessian `eeq_second`
 /// foundation) — the image-summed sibling of the molecular second stage of
 /// [`eeqbc2025_charge_derivatives_analytic`], by twice-implicit
@@ -1452,8 +1497,8 @@ fn periodic_eeqbc_first_order(input: &Eeqbc2025Input) -> Result<PeriodicEeqbcFir
 /// - the diagonal hardness row rides the FULL incidence (self-bonds included);
 ///   its Cartesian derivatives carry no self-image legs (`c_ab = 0` there).
 ///
-/// Streamed over `(a ≤ b)` like the molecular version — `O(ndof²·nat²·n_img)`
-/// time, `O(nat·ndof²)` output. Returns `(q_a[i][a], q_ab[i][a][b])`, both per
+/// The images enter once per pair ([`EeqbcPairFold`]), so the loop over
+/// `(a ≤ b)` costs `O(ndof²·nat²)`; the output holds `O(nat·ndof²)`. Returns `(q_a[i][a], q_ab[i][a][b])`, both per
 /// ATOM (the Lagrange row is trimmed).
 pub(crate) fn eeqbc2025_charge_second_derivatives_analytic_periodic(
     input: &Eeqbc2025Input,
@@ -1472,50 +1517,89 @@ pub(crate) fn eeqbc2025_charge_second_derivatives_analytic_periodic(
     let alpha = &first.alpha;
     let radv_a = &first.radv_a;
 
-    let mut q_ab = vec![vec![vec![0.0; ndof]; ndof]; nat];
-    for a in 0..ndof {
-        for b in a..ndof {
-            // CN / qloc second derivatives (i ≠ j only: self-image position
-            // derivatives vanish; ordered walk accumulates to `i`).
+    // Every special function depends on one image of one pair, so the images
+    // are summed once per pair, before the loop over the coordinates.
+    let mut count = vec![[[0.0; 3]; 3]; nat * nat];
+    for_each_ordered_image_pair(&input.positions, &fold.images, &translations, |i, j, s, r| {
+        if i != j {
+            let u = [s[0] / r, s[1] / r, s[2] / r];
+            let rc = input.rcov[i] + input.rcov[j];
+            add_radial_curvature(
+                &mut count[i * nat + j],
+                &u,
+                erf_count_deriv2(r, rc),
+                erf_count_deriv(r, rc) / r,
+            );
+        }
+    });
+    let folds: Vec<EeqbcPairFold> = (0..nat * nat)
+        .into_par_iter()
+        .map(|slot| {
+            let (i, j) = (slot / nat, slot % nat);
+            let mut pair = EeqbcPairFold::default();
+            if j > i {
+                return pair;
+            }
+            let rvdw = eeqbc_vdw_rad_pair(input.numbers[i], input.numbers[j])
+                * 0.5
+                * (input.rvdw_scale[i] + input.rvdw_scale[j]);
+            pair.gam2 = 1.0 / (radv[i] * radv[i] + radv[j] * radv[j]);
+            for_each_pair_image(&input.positions, &fold.images, &translations, i, j, |s, r| {
+                let c = cpair(r, rvdw, input.cap[i], input.cap[j]);
+                let sc = screened_coulomb_derivatives(r, pair.gam2);
+                pair.width_first -= sc.g_s * c;
+                pair.width_second -= sc.g_ss * c;
+                if i == j {
+                    return;
+                }
+                let u = [s[0] / r, s[1] / r, s[2] / r];
+                let c1 = cpair_deriv(r, rvdw, input.cap[i], input.cap[j]);
+                let c2 = cpair_deriv2(r, rvdw, input.cap[i], input.cap[j]);
+                add_radial_curvature(&mut pair.capacitance, &u, c2, c1 / r);
+                add_radial_curvature(
+                    &mut pair.coulomb,
+                    &u,
+                    -(sc.g_rr * c + 2.0 * sc.g_r * c1 + sc.g * c2),
+                    -(sc.g_r * c + sc.g * c1) / r,
+                );
+                for axis in 0..3 {
+                    pair.width_cross[axis] -= (sc.g_rs * c + sc.g_s * c1) * u[axis];
+                }
+            });
+            pair
+        })
+        .collect();
+
+    let coordinate_pairs: Vec<(usize, usize)> =
+        (0..ndof).flat_map(|a| (a..ndof).map(move |b| (a, b))).collect();
+    let solutions: Vec<Vec<f64>> = coordinate_pairs
+        .par_iter()
+        .map(|&(a, b)| {
+            let ((atom_a, axis_a), (atom_b, axis_b)) = ((a / 3, a % 3), (b / 3, b % 3));
+            // How a pair's vector moves with a coordinate.
+            let sign = |i: usize, j: usize, atom: usize| {
+                f64::from(u8::from(atom == i)) - f64::from(u8::from(atom == j))
+            };
             let mut cn2 = vec![0.0; nat];
             let mut qloc2 = vec![0.0; nat];
-            for_each_ordered_image_pair(
-                &input.positions,
-                &fold.images,
-                &translations,
-                |i, j, s, r| {
-                    if i == j {
-                        return;
-                    }
-                    let u = [s[0] / r, s[1] / r, s[2] / r];
-                    let ra = dist_first(a, i, j, &u);
-                    let rb = dist_first(b, i, j, &u);
-                    let rab = dist_second(a, b, i, j, r, &u);
-                    if ra == 0.0 && rb == 0.0 && rab == 0.0 {
-                        return;
-                    }
-                    let rc = input.rcov[i] + input.rcov[j];
-                    let ec1 = erf_count_deriv(r, rc);
-                    let ec2 = erf_count_deriv2(r, rc);
-                    let d2_count = ec2 * ra * rb + ec1 * rab;
-                    cn2[i] += d2_count;
-                    qloc2[i] += (en[j] - en[i]) * d2_count;
-                },
-            );
+            for i in 0..nat {
+                for j in 0..nat {
+                    let signs = sign(i, j, atom_a) * sign(i, j, atom_b);
+                    let value = signs * count[i * nat + j][axis_a][axis_b];
+                    cn2[i] += value;
+                    qloc2[i] += (en[j] - en[i]) * value;
+                }
+            }
             let radv2: Vec<f64> = (0..nat).map(|i| -alpha[i] * cn2[i]).collect();
 
-            // A_ab / C_ab / full-incidence_ab over the folded pair images.
+            // A_ab / C_ab / full-incidence_ab.
             let mut amat_ab = vec![vec![0.0; ndim]; ndim];
             let mut cmat_ab = vec![vec![0.0; ndim]; ndim];
             let mut full_incidence_ab = vec![0.0; nat];
             for i in 0..nat {
                 for j in 0..=i {
-                    let same_atom = i == j;
-                    let rvdw = eeqbc_vdw_rad_pair(input.numbers[i], input.numbers[j])
-                        * 0.5
-                        * (input.rvdw_scale[i] + input.rvdw_scale[j]);
-                    let d = radv[i] * radv[i] + radv[j] * radv[j];
-                    let gam2 = 1.0 / d;
+                    let pair = &folds[i * nat + j];
+                    let gam2 = pair.gam2;
                     let d_a = 2.0 * (radv[i] * radv_a[i][a] + radv[j] * radv_a[j][a]);
                     let d_b = 2.0 * (radv[i] * radv_a[i][b] + radv[j] * radv_a[j][b]);
                     let d_ab = 2.0
@@ -1526,55 +1610,25 @@ pub(crate) fn eeqbc2025_charge_second_derivatives_analytic_periodic(
                     let gam2_a = -gam2 * gam2 * d_a;
                     let gam2_b = -gam2 * gam2 * d_b;
                     let gam2_ab = 2.0 * gam2 * gam2 * gam2 * d_a * d_b - gam2 * gam2 * d_ab;
-                    let mut off_val = 0.0;
-                    let mut diag_val = 0.0;
-                    for_each_pair_image(
-                        &input.positions,
-                        &fold.images,
-                        &translations,
-                        i,
-                        j,
-                        |s, r| {
-                            let c = cpair(r, rvdw, input.cap[i], input.cap[j]);
-                            let sc = screened_coulomb_derivatives(r, gam2);
-                            if same_atom {
-                                let g_ab = sc.g_ss * gam2_a * gam2_b + sc.g_s * gam2_ab;
-                                diag_val += g_ab * (-c);
-                                return;
-                            }
-                            let u = [s[0] / r, s[1] / r, s[2] / r];
-                            let ra = dist_first(a, i, j, &u);
-                            let rb = dist_first(b, i, j, &u);
-                            let rab = dist_second(a, b, i, j, r, &u);
-                            let c1 = cpair_deriv(r, rvdw, input.cap[i], input.cap[j]);
-                            let c2 = cpair_deriv2(r, rvdw, input.cap[i], input.cap[j]);
-                            let c_a = c1 * ra;
-                            let c_b = c1 * rb;
-                            let c_ab = c2 * ra * rb + c1 * rab;
-                            if c_ab != 0.0 {
-                                cmat_ab[i][j] -= c_ab;
-                                cmat_ab[j][i] -= c_ab;
-                                cmat_ab[i][i] += c_ab;
-                                cmat_ab[j][j] += c_ab;
-                                full_incidence_ab[i] += c_ab;
-                                full_incidence_ab[j] += c_ab;
-                            }
-                            let g_a = sc.g_r * ra + sc.g_s * gam2_a;
-                            let g_b = sc.g_r * rb + sc.g_s * gam2_b;
-                            let g_ab = sc.g_rr * ra * rb
-                                + sc.g_rs * (ra * gam2_b + rb * gam2_a)
-                                + sc.g_ss * gam2_a * gam2_b
-                                + sc.g_r * rab
-                                + sc.g_s * gam2_ab;
-                            off_val += g_ab * (-c) + g_a * (-c_b) + g_b * (-c_a) + sc.g * (-c_ab);
-                        },
-                    );
-                    if same_atom {
-                        amat_ab[i][i] += diag_val;
-                    } else {
-                        amat_ab[i][j] += off_val;
-                        amat_ab[j][i] += off_val;
+                    let mut value =
+                        pair.width_second * gam2_a * gam2_b + pair.width_first * gam2_ab;
+                    if i == j {
+                        amat_ab[i][i] += value;
+                        continue;
                     }
+                    let (sign_a, sign_b) = (sign(i, j, atom_a), sign(i, j, atom_b));
+                    value += sign_a * pair.width_cross[axis_a] * gam2_b
+                        + sign_b * pair.width_cross[axis_b] * gam2_a
+                        + sign_a * sign_b * pair.coulomb[axis_a][axis_b];
+                    amat_ab[i][j] += value;
+                    amat_ab[j][i] += value;
+                    let c_ab = sign_a * sign_b * pair.capacitance[axis_a][axis_b];
+                    cmat_ab[i][j] -= c_ab;
+                    cmat_ab[j][i] -= c_ab;
+                    cmat_ab[i][i] += c_ab;
+                    cmat_ab[j][j] += c_ab;
+                    full_incidence_ab[i] += c_ab;
+                    full_incidence_ab[j] += c_ab;
                 }
             }
             // Diagonal hardness row on the FULL incidence.
@@ -1609,11 +1663,14 @@ pub(crate) fn eeqbc2025_charge_second_derivatives_analytic_periodic(
                 }
                 rhs[i] = s;
             }
-            let sol_ab = lu_solve(&first.lu, &first.piv, &rhs);
-            for (i, row) in q_ab.iter_mut().enumerate() {
-                row[a][b] = sol_ab[i];
-                row[b][a] = sol_ab[i];
-            }
+            lu_solve(&first.lu, &first.piv, &rhs)
+        })
+        .collect();
+    let mut q_ab = vec![vec![vec![0.0; ndof]; ndof]; nat];
+    for (&(a, b), solution) in coordinate_pairs.iter().zip(&solutions) {
+        for (i, row) in q_ab.iter_mut().enumerate() {
+            row[a][b] = solution[i];
+            row[b][a] = solution[i];
         }
     }
 
@@ -3652,7 +3709,7 @@ mod tests {
         let a = 12.0;
         crystal.cell = Some(Lattice::new([[a, 0.0, 0.0], [0.0, a, 0.0], [0.0, 0.0, a]]).unwrap());
         let unit = eeqbc2025_solve(&crystal).unwrap();
-        // Interaction with images must actually matter for the gate to bite.
+        // Interaction with images must actually matter for the gate to test it.
         assert!(
             (unit.charges[0] - reference.charges[0]).abs() > 1.0e-8,
             "crystal too dilute for a meaningful supercell gate"
@@ -3777,6 +3834,11 @@ mod tests {
         assert!((eeqbc_vdw_rad_pair(8, 1) - 2.1768).abs() < 1.0e-9);
         assert!((eeqbc_vdw_rad_pair(1, 8) - 2.1768).abs() < 1.0e-9);
         assert!((eeqbc_vdw_rad_pair(8, 8) - 2.4817).abs() < 1.0e-9);
+        // Zero names no element, alone or in a pair.
+        for z in 0..=u8::MAX {
+            assert_eq!(eeqbc_vdw_rad_pair(0, z), 0.0);
+            assert_eq!(eeqbc_vdw_rad_pair(z, 0), 0.0);
+        }
     }
 
     #[test]

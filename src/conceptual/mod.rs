@@ -560,6 +560,7 @@ pub fn conceptual_dft_report(
     options: &GeneratedScfOptions,
     route: ConceptualRouteRequest,
 ) -> Result<ConceptualDftReport> {
+    let options = &crate::nn::path::fitted(options, molecule)?;
     match route {
         ConceptualRouteRequest::FiniteDifference(steps) => {
             finite_difference_descriptors(calculator, molecule, options, steps)

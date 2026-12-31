@@ -637,6 +637,19 @@ struct EngineOutput<const D: usize, const ORDER: usize, const N: usize> {
 // The engine
 // ---------------------------------------------------------------------------
 
+/// `F(t) − F(0) = t·line` on the one-direction working Jet, `None` when the
+/// line leaves the field alone.
+pub(super) fn field_along_line(line: [f64; 3]) -> Option<[Jet<1, 4, 5>; 3]> {
+    line.iter()
+        .any(|v| *v != 0.0)
+        .then(|| line.map(|v| Jet::variable(0.0, 0) * v))
+}
+
+/// Whether any Taylor coefficient of a Jet is nonzero.
+fn is_live<const D: usize, const O: usize, const N: usize>(value: &Jet<D, O, N>) -> bool {
+    value.taylor_coefficients().iter().any(|v| *v != 0.0)
+}
+
 /// The frozen-kernel engine of a converged state: a molecule (closed or open
 /// shell) or a closed-shell periodic cell (the periodic frozen-kernel Jet, module docs).
 ///
@@ -659,6 +672,9 @@ pub struct FrozenKernelJet<'a> {
     /// of the production periodic builders), built lazily once; its seed is
     /// this engine's seed unless one is lent. Never built for a molecule.
     context: OnceLock<FrozenContext<'a>>,
+    /// `dF/dt` of the uniform electric field along the one-direction Taylor
+    /// lines ([`Self::with_field_line`]); zero on a purely nuclear line.
+    field_line: [f64; 3],
 }
 
 impl<'a> FrozenKernelJet<'a> {
@@ -679,6 +695,7 @@ impl<'a> FrozenKernelJet<'a> {
             seed: OnceLock::new(),
             shared_seed: None,
             context: OnceLock::new(),
+            field_line: [0.0; 3],
         }
     }
 
@@ -700,6 +717,27 @@ impl<'a> FrozenKernelJet<'a> {
     pub(crate) fn with_seed(mut self, seed: &'a CartesianOverlapSeed) -> Self {
         self.shared_seed = Some(seed);
         self
+    }
+
+    /// Let the uniform field move as `F(t) = F + t·line` along the
+    /// one-direction Taylor evaluations, together with the pattern. Its
+    /// operator depends on the geometry, so a line through both variables
+    /// carries every mixed field and nuclear derivative.
+    pub(crate) fn with_field_line(mut self, line: [f64; 3]) -> Self {
+        self.field_line = line;
+        self
+    }
+
+    /// The Route-A seed of `R(t) = R + t·pattern`, `F(t) = F + t·line`.
+    fn line_geometry(
+        &self,
+        pattern: &[[f64; 3]],
+        order: usize,
+    ) -> Result<SeededGeometry<Jet<1, 4, 5>>> {
+        let dirs = JetDirections::new(vec![Direction::Cartesian(pattern.to_vec())], order)?;
+        let mut geometry = self.seed()?.seed_route_a::<1, 4, 5>(&dirs)?;
+        geometry.field = field_along_line(self.field_line);
+        Ok(geometry)
     }
 
     /// The Jet matrix builder seed: the lent one, else (on a cell) the periodic
@@ -808,23 +846,63 @@ impl<'a> FrozenKernelJet<'a> {
         Ok((alpha, beta, overlap))
     }
 
+    /// Per-spin frozen first-order Focks and the metric along ONE seeded
+    /// direction of any kind the Route-A seed places — in particular an
+    /// ENGINEERING Voigt strain amplitude (`Direction::Strain`, the
+    /// `CONV-VOIGT` registry of `quartic_force::slot_direction`): the
+    /// unrestricted `F^{(ε)}_σ` (every channel of the production per-spin
+    /// Fock, the magnetization channel included, on the same working Jet as
+    /// the nuclear entry) and `S^{(ε)}`. Returns `(F_α, F_β, S)`.
+    ///
+    /// # Errors
+    /// Anything [`Self::refuse_unsupported`] refuses on the per-spin entry; a
+    /// direction the Route-A seed cannot place.
+    pub(crate) fn spin_focks_first_order_along_direction(
+        &self,
+        direction: &Direction,
+    ) -> Result<(Matrix, Matrix, Matrix)> {
+        let (alpha, beta, overlap) = self.path_first_order_direction(direction.clone(), &[], true)?;
+        let beta = beta.ok_or_else(|| {
+            GxtbError::InvalidInput("the spin path engine returned no beta Fock".into())
+        })?;
+        Ok((alpha, beta, overlap))
+    }
+
+    /// The frozen first-order Fock of a closed shell along one seeded
+    /// direction of any kind ([`Self::spin_focks_first_order_along_direction`]
+    /// for each spin).
+    pub(crate) fn fock_first_order_along_direction(&self, direction: &Direction) -> Result<Matrix> {
+        let (fock, _, _) = self.path_first_order_direction(direction.clone(), &[], false)?;
+        Ok(fock)
+    }
+
     fn path_first_order(
         &self,
         pattern: &[[f64; 3]],
         increments: &[(&'static str, usize, f64)],
         spin: bool,
     ) -> Result<(Matrix, Option<Matrix>, Matrix)> {
-        self.refuse_unsupported(spin)?;
         let nat = self.molecule.len();
         if pattern.len() != nat {
+            self.refuse_unsupported(spin)?;
             return Err(GxtbError::DimensionMismatch {
                 context: "frozen kernel Jet: path pattern".to_string(),
                 expected: format!("{nat} atom displacements"),
                 actual: format!("{} atom displacements", pattern.len()),
             });
         }
+        self.path_first_order_direction(Direction::Cartesian(pattern.to_vec()), increments, spin)
+    }
+
+    fn path_first_order_direction(
+        &self,
+        direction: Direction,
+        increments: &[(&'static str, usize, f64)],
+        spin: bool,
+    ) -> Result<(Matrix, Option<Matrix>, Matrix)> {
+        self.refuse_unsupported(spin)?;
         let seed = self.seed()?;
-        let dirs = JetDirections::new(vec![Direction::Cartesian(pattern.to_vec())], 1)?;
+        let dirs = JetDirections::new(vec![direction], 1)?;
         let extra: Vec<(&'static str, usize, Jet<1, 1, 2>)> = increments
             .iter()
             .filter(|(_, _, rate)| *rate != 0.0)
@@ -913,6 +991,13 @@ impl<'a> FrozenKernelJet<'a> {
                     stage: "the generic solvation value paths / design §11b (implicit solvation at all orders)".to_string(),
                 });
             }
+        }
+        // The head's features move with the nuclei; only shifts that follow the
+        // geometry say how.
+        if self.options.nn_path().is_none() {
+            self.generated
+                .scc_potential
+                .refuse_density_head("a frozen kernel Jet")?;
         }
         if open_shell && !spin {
             return Err(GxtbError::InvalidInput(
@@ -1123,6 +1208,30 @@ impl<'a> FrozenKernelJet<'a> {
                 });
             }
         }
+        self.fock_p_seeded_directions_unrestricted(
+            &Direction::Cartesian(dir_a.to_vec()),
+            &Direction::Cartesian(dir_b.to_vec()),
+            x_alpha,
+            x_beta,
+        )
+    }
+
+    /// [`Self::fock_p_directions_unrestricted`] on two seeded directions of
+    /// any kind (the open-shell sibling of [`Self::fock_p_seeded_directions`]):
+    /// a strain amplitude is carried exactly like a nuclear pattern, on the
+    /// same per-spin channels.
+    ///
+    /// # Errors
+    /// As [`Self::fock_p_directions_unrestricted`].
+    pub fn fock_p_seeded_directions_unrestricted(
+        &self,
+        dir_a: &Direction,
+        dir_b: &Direction,
+        x_alpha: &Matrix,
+        x_beta: &Matrix,
+    ) -> Result<(FockPGeometry, FockPGeometry)> {
+        self.refuse_unsupported(true)?;
+        let nat = self.molecule.len();
         let state = &self.generated.electronic_state;
         let (p_alpha, p_beta) = (
             state
@@ -1134,54 +1243,14 @@ impl<'a> FrozenKernelJet<'a> {
                 .as_ref()
                 .expect("checked by refuse_unsupported"),
         );
-        let potential = &self.generated.scc_potential;
-        let nao = potential.overlap.nrows();
-        for (label, x) in [("X^α", x_alpha), ("X^β", x_beta)] {
-            if x.nrows() != nao || x.ncols() != nao {
-                return Err(GxtbError::DimensionMismatch {
-                    context: format!("frozen kernel Jet: density direction {label}"),
-                    expected: format!("{nao}x{nao}"),
-                    actual: format!("{}x{}", x.nrows(), x.ncols()),
-                });
-            }
-            let scale = x.max_abs().max(f64::MIN_POSITIVE);
-            for i in 0..nao {
-                for j in 0..nao {
-                    let asym = (x[(i, j)] - x[(j, i)]).abs();
-                    if !(asym <= 1.0e-12 * scale) {
-                        return Err(GxtbError::InvalidInput(format!(
-                            "frozen kernel Jet: the density direction {label} must be symmetric; \
-                             |X_ij − X_ji| = {asym:.3e} at ({i}, {j}) against max |X| = {scale:.3e}"
-                        )));
-                    }
-                }
-            }
-        }
+        self.check_density_direction("X^α", x_alpha)?;
+        self.check_density_direction("X^β", x_beta)?;
         // The engine's density is the TOTAL density: the caller's `density`
         // must be `P^α + P^β`.
-        let scale = self.density.max_abs().max(f64::MIN_POSITIVE);
-        let mut worst = 0.0_f64;
-        for i in 0..nao {
-            for j in 0..nao {
-                worst = worst.max((p_alpha[(i, j)] + p_beta[(i, j)] - self.density[(i, j)]).abs());
-            }
-        }
-        if !(worst <= 1.0e-12 * scale) {
-            return Err(GxtbError::InvalidInput(format!(
-                "frozen kernel Jet: the engine's density must be the total density P^α + P^β \
-                 of the open-shell state (deviation {worst:.3e} on scale {scale:.3e})"
-            )));
-        }
+        self.check_total_density(p_alpha, p_beta)?;
         let seed = self.seed()?;
         let zero = vec![[0.0; 3]; nat];
-        let dirs = JetDirections::new(
-            vec![
-                Direction::Cartesian(dir_a.to_vec()),
-                Direction::Cartesian(dir_b.to_vec()),
-                Direction::Cartesian(zero),
-            ],
-            2,
-        )?;
+        let dirs = JetDirections::new(vec![dir_a.clone(), dir_b.clone(), Direction::Cartesian(zero)], 2)?;
         let geometry = seed.seed::<3, 3, 20>(&dirs)?;
         let s_index = Pair::index_of(&[0, 0, 1]).expect("the density variable of the pair Jet");
         let engine = Engine::<3, 3, 20>::build_with_spin(
@@ -1273,9 +1342,7 @@ impl<'a> FrozenKernelJet<'a> {
                  converged density by {worst:.3e} (max |P| = {scale:.3e})"
             )));
         }
-        let seed = self.seed()?;
-        let dirs = JetDirections::new(vec![Direction::Cartesian(pattern.to_vec())], order)?;
-        let geometry = seed.seed_route_a::<1, 4, 5>(&dirs)?;
+        let geometry = self.line_geometry(pattern, order)?;
         let entries: Vec<(usize, &Matrix)> = densities
             .iter()
             .enumerate()
@@ -1343,8 +1410,7 @@ impl<'a> FrozenKernelJet<'a> {
                 "open-shell nuclear Taylor density coefficients must have the AO metric shape".into(),
             ));
         }
-        let dirs = JetDirections::new(vec![Direction::Cartesian(pattern.to_vec())], order)?;
-        let geometry = self.seed()?.seed_route_a::<1, 4, 5>(&dirs)?;
+        let geometry = self.line_geometry(pattern, order)?;
         let entries = |spin| {
             densities
                 .iter()
@@ -1554,6 +1620,218 @@ impl<'a> FrozenKernelJet<'a> {
         };
         self.fock_p_directions(&unit(a)?, &unit(b)?, x)
     }
+
+    /// The density direction `x` has the AO shape and is symmetric.
+    fn check_density_direction(&self, label: &str, x: &Matrix) -> Result<()> {
+        let nao = self.generated.scc_potential.overlap.nrows();
+        if x.nrows() != nao || x.ncols() != nao {
+            return Err(GxtbError::DimensionMismatch {
+                context: format!("frozen kernel Jet: density direction {label}"),
+                expected: format!("{nao}x{nao}"),
+                actual: format!("{}x{}", x.nrows(), x.ncols()),
+            });
+        }
+        let scale = x.max_abs().max(f64::MIN_POSITIVE);
+        for i in 0..nao {
+            for j in 0..nao {
+                let asym = (x[(i, j)] - x[(j, i)]).abs();
+                if !(asym <= 1.0e-12 * scale) {
+                    return Err(GxtbError::InvalidInput(format!(
+                        "frozen kernel Jet: the density direction {label} must be symmetric; \
+                         |X_ij − X_ji| = {asym:.3e} at ({i}, {j}) against max |X| = {scale:.3e}"
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The engine's density is `P^α + P^β` of the open-shell state.
+    fn check_total_density(&self, p_alpha: &Matrix, p_beta: &Matrix) -> Result<()> {
+        let nao = self.density.nrows();
+        let scale = self.density.max_abs().max(f64::MIN_POSITIVE);
+        let mut worst = 0.0_f64;
+        for i in 0..nao {
+            for j in 0..nao {
+                worst = worst.max((p_alpha[(i, j)] + p_beta[(i, j)] - self.density[(i, j)]).abs());
+            }
+        }
+        if !(worst <= 1.0e-12 * scale) {
+            return Err(GxtbError::InvalidInput(format!(
+                "frozen kernel Jet: the engine's density must be the total density P^α + P^β \
+                 of the open-shell state (deviation {worst:.3e} on scale {scale:.3e})"
+            )));
+        }
+        Ok(())
+    }
+
+    /// The channel Jets at FIRST geometric order along `pattern` (Jet variable
+    /// 0) with one density direction per further variable and the
+    /// density-independent operators left out. `ORDER = 2` holds the kernel
+    /// actions `∂_t F_P[X]`; `ORDER = 3` the second density derivative
+    /// `∂_t F_PP[X, X]` as well. Slots of second and higher geometric order
+    /// are not filled (the seed is first order).
+    fn kernel_along<const D: usize, const ORDER: usize, const N: usize>(
+        &self,
+        pattern: &[[f64; 3]],
+        directions: &[KernelDirection<'_>],
+    ) -> Result<EngineOutput<D, ORDER, N>> {
+        if directions.is_empty() || directions.len() + 1 != D {
+            return Err(GxtbError::InvalidInput(format!(
+                "frozen kernel Jet: {} density directions on a {D}-variable Jet",
+                directions.len()
+            )));
+        }
+        let spin = matches!(directions[0], KernelDirection::Spin(..));
+        self.refuse_unsupported(spin)?;
+        let nat = self.molecule.len();
+        if pattern.len() != nat {
+            return Err(GxtbError::DimensionMismatch {
+                context: "frozen kernel Jet: first-order pattern".to_string(),
+                expected: format!("{nat} atom displacements"),
+                actual: format!("{} atom displacements", pattern.len()),
+            });
+        }
+        let variable = |k: usize| -> usize {
+            let mut alpha = [0_u8; D];
+            alpha[k] = 1;
+            Jet::<D, ORDER, N>::index_of(&alpha).expect("a first-order multi-index")
+        };
+        let mut moves = [false; D];
+        moves[0] = true;
+        let mut patterns = vec![Direction::Cartesian(pattern.to_vec())];
+        patterns.extend(
+            directions
+                .iter()
+                .map(|_| Direction::Cartesian(vec![[0.0; 3]; nat])),
+        );
+        let geometry = self
+            .seed()?
+            .seed::<D, ORDER, N>(&JetDirections::new(patterns, 1)?)?;
+        let engine = if spin {
+            let state = &self.generated.electronic_state;
+            let (p_alpha, p_beta) = (
+                state.alpha_density.as_ref().expect("refuse_unsupported"),
+                state.beta_density.as_ref().expect("refuse_unsupported"),
+            );
+            self.check_total_density(p_alpha, p_beta)?;
+            let mut alpha = vec![(0, p_alpha)];
+            let mut beta = vec![(0, p_beta)];
+            for (k, direction) in directions.iter().enumerate() {
+                let KernelDirection::Spin(x_alpha, x_beta) = direction else {
+                    return Err(GxtbError::InvalidInput(
+                        "frozen kernel Jet: every density direction must carry both spins"
+                            .to_string(),
+                    ));
+                };
+                self.check_density_direction("X^α", x_alpha)?;
+                self.check_density_direction("X^β", x_beta)?;
+                alpha.push((variable(k + 1), *x_alpha));
+                beta.push((variable(k + 1), *x_beta));
+            }
+            Engine::<D, ORDER, N>::build_with_spin(self, geometry, &moves, &alpha, &beta, ORDER)?
+        } else {
+            let mut density = vec![(0, self.density)];
+            for (k, direction) in directions.iter().enumerate() {
+                let KernelDirection::Closed(x) = direction else {
+                    return Err(GxtbError::InvalidInput(
+                        "frozen kernel Jet: every density direction must be a closed-shell one"
+                            .to_string(),
+                    ));
+                };
+                self.check_density_direction("X", x)?;
+                density.push((variable(k + 1), *x));
+            }
+            Engine::<D, ORDER, N>::build(self, geometry, &moves, &density, ORDER)?
+        };
+        engine.without_operators().evaluate()
+    }
+
+    /// `∂_t F_P[X]` along `pattern`: `[F]` on a closed shell, `[α, β]` for a
+    /// per-spin direction. The `[1, 0]` slot of
+    /// [`Self::fock_p_seeded_directions`], without its second geometric order
+    /// and without the operators.
+    pub(crate) fn kernel_first_order(
+        &self,
+        pattern: &[[f64; 3]],
+        x: KernelDirection<'_>,
+    ) -> Result<Vec<Matrix>> {
+        let output = self.kernel_along::<2, 2, 6>(pattern, &[x])?;
+        let slot = Jet::<2, 2, 6>::index_of(&[1, 1]).expect("inside the truncation");
+        Ok(output.spin_slots(slot))
+    }
+
+    /// [`Self::kernel_first_order`] for two density directions on one
+    /// geometry: `(∂_t F_P[X], ∂_t F_P[Y])`.
+    pub(crate) fn kernel_first_order_pair(
+        &self,
+        pattern: &[[f64; 3]],
+        x: KernelDirection<'_>,
+        y: KernelDirection<'_>,
+    ) -> Result<(Vec<Matrix>, Vec<Matrix>)> {
+        type Two = Jet<3, 2, 10>;
+        let output = self.kernel_along::<3, 2, 10>(pattern, &[x, y])?;
+        let slot = |alpha| Two::index_of(&alpha).expect("inside the truncation");
+        Ok((
+            output.spin_slots(slot([1, 1, 0])),
+            output.spin_slots(slot([1, 0, 1])),
+        ))
+    }
+
+    /// `∂_t F_P[X]` and `∂_t F_PP[X, X]` along `pattern`, the latter also
+    /// split off for the λ-response channel `exchange.vsh`.
+    pub(crate) fn kernel_and_second_first_order(
+        &self,
+        pattern: &[[f64; 3]],
+        x: KernelDirection<'_>,
+    ) -> Result<KernelSecondFirstOrder> {
+        type Second = Jet<2, 3, 10>;
+        let output = self.kernel_along::<2, 3, 10>(pattern, &[x])?;
+        let slot = |alpha| Second::index_of(&alpha).expect("inside the truncation");
+        let second = slot([1, 2]);
+        let nao = output.total.n;
+        let vsh_second = output
+            .channels
+            .iter()
+            .find(|channel| channel.id == "exchange.vsh")
+            .and_then(|channel| channel.jet.as_ref())
+            .map_or_else(|| Matrix::zeros(nao, nao), |jet| jet.derivative_matrix(second));
+        Ok(KernelSecondFirstOrder {
+            kernel: output.spin_slots(slot([1, 1])),
+            second: output.spin_slots(second),
+            vsh_second,
+        })
+    }
+}
+
+/// A density direction of the first-order entries.
+#[derive(Clone, Copy)]
+pub(crate) enum KernelDirection<'m> {
+    /// A closed-shell (total) density direction `X`.
+    Closed(&'m Matrix),
+    /// The per-spin directions `(X^α, X^β)` of an open-shell reference.
+    Spin(&'m Matrix, &'m Matrix),
+}
+
+/// [`FrozenKernelJet::kernel_and_second_first_order`]: per-spin lists hold one
+/// matrix on a closed shell and `[α, β]` on an open one.
+pub(crate) struct KernelSecondFirstOrder {
+    /// `∂_t F_P[X]`.
+    pub(crate) kernel: Vec<Matrix>,
+    /// `∂_t F_PP[X, X]`.
+    pub(crate) second: Vec<Matrix>,
+    /// The `exchange.vsh` part of `second` (α Fock on an open shell).
+    pub(crate) vsh_second: Matrix,
+}
+
+impl<const D: usize, const ORDER: usize, const N: usize> EngineOutput<D, ORDER, N> {
+    /// One derivative slot of the summed Fock: `[F]`, or `[α, β]`.
+    fn spin_slots(&self, slot: usize) -> Vec<Matrix> {
+        std::iter::once(&self.total)
+            .chain(self.total_beta.as_ref())
+            .map(|jet| jet.derivative_matrix(slot))
+            .collect()
+    }
 }
 
 /// The pair object's read-out of the generic engine: the `s¹`, `s²` and `s⁰`
@@ -1691,9 +1969,22 @@ struct Engine<'e, 'a, const D: usize, const ORDER: usize, const N: usize> {
     /// sets, Ewald splitting and per-sector inputs of the density-Jet frozen
     /// functional); `None` for a molecule.
     periodic: Option<&'e FrozenContext<'a>>,
+    /// Whether [`Self::evaluate`] builds the density-independent operator
+    /// terms (`H0`, ACP, the H0 anisotropy, the reference-charge potentials).
+    /// They fill the `s⁰` slots only; an evaluation that reads nothing but
+    /// density derivatives skips them ([`Self::without_operators`]).
+    operators: bool,
 }
 
 impl<'e, 'a, const D: usize, const ORDER: usize, const N: usize> Engine<'e, 'a, D, ORDER, N> {
+    /// The engine without the density-independent operator terms: the `s⁰`
+    /// slots of its output are then NOT the frozen Fock, every slot with a
+    /// density variable is unchanged.
+    fn without_operators(mut self) -> Self {
+        self.operators = false;
+        self
+    }
+
     /// The parameter view the SCF ran under: the NN-xTB shifts of the state
     /// (none on a plain g-xTB state, where this is `gxtb()`), so every value
     /// slot is checked against the production tables at the SAME parameter
@@ -1890,9 +2181,10 @@ impl<'e, 'a, const D: usize, const ORDER: usize, const N: usize> Engine<'e, 'a, 
             // Route A walks the production image set); its value slot must be
             // the production periodic CN.
             Some(_) => {
-                let production = crate::coordination::gxtb_erf_coordination_numbers(
+                let production = crate::coordination::gxtb_erf_coordination_numbers_with_shifts(
                     jet.calculator.parameters(),
                     jet.molecule,
+                    jet.generated.electronic_state.nn_shift_view(),
                 )?;
                 if production.values.len() != nat || geometry.cn_h0.len() != nat {
                     return Err(GxtbError::DimensionMismatch {
@@ -1958,7 +2250,13 @@ impl<'e, 'a, const D: usize, const ORDER: usize, const N: usize> Engine<'e, 'a, 
                         )));
                     }
                 }
-                cn
+                // Radii that follow the geometry move the count as well; the
+                // seed carries that leg.
+                if jet.options.nn_path().is_some() {
+                    geometry.cn_h0.clone()
+                } else {
+                    cn
+                }
             }
         };
 
@@ -2043,6 +2341,7 @@ impl<'e, 'a, const D: usize, const ORDER: usize, const N: usize> Engine<'e, 'a, 
             spin_taylor: spin,
             spin_density,
             periodic,
+            operators: true,
         })
     }
 
@@ -2188,7 +2487,7 @@ impl<'e, 'a, const D: usize, const ORDER: usize, const N: usize> Engine<'e, 'a, 
                 "solvation.alpb" => {
                     // Re-checked here and not only in `refuse_unsupported`:
                     // the two key on different fields, and running the CPCM
-                    // chain on an ALPB model would be silent garbage.
+                    // chain on an ALPB model would be incorrect without a message.
                     if let Some(request) =
                         self.jet.options.solvation.as_ref().filter(|request| {
                             crate::solvation::quadratic_jet::supported(Some(request))
@@ -2364,6 +2663,13 @@ impl<'e, 'a, const D: usize, const ORDER: usize, const N: usize> Engine<'e, 'a, 
                 // the two production stages of one exchange evaluation stay
                 // adjacent.
                 "exchange.vsh" => {}
+                "nn_density" => match self.density_head_channel()? {
+                    Some((alpha, beta)) => {
+                        computed.push((term.id, alpha));
+                        computed_beta.extend(beta.map(|beta| (term.id, beta)));
+                    }
+                    None => push_zero(term.id, ChannelStatus::Inactive),
+                },
                 other => {
                     return Err(GxtbError::InvalidInput(format!(
                         "frozen kernel Jet: the term registry carries a channel this engine does \
@@ -2375,8 +2681,12 @@ impl<'e, 'a, const D: usize, const ORDER: usize, const N: usize> Engine<'e, 'a, 
         }
         // Density-independent operators contribute to the frozen Fock but
         // to neither density derivative.
-        let mut frozen_overrides = self.operator_frozen()?;
-        if let Some(gamma) = gamma.as_ref() {
+        let mut frozen_overrides = if self.operators {
+            self.operator_frozen()?
+        } else {
+            Vec::new()
+        };
+        if let Some(gamma) = gamma.as_ref().filter(|_| self.operators) {
             if potential.include_first_order_offsite
                 && potential.first_order_delta_reference.is_some()
             {
@@ -2400,10 +2710,12 @@ impl<'e, 'a, const D: usize, const ORDER: usize, const N: usize> Engine<'e, 'a, 
                 ));
             }
         }
-        if let Some(field) = potential
-            .electric_field
-            .filter(|field| field.iter().any(|&component| component != 0.0))
-        {
+        let base = potential.electric_field.unwrap_or([0.0; 3]);
+        let moving = self.geometry.field;
+        let field: [Jet<D, ORDER, N>; 3] = std::array::from_fn(|axis| {
+            moving.map_or(Jet::constant(0.0), |field| field[axis]) + Jet::constant(base[axis])
+        });
+        if self.operators && field.iter().any(is_live) {
             frozen_overrides.push((
                 "external_field",
                 self.electric_field_fock(field, charge_sign)?,
@@ -2604,6 +2916,63 @@ impl<'e, 'a, const D: usize, const ORDER: usize, const N: usize> Engine<'e, 'a, 
             1.0,
         );
         Ok(Some((alpha_fock, beta_fock)))
+    }
+
+    /// `nn_density`: the potentials `∂E/∂q_A` and `∂E/∂m_A` of an NN model's
+    /// density head on the Jet populations and features. The charge potential
+    /// maps as every charge channel, the spin one with the population sign
+    /// (`+w` on α, `−w` on β), as `GeneratedSccPotential` does. The β Fock is
+    /// `None` on a closed shell, whose moments and spin potential vanish.
+    #[allow(clippy::type_complexity)]
+    fn density_head_channel(
+        &self,
+    ) -> Result<Option<(JetMat<D, ORDER, N>, Option<JetMat<D, ORDER, N>>)>> {
+        let potential = self.potential;
+        let Some(head) = potential.density_head.as_ref() else {
+            return Ok(None);
+        };
+        let mut moments = vec![Jet::<D, ORDER, N>::constant(0.0); self.nat];
+        if let Some([alpha, beta]) = self.spin_density.as_ref() {
+            for mu in 0..self.nao {
+                let atom = potential.shell_atoms[potential.ao_shell[mu]];
+                for nu in 0..self.nao {
+                    moments[atom] += self.overlap.at(mu, nu) * (alpha.at(mu, nu) - beta.at(mu, nu));
+                }
+            }
+        }
+        let (charge, spin) = head.potentials_jet(
+            &self.q_atom,
+            &moments,
+            self.geometry.parameters.density_moves.as_ref(),
+        )?;
+        let shells = |atoms: &[Jet<D, ORDER, N>]| -> Vec<Jet<D, ORDER, N>> {
+            potential
+                .shell_atoms
+                .iter()
+                .map(|&atom| atoms[atom])
+                .collect()
+        };
+        let sign = if potential.use_population_sign_for_charge_potential_ao_mapping {
+            1.0
+        } else {
+            -1.0
+        };
+        let mut common = JetMat::<D, ORDER, N>::zeros(self.nao);
+        shell_potential_to_ao(
+            &mut common,
+            &self.overlap,
+            &potential.ao_shell,
+            &shells(&charge),
+            sign,
+        );
+        if self.spin_density.is_none() {
+            return Ok(Some((common, None)));
+        }
+        let spin = shells(&spin);
+        let mut beta = common.clone_scaled(1.0);
+        shell_potential_to_ao(&mut common, &self.overlap, &potential.ao_shell, &spin, 1.0);
+        shell_potential_to_ao(&mut beta, &self.overlap, &potential.ao_shell, &spin, -1.0);
+        Ok(Some((common, Some(beta))))
     }
 
     // -----------------------------------------------------------------------
@@ -2865,7 +3234,7 @@ impl<'e, 'a, const D: usize, const ORDER: usize, const N: usize> Engine<'e, 'a, 
     /// shell charge map and the atomic dipole integrals depend on geometry.
     fn electric_field_fock(
         &self,
-        field: [f64; 3],
+        field: [Jet<D, ORDER, N>; 3],
         charge_sign: f64,
     ) -> Result<JetMat<D, ORDER, N>> {
         let potential = self.potential;
@@ -2909,7 +3278,7 @@ impl<'e, 'a, const D: usize, const ORDER: usize, const N: usize> Engine<'e, 'a, 
             for (axis, strength) in field
                 .into_iter()
                 .enumerate()
-                .filter(|(_, value)| *value != 0.0)
+                .filter(|(_, value)| is_live(value))
             {
                 let power = AES_MOMENT_POWERS[axis];
                 let builder = |gauge| {
@@ -5172,6 +5541,134 @@ mod tests {
         (worst / scale, scale)
     }
 
+    /// The first-order entries (`Jet<2, 2, 6>`, `Jet<3, 2, 10>`,
+    /// `Jet<2, 3, 10>`, operators left out) return the slots of the pair
+    /// object, closed shell and per spin.
+    #[test]
+    fn the_first_order_entries_are_slots_of_the_pair_object() {
+        let calculator = calculator();
+        let close = |label: &str, a: &Matrix, b: &Matrix| {
+            let mut worst = 0.0_f64;
+            for i in 0..a.nrows() {
+                for j in 0..a.ncols() {
+                    worst = worst.max((a[(i, j)] - b[(i, j)]).abs());
+                }
+            }
+            assert!(b.max_abs() > 1.0e-4, "{label}: vacuous ({:.2e})", b.max_abs());
+            assert!(
+                worst <= 1.0e-12 * b.max_abs().max(1.0),
+                "{label}: {worst:.3e} on {:.3e}",
+                b.max_abs()
+            );
+        };
+        let unit = |nat: usize, coordinate: usize| {
+            let mut pattern = vec![[0.0; 3]; nat];
+            pattern[coordinate / 3][coordinate % 3] = 1.0;
+            pattern
+        };
+
+        let water = distorted_water();
+        let generated = calculator
+            .generate_scf_state(&water, options())
+            .expect("water SCF");
+        let density = generated.electronic_state.density.clone().expect("density");
+        let (x, y) = (direction(density.nrows(), 3), direction(density.nrows(), 5));
+        let settings = options();
+        let engine = FrozenKernelJet::new(&calculator, &water, &settings, &generated, &density);
+        for coordinate in [0, 5] {
+            let pattern = unit(water.len(), coordinate);
+            let of_x = engine
+                .fock_p_coordinates(coordinate, coordinate, &x)
+                .expect("pair object of X");
+            let of_y = engine
+                .fock_p_coordinates(coordinate, coordinate, &y)
+                .expect("pair object of Y");
+            let (kx, ky) = (
+                of_x.derivative([1, 0]).expect("slot"),
+                of_y.derivative([1, 0]).expect("slot"),
+            );
+            let one = engine
+                .kernel_first_order(&pattern, KernelDirection::Closed(&x))
+                .expect("one direction");
+            close("water K[X]", &one[0], kx);
+            let (px, py) = engine
+                .kernel_first_order_pair(
+                    &pattern,
+                    KernelDirection::Closed(&x),
+                    KernelDirection::Closed(&y),
+                )
+                .expect("two directions");
+            close("water pair K[X]", &px[0], kx);
+            close("water pair K[Y]", &py[0], ky);
+            let row = engine
+                .kernel_and_second_first_order(&pattern, KernelDirection::Closed(&x))
+                .expect("second");
+            close("water row K[X]", &row.kernel[0], kx);
+            close(
+                "water g[X, X]",
+                &row.second[0],
+                of_x.g_geometry([1, 0]).expect("slot"),
+            );
+            close(
+                "water VSH g[X, X]",
+                &row.vsh_second,
+                &of_x.channel("exchange.vsh").expect("channel").second_density[1],
+            );
+        }
+
+        let radical = distorted_nh2();
+        let generated = calculator
+            .generate_scf_state(&radical, options())
+            .expect("NH2 SCF");
+        let state = &generated.electronic_state;
+        let mut density = state.alpha_density.clone().expect("P^α");
+        density
+            .add_assign(state.beta_density.as_ref().expect("P^β"))
+            .expect("shape");
+        let (xa, xb) = (direction(density.nrows(), 3), direction(density.nrows(), 5));
+        let (ya, yb) = (direction(density.nrows(), 7), direction(density.nrows(), 9));
+        let engine = FrozenKernelJet::new(&calculator, &radical, &settings, &generated, &density);
+        let pattern = unit(radical.len(), 4);
+        let (alpha, beta) = engine
+            .fock_p_directions_unrestricted(&pattern, &pattern, &xa, &xb)
+            .expect("pair object of X");
+        let (of_ya, of_yb) = engine
+            .fock_p_directions_unrestricted(&pattern, &pattern, &ya, &yb)
+            .expect("pair object of Y");
+        let row = engine
+            .kernel_and_second_first_order(&pattern, KernelDirection::Spin(&xa, &xb))
+            .expect("second");
+        let (px, py) = engine
+            .kernel_first_order_pair(
+                &pattern,
+                KernelDirection::Spin(&xa, &xb),
+                KernelDirection::Spin(&ya, &yb),
+            )
+            .expect("two directions");
+        for (spin, (x_pair, y_pair)) in [(&alpha, &of_ya), (&beta, &of_yb)].into_iter().enumerate()
+        {
+            let kx = x_pair.derivative([1, 0]).expect("slot");
+            close("NH2 row K[X]", &row.kernel[spin], kx);
+            close("NH2 pair K[X]", &px[spin], kx);
+            close(
+                "NH2 pair K[Y]",
+                &py[spin],
+                y_pair.derivative([1, 0]).expect("slot"),
+            );
+            close(
+                "NH2 g[X, X]",
+                &row.second[spin],
+                x_pair.g_geometry([1, 0]).expect("slot"),
+            );
+        }
+        assert!(
+            engine
+                .kernel_first_order(&pattern, KernelDirection::Closed(&xa))
+                .is_err(),
+            "a closed-shell direction on an open-shell reference"
+        );
+    }
+
     #[test]
     fn first_order_matches_kernel_geometry_on_distorted_water() {
         first_order_gate(&distorted_water(), &options(), "water (all channels)");
@@ -5582,7 +6079,6 @@ mod tests {
                 &generated.electronic_state,
                 &generated.scc_potential,
                 &d_sym,
-                false,
             )
             .expect("K^T value");
             let mut worst_val = 0.0_f64;
@@ -5643,7 +6139,7 @@ mod tests {
             // Jet holds fixed, not the displaced SCF density.
             shifted.electronic_state.density = Some(density.clone());
             let state = &shifted.electronic_state;
-            apply_triplet_kernel(state, &shifted.scc_potential, &d_sym, false).expect("K^T")
+            apply_triplet_kernel(state, &shifted.scc_potential, &d_sym).expect("K^T")
         };
         let frozen_g_at = |coordinate: usize, step: f64| -> crate::matrix::Matrix {
             let mut atoms = molecule.atoms().to_vec();

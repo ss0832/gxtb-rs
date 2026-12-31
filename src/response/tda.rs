@@ -10,9 +10,10 @@ use crate::hessian::cpscf::OccVirtResponsePropagator;
 use crate::integrals::{GeneratedSccPotential, GeneratedScfOptions};
 use crate::matrix::Matrix;
 
+use super::metric_davidson::{MetricControls, MetricProblem};
 use super::davidson::{DavidsonOptions, DavidsonResult, davidson_lowest};
 use super::kernel::{
-    apply_singlet_kernel, apply_triplet_kernel, project_occ_virt,
+    AntisymmetricExchange, apply_singlet_kernel, apply_triplet_kernel, project_occ_virt,
     transition_density_from_amplitudes,
 };
 use super::{TdSpin, TdaEngineOptions};
@@ -72,7 +73,29 @@ impl OvSpace {
     }
 }
 
-/// One TDA sigma application: `σ = Δε·X + P_ov[𝒦^{S/T}[D(X)]]`.
+/// `σ += P_ov[2·F[D_a]]` of one spin channel (`super::kernel`): the half of
+/// the electron–hole attraction that the symmetric kernel leaves out of the
+/// Tamm–Dancoff matrix. `A − B` holds the same image twice.
+pub(crate) fn add_antisymmetric_exchange(
+    exchange: &AntisymmetricExchange,
+    potential: &GeneratedSccPotential,
+    propagator: &OccVirtResponsePropagator,
+    space: &OvSpace,
+    flat: &[f64],
+    scale: f64,
+    sigma: &mut [f64],
+) -> Result<()> {
+    let amplitudes = space.unflatten(flat, propagator.num_orbitals());
+    let density = transition_density_from_amplitudes(propagator, &amplitudes)?;
+    let image = project_occ_virt(propagator, &exchange.apply(potential, &density)?)?;
+    for (value, image) in sigma.iter_mut().zip(space.flatten(&image)) {
+        *value += scale * image;
+    }
+    Ok(())
+}
+
+/// One TDA sigma application: `σ = Δε·X + P_ov[𝒦^{S/T}[D(X)]]`, with the
+/// antisymmetric exchange when it is given.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn tda_sigma(
     state: &ElectronicState,
@@ -81,60 +104,98 @@ pub(crate) fn tda_sigma(
     propagator: &OccVirtResponsePropagator,
     space: &OvSpace,
     spin: TdSpin,
-    include_antisym_exchange: bool,
+    antisymmetric: Option<&AntisymmetricExchange>,
     flat: &[f64],
 ) -> Result<Vec<f64>> {
     let norb = propagator.num_orbitals();
     let amplitudes = space.unflatten(flat, norb);
     let density = transition_density_from_amplitudes(propagator, &amplitudes)?;
     let kernel_ao = match spin {
-        TdSpin::Singlet => apply_singlet_kernel(
-            state,
-            potential,
-            options,
-            &density,
-            include_antisym_exchange,
-        )?,
-        TdSpin::Triplet => {
-            apply_triplet_kernel(state, potential, &density, include_antisym_exchange)?
-        }
+        TdSpin::Singlet => apply_singlet_kernel(state, potential, options, &density)?,
+        TdSpin::Triplet => apply_triplet_kernel(state, potential, &density)?,
     };
     let coupling = project_occ_virt(propagator, &kernel_ao)?;
     let mut sigma = space.flatten(&coupling);
     for (value, (x, gap)) in sigma.iter_mut().zip(flat.iter().zip(space.gaps.iter())) {
         *value += gap * x;
     }
+    if let Some(exchange) = antisymmetric {
+        add_antisymmetric_exchange(
+            exchange, potential, propagator, space, flat, 1.0, &mut sigma,
+        )?;
+    }
     Ok(sigma)
 }
 
-/// Solve the closed-shell TDA eigenproblem for the lowest states. Returns the
-/// Davidson result together with the space/propagator the caller needs for
-/// properties (transition moments, dominant amplitudes).
-pub(crate) fn tda_excitations_engine(
-    state: &ElectronicState,
-    potential: &mut GeneratedSccPotential,
-    options: &GeneratedScfOptions,
-    propagator: &OccVirtResponsePropagator,
-    spin: TdSpin,
+/// The lowest roots of a Tamm–Dancoff matrix with the solver that also looks
+/// for low roots of a symmetry that no low orbital pair has. An attraction of
+/// the size of the orbital energy differences reorders the states, so such
+/// roots are common there.
+pub(crate) fn all_symmetry_tda_roots(
+    what: &str,
+    gaps: &[f64],
+    matvec: impl FnMut(&[f64]) -> Result<Vec<f64>>,
     engine: &TdaEngineOptions,
-) -> Result<(DavidsonResult, OvSpace)> {
-    let space = OvSpace::from_propagator(propagator);
-    let dim = space.dim();
+) -> Result<DavidsonResult> {
+    if gaps.is_empty() {
+        return Err(GxtbError::InvalidInput(format!(
+            "{what}: empty occupied-virtual excitation space"
+        )));
+    }
+    let solution = MetricProblem {
+        what,
+        diagonal: gaps,
+        weight: &vec![1.0; gaps.len()],
+        even: matvec,
+        metric: None::<fn(&[f64]) -> Result<Vec<f64>>>,
+    }
+    .solve(MetricControls {
+        n_states: engine.n_states,
+        buffer: engine.block_buffer,
+        tolerance: engine.tolerance,
+        max_iterations: engine.max_iterations,
+        max_subspace: engine.max_subspace,
+    })?;
+    let max_residual = solution
+        .roots
+        .iter()
+        .map(|root| root.residual)
+        .fold(0.0, f64::max);
+    Ok(DavidsonResult {
+        eigenvalues: solution.roots.iter().map(|root| root.value).collect(),
+        eigenvectors: solution
+            .roots
+            .into_iter()
+            .map(|root| root.vector.vector)
+            .collect(),
+        iterations: solution.iterations,
+        max_residual,
+        converged: true,
+        matvec_count: solution.applications,
+    })
+}
+
+/// The lowest roots of a Tamm–Dancoff matrix from its action. `gaps` is its
+/// diagonal without the interaction: it orders the starting vectors and
+/// preconditions the residuals. `what` names the method in errors.
+fn lowest_tda_roots(
+    what: &str,
+    gaps: &[f64],
+    matvec: &mut impl FnMut(&[f64]) -> Result<Vec<f64>>,
+    engine: &TdaEngineOptions,
+) -> Result<DavidsonResult> {
+    let dim = gaps.len();
     if dim == 0 {
-        return Err(GxtbError::InvalidInput(
-            "TDA: empty occupied-virtual excitation space".to_string(),
-        ));
+        return Err(GxtbError::InvalidInput(format!(
+            "{what}: empty occupied-virtual excitation space"
+        )));
     }
     let n_states = engine.n_states.min(dim);
     let block = (n_states + engine.block_buffer).min(dim);
 
     // Guesses: unit vectors on the smallest orbital-energy gaps.
     let mut order: Vec<usize> = (0..dim).collect();
-    order.sort_by(|&p, &q| {
-        space.gaps[p]
-            .partial_cmp(&space.gaps[q])
-            .expect("finite orbital gaps")
-    });
+    order.sort_by(|&p, &q| gaps[p].partial_cmp(&gaps[q]).expect("finite orbital gaps"));
     let guess: Vec<Vec<f64>> = order[..block]
         .iter()
         .map(|&k| {
@@ -143,20 +204,6 @@ pub(crate) fn tda_excitations_engine(
             v
         })
         .collect();
-
-    let gaps = space.gaps.clone();
-    let mut matvec = |flat: &[f64]| -> Result<Vec<f64>> {
-        tda_sigma(
-            state,
-            potential,
-            options,
-            propagator,
-            &space,
-            spin,
-            engine.include_antisym_exchange,
-            flat,
-        )
-    };
     let mut preconditioner = |residual: &[f64], theta: f64| -> Vec<f64> {
         residual
             .iter()
@@ -179,19 +226,50 @@ pub(crate) fn tda_excitations_engine(
         max_subspace: engine.max_subspace,
         block_size: block,
     };
-    let result = davidson_lowest(
-        dim,
-        &mut matvec,
-        &mut preconditioner,
-        guess,
-        &davidson_options,
-    )?;
+    let result = davidson_lowest(dim, matvec, &mut preconditioner, guess, &davidson_options)?;
     if !result.converged {
         return Err(GxtbError::InvalidInput(format!(
-            "TDA Davidson did not converge: residual {:.3e} after {} iterations",
+            "{what} Davidson did not converge: residual {:.3e} after {} iterations",
             result.max_residual, result.iterations
         )));
     }
+    Ok(result)
+}
+
+/// Solve the closed-shell TDA eigenproblem for the lowest states. Returns the
+/// Davidson result together with the space/propagator the caller needs for
+/// properties (transition moments, dominant amplitudes).
+pub(crate) fn tda_excitations_engine(
+    state: &ElectronicState,
+    potential: &mut GeneratedSccPotential,
+    options: &GeneratedScfOptions,
+    propagator: &OccVirtResponsePropagator,
+    spin: TdSpin,
+    engine: &TdaEngineOptions,
+) -> Result<(DavidsonResult, OvSpace)> {
+    let space = OvSpace::from_propagator(propagator);
+    let antisymmetric = if engine.include_antisym_exchange {
+        AntisymmetricExchange::new(state, potential, options)?
+    } else {
+        None
+    };
+    let mut matvec = |flat: &[f64]| -> Result<Vec<f64>> {
+        tda_sigma(
+            state,
+            potential,
+            options,
+            propagator,
+            &space,
+            spin,
+            antisymmetric.as_ref(),
+            flat,
+        )
+    };
+    let result = if antisymmetric.is_some() {
+        all_symmetry_tda_roots("TDA", &space.gaps, matvec, engine)?
+    } else {
+        lowest_tda_roots("TDA", &space.gaps, &mut matvec, engine)?
+    };
     Ok((result, space))
 }
 
@@ -209,6 +287,7 @@ pub(crate) fn tda_sigma_uhf(
     beta_space: &OvSpace,
     base_alpha: &Matrix,
     base_beta: &Matrix,
+    antisymmetric: Option<&AntisymmetricExchange>,
     flat: &[f64],
 ) -> Result<Vec<f64>> {
     use super::kernel::split_symmetric_antisymmetric;
@@ -219,7 +298,6 @@ pub(crate) fn tda_sigma_uhf(
     let x_beta = beta_space.unflatten(beta_flat, norb_beta);
     let d_alpha = transition_density_from_amplitudes(&system.alpha, &x_alpha)?;
     let d_beta = transition_density_from_amplitudes(&system.beta, &x_beta)?;
-    // Default convention (THEORY.md §2): kernels act on the symmetric parts.
     let (d_alpha_sym, _) = split_symmetric_antisymmetric(&d_alpha);
     let (d_beta_sym, _) = split_symmetric_antisymmetric(&d_beta);
     let (k_alpha, k_beta) = crate::hessian::cpscf_uhf::ucphf_analytic_kernel_apply(
@@ -241,6 +319,15 @@ pub(crate) fn tda_sigma_uhf(
     ) {
         *value += gap * x;
     }
+    if let Some(exchange) = antisymmetric {
+        let (alpha, beta) = sigma.split_at_mut(alpha_space.dim());
+        for (propagator, space, flat, sigma) in [
+            (&system.alpha, alpha_space, alpha_flat, alpha),
+            (&system.beta, beta_space, beta_flat, beta),
+        ] {
+            add_antisymmetric_exchange(exchange, potential, propagator, space, flat, 1.0, sigma)?;
+        }
+    }
     Ok(sigma)
 }
 
@@ -257,28 +344,13 @@ pub(crate) fn tda_excitations_engine_uhf(
 ) -> Result<(DavidsonResult, OvSpace, OvSpace)> {
     let alpha_space = OvSpace::from_propagator(&system.alpha);
     let beta_space = OvSpace::from_propagator(&system.beta);
-    let dim = alpha_space.dim() + beta_space.dim();
-    if dim == 0 {
-        return Err(GxtbError::InvalidInput(
-            "UHF-TDA: empty occupied-virtual excitation space".to_string(),
-        ));
-    }
-    let n_states = engine.n_states.min(dim);
-    let block = (n_states + engine.block_buffer).min(dim);
-
     let mut gaps = alpha_space.gaps.clone();
     gaps.extend_from_slice(&beta_space.gaps);
-    let mut order: Vec<usize> = (0..dim).collect();
-    order.sort_by(|&p, &q| gaps[p].partial_cmp(&gaps[q]).expect("finite orbital gaps"));
-    let guess: Vec<Vec<f64>> = order[..block]
-        .iter()
-        .map(|&k| {
-            let mut v = vec![0.0; dim];
-            v[k] = 1.0;
-            v
-        })
-        .collect();
-
+    let antisymmetric = if engine.include_antisym_exchange {
+        AntisymmetricExchange::new(state, potential, options)?
+    } else {
+        None
+    };
     let mut matvec = |flat: &[f64]| -> Result<Vec<f64>> {
         tda_sigma_uhf(
             state,
@@ -289,45 +361,15 @@ pub(crate) fn tda_excitations_engine_uhf(
             &beta_space,
             base_alpha,
             base_beta,
+            antisymmetric.as_ref(),
             flat,
         )
     };
-    let gaps_for_precondition = gaps.clone();
-    let mut preconditioner = |residual: &[f64], theta: f64| -> Vec<f64> {
-        residual
-            .iter()
-            .enumerate()
-            .map(|(k, &value)| {
-                let denom = gaps_for_precondition[k] - theta;
-                let clamped = if denom.abs() < 0.05 {
-                    0.05_f64.copysign(denom)
-                } else {
-                    denom
-                };
-                value / clamped
-            })
-            .collect()
+    let result = if antisymmetric.is_some() {
+        all_symmetry_tda_roots("UHF-TDA", &gaps, matvec, engine)?
+    } else {
+        lowest_tda_roots("UHF-TDA", &gaps, &mut matvec, engine)?
     };
-    let davidson_options = DavidsonOptions {
-        n_states,
-        tolerance: engine.tolerance,
-        max_iterations: engine.max_iterations,
-        max_subspace: engine.max_subspace,
-        block_size: block,
-    };
-    let result = davidson_lowest(
-        dim,
-        &mut matvec,
-        &mut preconditioner,
-        guess,
-        &davidson_options,
-    )?;
-    if !result.converged {
-        return Err(GxtbError::InvalidInput(format!(
-            "UHF-TDA Davidson did not converge: residual {:.3e} after {} iterations",
-            result.max_residual, result.iterations
-        )));
-    }
     Ok((result, alpha_space, beta_space))
 }
 
@@ -342,7 +384,7 @@ pub(crate) fn dense_tda_matrix(
     propagator: &OccVirtResponsePropagator,
     space: &OvSpace,
     spin: TdSpin,
-    include_antisym_exchange: bool,
+    antisymmetric: Option<&AntisymmetricExchange>,
 ) -> Result<Matrix> {
     let dim = space.dim();
     let mut a = Matrix::zeros(dim, dim);
@@ -356,7 +398,7 @@ pub(crate) fn dense_tda_matrix(
             propagator,
             space,
             spin,
-            include_antisym_exchange,
+            antisymmetric,
             &unit,
         )?;
         for (row, value) in sigma.into_iter().enumerate() {
@@ -432,7 +474,7 @@ mod tests {
                     &propagator,
                     &space,
                     spin,
-                    false,
+                    None,
                 )
                 .expect("dense A")
             };
@@ -526,7 +568,7 @@ mod tests {
                     &propagator,
                     &space,
                     spin,
-                    false,
+                    None,
                 )
                 .expect("dense A")
             };
@@ -639,6 +681,7 @@ mod tests {
                     &beta_space,
                     &base_alpha,
                     &base_beta,
+                    None,
                     &unit,
                 )
                 .expect("uhf sigma")

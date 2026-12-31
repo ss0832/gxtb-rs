@@ -46,9 +46,8 @@
 //! * OMITTED, and said on every surface: the relativistic mass and
 //!   diamagnetic gauge corrections and every second-order spin–orbit term;
 //!   any anti-Hermitian exchange in the dynamic response (the TD convention
-//!   of `α(ω)`, `β(ω)`, `γ(ω)`; the static magnetic sector's `K_anti` is a
-//!   different Hamiltonian — theory OPEN 15.8(a) — and MOKE inherits the TD
-//!   one); every nuclear/vibrational and local-field contribution, and the
+//!   of `α(ω)`, `β(ω)`, `γ(ω)`; the static magnetic sector keeps its
+//!   `K_anti`, and MOKE inherits the TD convention); every nuclear/vibrational and local-field contribution, and the
 //!   bulk conversion to a Kerr rotation angle, which needs a medium.
 //! * `ζ` is a REQUIRED input with no default; `ω` must lie below the lowest
 //!   UHF-RPA excitation (refused by name above it, as `α(ω)` is).
@@ -297,7 +296,7 @@ pub fn magneto_optical_response(
          density of the two fields at -omega and +omega, bilinear in Z and the odd half \
          D = omega Delta^-1 Z of the Casida response, algebraic under the crate's TD \
          convention A - B = Delta (no anti-Hermitian exchange in the dynamic response; the \
-         static magnetic sector's K_anti is a different Hamiltonian, theory OPEN 15.8(a)). \
+         static magnetic sector keeps its K_anti). \
          INCLUDED: the coupled paired TD-HF response of both channels and the on-site \
          zeta L.S to first order. OMITTED: the relativistic mass and diamagnetic gauge \
          corrections, second-order spin-orbit terms, nuclear / local-field contributions \

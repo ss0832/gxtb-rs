@@ -2,7 +2,7 @@
 // This file is part of gxtb-rs.
 //! Total energy and nuclear derivatives of molecular noncollinear spinor g-xTB.
 
-mod exchange;
+pub(crate) mod exchange;
 mod nuclear;
 mod periodic;
 mod spin_projection;
@@ -10,13 +10,14 @@ mod thermal;
 
 pub use periodic::{
     GksDerivativeOrder, PeriodicGksResult, periodic_gks, periodic_gks_orbital_magnetization,
+    periodic_gks_with_stress,
 };
 pub use spin_projection::{TotalSpinAnalysis, TotalSpinWeight, spinor_spin_weights};
 
 use super::noncollinear::{
     BlochPencil, NoncollinearExchangeRoute, NoncollinearScfInput, NoncollinearScfResult,
-    SpinBlockDensity, SpinRotation, SpinorOccupation, noncollinear_spin_energy_and_fock,
-    run_gks_spinor_scf, spinor_operator_energy,
+    SecondOrderReference, SpinBlockDensity, SpinRotation, SpinorOccupation,
+    noncollinear_spin_energy_and_fock, run_gks_spinor_scf, spinor_operator_energy,
 };
 use super::{ZetaModel, spin_orbit_operator};
 use crate::calculator::{EnergyBreakdown, GxtbCalculator};
@@ -40,6 +41,10 @@ pub struct MolecularGksResult {
     pub provenance: Provenance,
     /// The on-site spin–orbit model and operator diagnostics, when requested.
     pub spin_orbit: Option<GksSpinOrbit>,
+    /// Dipole moment of the total density in e bohr about the coordinate
+    /// origin; `None` for the torus of a periodic calculation. With post-SCF
+    /// CPCM-X it includes the restoring response and comes with the gradient.
+    pub dipole: Option<[f64; 3]>,
     overlap: Matrix,
 }
 
@@ -120,7 +125,11 @@ pub struct MolecularGksHessian {
     pub thermal_stability_floor: Option<f64>,
     /// Maximum antisymmetry of the unaveraged Cartesian Hessian.
     pub asymmetry: f64,
-    /// Provenance of the Hessian.
+    /// Dipole moment, static polarizability and atomic polar tensors from the
+    /// same response; `None` for the torus of a periodic calculation.
+    pub electric: Option<crate::response::apt::ElectricResponse>,
+    /// Provenance of the Hessian. The restoring part of post-SCF CPCM-X is an
+    /// analytic Hessian differentiated in the strength of the free energy.
     pub provenance: Provenance,
 }
 
@@ -133,7 +142,7 @@ pub struct MolecularGksHessian {
 /// operator to the Hamiltonian.
 ///
 /// # Errors
-/// Periodic, iterated-basis-charge, finite magnetic field, or CPCM-X
+/// Periodic, iterated-basis-charge or finite magnetic field
 /// input, an input rotation count other than the number of atoms, and an
 /// unconverged or inconsistent stationary spinor determinant.
 pub fn molecular_gks(
@@ -143,15 +152,73 @@ pub fn molecular_gks(
     site_rotations: Option<&[SpinRotation]>,
     gradient: bool,
 ) -> Result<MolecularGksResult> {
-    let (result, _) = stationary_point(
+    molecular_energy(
         calculator,
         molecule,
         options,
         site_rotations,
         gradient,
         None,
+    )
+}
+
+/// The stationary point and what is added to it after the SCF: the post-SCF
+/// CPCM-X restoring energy, whose gradient follows the relaxed charges.
+fn molecular_energy(
+    calculator: &GxtbCalculator,
+    molecule: &Molecule,
+    mut options: GeneratedScfOptions,
+    site_rotations: Option<&[SpinRotation]>,
+    gradient: bool,
+    model: Option<&ZetaModel>,
+) -> Result<MolecularGksResult> {
+    let post = crate::solvation::cpcmx_post::requested(&options);
+    options.need_hessian |= post && gradient;
+    let (mut result, point) = stationary_point(
+        calculator,
+        molecule,
+        options,
+        site_rotations,
+        gradient,
+        model,
         None,
     )?;
+    if !post {
+        return Ok(result);
+    }
+    let options = point.generated.scc_options.clone();
+    let reference = result.clone();
+    let correction = if let Some(gradient) = result.gradient.as_mut() {
+        let (_, [densities, field]) =
+            nuclear::relax_with_densities(calculator, molecule, reference, point.clone())?;
+        let correction = crate::solvation::cpcmx_post::correction_at_density_response(
+            molecule,
+            &options,
+            &point.generated,
+            &densities,
+        )?;
+        for (value, extra) in gradient.iter_mut().zip(&correction.gradient) {
+            for axis in 0..3 {
+                value[axis] += extra[axis];
+            }
+        }
+        if let Some(dipole) = result.dipole.as_mut() {
+            let extra = crate::solvation::cpcmx_post::electric::dipole_from_density_response(
+                &point.generated,
+                &options,
+                &field,
+            )?;
+            for (value, extra) in dipole.iter_mut().zip(extra) {
+                *value += extra;
+            }
+        }
+        correction.energy
+    } else {
+        // The moment of the total energy needs the density response.
+        result.dipole = None;
+        crate::solvation::cpcmx_post::energy_at_state(molecule, &options, &point.generated)?
+    };
+    result.energy.components.solvation += correction;
     Ok(result)
 }
 
@@ -167,16 +234,14 @@ pub fn molecular_gks_with_soc(
     gradient: bool,
     model: &ZetaModel,
 ) -> Result<MolecularGksResult> {
-    let (result, _) = stationary_point(
+    molecular_energy(
         calculator,
         molecule,
         options,
         site_rotations,
         gradient,
         Some(model),
-        None,
-    )?;
-    Ok(result)
+    )
 }
 
 /// Relax the complex spinor orbitals against each Cartesian displacement.
@@ -188,20 +253,10 @@ pub fn molecular_gks_with_soc(
 pub fn molecular_gks_hessian(
     calculator: &GxtbCalculator,
     molecule: &Molecule,
-    mut options: GeneratedScfOptions,
+    options: GeneratedScfOptions,
     site_rotations: Option<&[SpinRotation]>,
 ) -> Result<MolecularGksHessian> {
-    options.need_hessian = true;
-    let (reference, point) = stationary_point(
-        calculator,
-        molecule,
-        options,
-        site_rotations,
-        true,
-        None,
-        None,
-    )?;
-    nuclear::relax(calculator, molecule, reference, point)
+    relaxed_hessian(calculator, molecule, options, site_rotations, None)
 }
 
 /// Analytic relaxed Cartesian Hessian with an explicitly chosen on-site SOC model.
@@ -211,23 +266,52 @@ pub fn molecular_gks_hessian(
 pub fn molecular_gks_hessian_with_soc(
     calculator: &GxtbCalculator,
     molecule: &Molecule,
-    mut options: GeneratedScfOptions,
+    options: GeneratedScfOptions,
     site_rotations: Option<&[SpinRotation]>,
     model: &ZetaModel,
 ) -> Result<MolecularGksHessian> {
-    options.need_hessian = true;
-    let (reference, point) = stationary_point(
-        calculator,
-        molecule,
-        options,
-        site_rotations,
-        true,
-        Some(model),
-        None,
-    )?;
-    nuclear::relax(calculator, molecule, reference, point)
+    relaxed_hessian(calculator, molecule, options, site_rotations, Some(model))
 }
 
+/// The Hessian of a variational energy, or the one of post-SCF CPCM-X: the
+/// conductor's plus the derivative of the self-consistent model's in the
+/// strength of the restoring free energy.
+fn relaxed_hessian(
+    calculator: &GxtbCalculator,
+    molecule: &Molecule,
+    mut options: GeneratedScfOptions,
+    site_rotations: Option<&[SpinRotation]>,
+    model: Option<&ZetaModel>,
+) -> Result<MolecularGksHessian> {
+    use crate::solvation::restoring_strength;
+    if !crate::solvation::cpcmx_post::requested(&options) {
+        options.need_hessian = true;
+        let (reference, point) =
+            stationary_point(calculator, molecule, options, site_rotations, true, model, None)?;
+        return nuclear::relax(calculator, molecule, reference, point);
+    }
+    let at = |options: GeneratedScfOptions| {
+        relaxed_hessian(calculator, molecule, options, site_rotations, model)
+    };
+    let mut hessian = at(restoring_strength::conductor(&options))?;
+    let slope = restoring_strength::slope(&options, |options| {
+        let hessian = at(options.clone())?;
+        let electric = hessian.electric.iter().flat_map(|electric| electric.values());
+        Ok(hessian.matrix.data().iter().chain(electric).copied().collect())
+    })?;
+    let electric = hessian.electric.iter_mut().flat_map(|electric| electric.values_mut());
+    restoring_strength::add_to(
+        hessian.matrix.data_mut().iter_mut().chain(electric),
+        &slope.values,
+    );
+    hessian.reference =
+        molecular_energy(calculator, molecule, options, site_rotations, true, model)?;
+    hessian.provenance = Provenance::FiniteDifference { step: restoring_strength::STEP };
+    crate::diagnostics::warning_sink::emit(&restoring_strength::note("Hessian", &slope));
+    Ok(hessian)
+}
+
+#[derive(Clone)]
 struct StationaryPoint {
     generated: GeneratedScfState,
     spin_density: SpinBlockDensity,
@@ -259,15 +343,6 @@ fn stationary_point(
             "requires cold basis charges and zero orbital magnetic field",
         ));
     }
-    if options
-        .solvation
-        .as_ref()
-        .is_some_and(|solvent| solvent.method == crate::solvation::SolvationMethod::Cpcm)
-    {
-        return Err(invalid(
-            "CPCM and CPCM-X are unavailable for the spinor variational functional",
-        ));
-    }
     if site_rotations.is_some_and(|rotations| rotations.len() != molecule.len()) {
         return Err(invalid("requires one initial spin rotation per atom"));
     }
@@ -290,7 +365,8 @@ fn stationary_point(
     }
     options.include_derivative_buffers = gradient;
     options.derivative_streaming = false;
-    let mut generated = calculator.generate_scf_state(molecule, options.clone())?;
+    let mut generated =
+        crate::integrals::roks::open_shell_seed_state(calculator, molecule, &options)?;
     let electronic = &generated.electronic_state;
     let total = electronic
         .density
@@ -324,11 +400,6 @@ fn stationary_point(
         initial,
         route: NoncollinearExchangeRoute::AddSubtractInUhfOperationOrder,
     };
-    // The molecular spinor solver keeps its single-density damping. The
-    // periodic solver has a joint spinor accelerator for a magnetic seed.
-    if grid.is_none() {
-        options.scf.diis_size = 1;
-    }
     let soc = soc_model
         .map(|model| spin_orbit_operator(&generated.scc_potential, model))
         .transpose()?;
@@ -351,6 +422,10 @@ fn stationary_point(
         operator,
         kt,
         grid.as_ref(),
+        &SecondOrderReference {
+            state: &generated.electronic_state,
+            options: &generated.scc_options,
+        },
     )?;
     if !spinor.converged {
         return Err(invalid(format!(
@@ -411,34 +486,27 @@ fn stationary_point(
         assembled.energy.electronic_entropy = thermal.negative_entropy_hartree;
     }
     if gradient {
-        let rows = exchange::gradient_correction(&generated, &charge_state, &spin_density)?;
         let overlap_derivatives = charge_state
             .overlap_derivatives
             .as_ref()
             .ok_or_else(|| invalid("the analytic gradient needs overlap derivative buffers"))?;
-        let potential = &generated.scc_potential;
-        let spin = noncollinear_spin_energy_and_fock(potential, &spin_density)?;
-        for (coordinate, (correction, overlap_derivative)) in
-            rows.iter().zip(overlap_derivatives.iter()).enumerate()
-        {
-            let spin_gradient = if let Some(spin) = &spin {
-                let response = spin_density.shell_magnetization(
-                    overlap_derivative,
-                    &potential.ao_shell,
-                    potential.shells.len(),
-                )?;
-                spin.potential
-                    .iter()
-                    .zip(response.iter())
-                    .map(|(v, dm)| (0..3).map(|axis| v[axis] * dm[axis]).sum::<f64>())
-                    .sum::<f64>()
-            } else {
-                0.0
-            };
-            assembled.gradient[coordinate / 3][coordinate % 3] += correction + spin_gradient;
+        let rows = spin_block_derivatives(
+            &generated,
+            &charge_state,
+            &spin_density,
+            overlap_derivatives,
+            None,
+        )?;
+        for (coordinate, value) in rows.into_iter().enumerate() {
+            assembled.gradient[coordinate / 3][coordinate % 3] += value;
         }
     }
     generated.electronic_state = charge_state;
+    let dipole = if molecule.cell().is_none() {
+        Some(crate::response::apt::state_dipole(molecule, &generated)?)
+    } else {
+        None
+    };
     Ok((
         MolecularGksResult {
             energy: GksEnergy {
@@ -454,6 +522,7 @@ fn stationary_point(
                 max_abs: source.max_abs,
                 hermiticity_residual: source.hermiticity_residual,
             }),
+            dipole,
             overlap: generated.overlap.clone(),
         },
         StationaryPoint {
@@ -462,6 +531,77 @@ fn stationary_point(
             requested_geometry: options,
         },
     ))
+}
+
+/// What the spin blocks add to the derivative of the closed-shell functional of
+/// the total density: the two-component exchange minus the restricted one, and
+/// the shell-magnetization term `Σ_l v⃗_l·dm⃗_l`, along each overlap derivative.
+fn spin_block_derivatives(
+    generated: &GeneratedScfState,
+    charge_state: &crate::calculator::ElectronicState,
+    spin_density: &SpinBlockDensity,
+    overlap_derivatives: &[Matrix],
+    tables: Option<[&[Matrix]; 3]>,
+) -> Result<Vec<f64>> {
+    let mut rows = exchange::gradient_correction(generated, charge_state, spin_density, tables)?;
+    let potential = &generated.scc_potential;
+    if let Some(spin) = noncollinear_spin_energy_and_fock(potential, spin_density)? {
+        for (row, overlap_derivative) in rows.iter_mut().zip(overlap_derivatives) {
+            let response = spin_density.shell_magnetization(
+                overlap_derivative,
+                &potential.ao_shell,
+                potential.shells.len(),
+            )?;
+            *row += spin
+                .potential
+                .iter()
+                .zip(response.iter())
+                .map(|(v, dm)| (0..3).map(|axis| v[axis] * dm[axis]).sum::<f64>())
+                .sum::<f64>();
+        }
+    }
+    Ok(rows)
+}
+
+/// The analytic strain derivative `σ = (1/V) dA/dε` of a stationary periodic
+/// spinor state at fixed electron count and temperature. The restricted
+/// functional of the total density contributes the production tensor (with the
+/// spinor `W = P F P`, or `C f ε C†`), the spin blocks their correction. The
+/// on-site `ζ L·S` operator has no strain derivative at fixed density.
+fn stationary_stress(
+    calculator: &GxtbCalculator,
+    molecule: &Molecule,
+    point: &StationaryPoint,
+) -> Result<[[f64; 3]; 3]> {
+    let options = &point.requested_geometry;
+    if options.nn_shifts.is_some() {
+        return Err(GxtbError::NotImplemented {
+            feature: "the spinor GKS stress with NN parameter shifts".to_string(),
+            stage: "the analytic stress (it reads the unshifted parameters)".to_string(),
+        });
+    }
+    let volume = molecule
+        .cell()
+        .ok_or_else(|| invalid("the stress needs a periodic cell"))?
+        .volume();
+    let mut stress = crate::calculator::periodic_analytic_stress_from_state(
+        calculator,
+        molecule,
+        options,
+        &point.generated,
+    )?;
+    let tables = crate::calculator::exchange_strain_tables(calculator, molecule, options)?;
+    let rows = spin_block_derivatives(
+        &point.generated,
+        &point.generated.electronic_state,
+        &point.spin_density,
+        &tables.overlap,
+        Some([&tables.overlap, &tables.gamma, &tables.bocorr]),
+    )?;
+    for (component, value) in rows.into_iter().enumerate() {
+        stress[component / 3][component % 3] += value / volume;
+    }
+    Ok(stress)
 }
 
 fn weighted_charge_density(spinor: &NoncollinearScfResult) -> Matrix {

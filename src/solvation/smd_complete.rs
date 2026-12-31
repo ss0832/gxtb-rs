@@ -69,10 +69,13 @@ const OXYGEN_ACIDITY_THRESHOLD: f64 = 0.43;
 /// The slope of that growth, applied in bohr as the reference does.
 const OXYGEN_RADIUS_SLOPE: f64 = 1.8;
 
+/// Distance (Å) from a zero-width switch inside which no tension is returned.
+const STEP_EDGE_MARGIN: f64 = 1.0e-9;
+
 /// The SMD surface tensions of one solvent, resolved through the descriptors.
 #[derive(Clone, Debug)]
 pub(crate) struct SmdModel {
-    parameters: SmdParameters,
+    pub(super) parameters: SmdParameters,
     /// The solvent's hydrogen-bond acidity `α`, kept for the oxygen radius.
     alpha: f64,
     directory: crate::parameters::ParameterSource,
@@ -223,84 +226,41 @@ impl SmdModel {
     where
         f64: LhsOps<T>,
     {
-        let radii = self.radii(numbers)?;
-        let area = super::sasa::surface_areas_value(positions, &radii, grid)
-            .ok_or_else(|| invalid("unsupported SASA grid"))?;
-        let parameters = &self.parameters;
-        let mut energy = T::from_f64(0.0);
-        for i in 0..numbers.len() {
-            let mut tension = T::from_f64(self.atomic(numbers[i])) + parameters.molecular;
-            // `Σ_{j≠i, Z_j = z} T(i, j)` with the (a, b) pair cut-off.
-            let sum = |z: u8, a: u8, b: u8| -> Result<T> {
-                let mut value = T::from_f64(0.0);
-                for j in 0..numbers.len() {
-                    if j != i && numbers[j] == z {
-                        value += self.switch(positions, i, j, a, b)?;
-                    }
-                }
-                Ok(value)
-            };
-            match numbers[i] {
-                1 => {
-                    tension += sum(6, 1, 6)? * self.pair(1, 6) + sum(8, 1, 8)? * self.pair(1, 8);
-                }
-                6 => {
-                    let nitrogen = sum(7, 6, 7)?;
-                    tension +=
-                        sum(6, 6, 6)? * self.pair(6, 6) + nitrogen * nitrogen * self.pair(6, 7);
-                }
-                7 => {
-                    let mut carbon = T::from_f64(0.0);
-                    let mut nc3 = T::from_f64(0.0);
-                    for j in 0..numbers.len() {
-                        if numbers[j] == 6 {
-                            let mut neighbours = T::from_f64(0.0);
-                            for k in 0..numbers.len() {
-                                if k != i && k != j {
-                                    neighbours += self.switch(positions, j, k, 6, numbers[k])?;
-                                }
-                            }
-                            carbon += self.switch(positions, i, j, 6, 6)? * neighbours * neighbours;
-                            nc3 += switching(
-                                distance(positions, i, j),
-                                parameters.nc3_cutoff,
-                                parameters.nc3_width,
-                            )?;
-                        }
-                    }
-                    // `carbon^1.3` through `exp(1.3 ln)`; at exactly zero every
-                    // switch vanishes locally and the term (and its derivative,
-                    // the exponent being > 1) is zero, so the branch is a
-                    // value guard rather than a kink.
-                    if carbon.value() > 0.0 {
-                        tension += (carbon.ln() * 1.3).exp() * self.pair(7, 6);
-                    }
-                    tension += nc3 * parameters.nc3;
-                }
-                8 => {
-                    for z in [6, 7, 8, 15] {
-                        if self.pair(8, z) != 0.0 {
-                            tension += sum(z, 8, z)? * self.pair(8, z);
-                        }
-                    }
-                }
-                _ => {}
-            }
-            energy += tension * area[i] * area_energy_scale();
-        }
-        Ok(energy)
+        self.energy_with_probe(positions, numbers, SMD_PROBE_RADIUS_BOHR, grid)
+    }
+
+    /// [`Self::energy`] with an explicit probe radius (bohr).
+    pub(super) fn energy_with_probe<T: Scalar>(
+        &self,
+        positions: &[[T; 3]],
+        numbers: &[u8],
+        probe_bohr: f64,
+        grid: usize,
+    ) -> Result<T>
+    where
+        f64: LhsOps<T>,
+    {
+        let radii = self.radii_with_probe(numbers, probe_bohr)?;
+        let atoms = atomic_energies(&self.parameters, positions, numbers, &radii, grid)?;
+        Ok(atoms
+            .into_iter()
+            .fold(T::from_f64(0.0), |sum, value| sum + value))
     }
 
     /// The SASA radii in bohr: the intrinsic Coulomb radius, the oxygen
     /// acidity increment and the probe, all in the reference's units.
     fn radii(&self, numbers: &[u8]) -> Result<Vec<f64>> {
+        self.radii_with_probe(numbers, SMD_PROBE_RADIUS_BOHR)
+    }
+
+    fn radii_with_probe(&self, numbers: &[u8], probe_bohr: f64) -> Result<Vec<f64>> {
         let mut radii = super::smd::load_smd_radii(&self.directory, numbers)?;
         for (radius, &z) in radii.iter_mut().zip(numbers) {
             *radius /= BOHR_TO_ANGSTROM;
             if z == 8 && self.alpha < OXYGEN_ACIDITY_THRESHOLD {
                 *radius += OXYGEN_RADIUS_SLOPE * (OXYGEN_ACIDITY_THRESHOLD - self.alpha);
             }
-            *radius += SMD_PROBE_RADIUS_BOHR;
+            *radius += probe_bohr;
         }
         Ok(radii)
     }
@@ -352,34 +312,145 @@ impl SmdModel {
         }
         Ok(())
     }
+}
 
-    fn atomic(&self, z: u8) -> f64 {
-        self.parameters
+/// The atomic CDS energies `(σ_k + σ^[M]) A_k` (Eh) for explicit parameters
+/// and SASA radii (bohr, probe included). Their sum is `G_CDS`.
+pub(super) fn atomic_energies<T: Scalar>(
+    parameters: &SmdParameters,
+    positions: &[[T; 3]],
+    numbers: &[u8],
+    radii_bohr: &[f64],
+    grid: usize,
+) -> Result<Vec<T>>
+where
+    f64: LhsOps<T>,
+{
+    let area = super::sasa::surface_areas_value(positions, radii_bohr, grid)
+        .ok_or_else(|| {
+            invalid(format!(
+                "no Lebedev grid of {grid} points; available sizes are {:?}",
+                super::lebedev::AVAILABLE_GRID_SIZES
+            ))
+        })?;
+    (0..numbers.len())
+        .map(|atom| {
+            let tension = surface_tension(parameters, positions, numbers, atom)?;
+            Ok((tension + parameters.molecular) * area[atom] * area_energy_scale())
+        })
+        .collect()
+}
+
+/// numsa's `calc_surft` for one atom: `σ_k` in cal/(mol Å²), without the
+/// molecular tension `σ^[M]`.
+///
+/// The element dispatch, the squared nitrogen coordination of carbon, the
+/// `[Σ_C T(N,C) (Σ_k T(C,k))²]^1.3` term and the `N(C)₃` term are the ones of
+/// `src/smd/sigma.f90`. Pairs that it does not visit carry no tension even
+/// when a table holds a value for them.
+pub(super) fn surface_tension<T: Scalar>(
+    parameters: &SmdParameters,
+    positions: &[[T; 3]],
+    numbers: &[u8],
+    i: usize,
+) -> Result<T>
+where
+    f64: LhsOps<T>,
+{
+    let mut tension = T::from_f64(
+        parameters
             .atomic
-            .get(symbol(z))
+            .get(symbol(numbers[i]))
             .copied()
-            .unwrap_or(0.0)
+            .unwrap_or(0.0),
+    );
+    // `Σ_{j≠i, Z_j = z} T(i, j)` with the (a, b) pair cut-off.
+    let sum = |z: u8, a: u8, b: u8| -> Result<T> {
+        let mut value = T::from_f64(0.0);
+        for j in 0..numbers.len() {
+            if j != i && numbers[j] == z {
+                value += pair_switch(parameters, positions, i, j, a, b)?;
+            }
+        }
+        Ok(value)
+    };
+    let pair = |a: u8, b: u8| pair_tension(parameters, a, b);
+    match numbers[i] {
+        1 => {
+            tension += sum(6, 1, 6)? * pair(1, 6) + sum(8, 1, 8)? * pair(1, 8);
+        }
+        6 => {
+            let nitrogen = sum(7, 6, 7)?;
+            tension += sum(6, 6, 6)? * pair(6, 6) + nitrogen * nitrogen * pair(6, 7);
+        }
+        7 => {
+            let mut carbon = T::from_f64(0.0);
+            let mut nc3 = T::from_f64(0.0);
+            for j in 0..numbers.len() {
+                if numbers[j] == 6 {
+                    let mut neighbours = T::from_f64(0.0);
+                    for k in 0..numbers.len() {
+                        if k != i && k != j {
+                            neighbours +=
+                                pair_switch(parameters, positions, j, k, 6, numbers[k])?;
+                        }
+                    }
+                    carbon += pair_switch(parameters, positions, i, j, 6, 6)?
+                        * neighbours
+                        * neighbours;
+                    nc3 += switching(
+                        distance(positions, i, j),
+                        parameters.nc3_cutoff,
+                        parameters.nc3_width,
+                    )?;
+                }
+            }
+            // `carbon^1.3` through `exp(1.3 ln)`; at exactly zero every
+            // switch vanishes locally and the term (and its derivative,
+            // the exponent being > 1) is zero, so the branch is a
+            // value guard rather than a kink.
+            if carbon.value() > 0.0 {
+                tension += (carbon.ln() * 1.3).exp() * pair(7, 6);
+            }
+            tension += nc3 * parameters.nc3;
+        }
+        8 => {
+            for z in [6, 7, 8, 15] {
+                if pair(8, z) != 0.0 {
+                    tension += sum(z, 8, z)? * pair(8, z);
+                }
+            }
+        }
+        _ => {}
     }
+    Ok(tension)
+}
 
-    fn pair(&self, a: u8, b: u8) -> f64 {
-        self.parameters
-            .pair
-            .get(&(symbol(a).into(), symbol(b).into()))
-            .copied()
-            .unwrap_or(0.0)
-    }
+fn pair_tension(parameters: &SmdParameters, a: u8, b: u8) -> f64 {
+    parameters
+        .pair
+        .get(&(symbol(a).into(), symbol(b).into()))
+        .copied()
+        .unwrap_or(0.0)
+}
 
-    fn switch<T: Scalar>(&self, x: &[[T; 3]], i: usize, j: usize, a: u8, b: u8) -> Result<T>
-    where
-        f64: LhsOps<T>,
-    {
-        let key = (symbol(a).into(), symbol(b).into());
-        switching(
-            distance(x, i, j),
-            self.parameters.cutoff.get(&key).copied().unwrap_or(0.0),
-            self.parameters.width.get(&key).copied().unwrap_or(0.0),
-        )
-    }
+fn pair_switch<T: Scalar>(
+    parameters: &SmdParameters,
+    x: &[[T; 3]],
+    i: usize,
+    j: usize,
+    a: u8,
+    b: u8,
+) -> Result<T>
+where
+    f64: LhsOps<T>,
+{
+    let key = (symbol(a).into(), symbol(b).into());
+    switching(
+        distance(x, i, j),
+        parameters.cutoff.get(&key).copied().unwrap_or(0.0),
+        parameters.width.get(&key).copied().unwrap_or(0.0),
+    )
 }
 
 /// Lowercase element symbol for the parameter tables; an element outside the
@@ -404,21 +475,35 @@ where
 }
 
 /// numsa's switching function `exp(Δr/(r − R − Δr))` for `r < R + Δr`, zero
-/// beyond. A zero width would be a step and is refused when it would fire.
+/// beyond.
+///
+/// CPCM-X ships `Δr = 0` for the (O, P) pair with `R = 2.10 Å`. The function
+/// is then the unit step `exp(0) = 1` inside `R`, which is what the reference
+/// evaluates for every P–O bond, and it is flat on either side. Only the jump
+/// itself has no derivative, so a pair on the edge is refused by name.
 fn switching<T: Scalar>(r: T, cutoff: f64, width: f64) -> Result<T>
 where
     f64: LhsOps<T>,
 {
     let end = cutoff_end(cutoff, width);
+    if width <= 0.0 && on_step(r.value(), end) {
+        return Err(invalid(format!(
+            "an atom pair sits on the zero-width SMD switch at {end} Å, where the surface \
+             tension jumps and has no derivative"
+        )));
+    }
     if r.value() >= end {
         return Ok(T::from_f64(0.0));
     }
     if width <= 0.0 {
-        return Err(invalid(
-            "zero-width SMD switch is discontinuous at this geometry",
-        ));
+        return Ok(T::from_f64(1.0));
     }
     Ok((T::from_f64(width) / (r - end)).exp())
+}
+
+/// Whether a distance lies on the jump of a zero-width switch.
+fn on_step(distance: f64, end: f64) -> bool {
+    end > 0.0 && (distance - end).abs() <= STEP_EDGE_MARGIN
 }
 
 fn cutoff_end(cutoff: f64, width: f64) -> f64 {
@@ -465,45 +550,48 @@ mod tests {
         (vec![8, 1, 1], bohr)
     }
 
-    /// HARD gate: for water the generic assembly reproduces the shipped
-    /// water CDS path (`smd::cds_energy_with_radii`) term for term.
-    ///
-    /// The two are different code: the water path assembles the tensions by
-    /// hand for H and O, the generic one dispatches on the element with the
-    /// full numsa set. Agreement pins the generic assembly to the path the
-    /// transcription gates already cover, with the reference's own probe and
-    /// grid on both sides.
+    /// The switch closes smoothly at its own cut-off.
     #[test]
-    fn the_generic_assembly_reproduces_the_water_cds_path() {
+    fn the_cutoff_switch_closes_smoothly() {
+        use crate::jet::Jet;
+        type J = Jet<1, 1, 2>;
+        let (cutoff, width) = (1.84, 0.30);
+        let at = |r: f64| switching(J::variable(r, 0), cutoff, width).unwrap();
+        let end = at(cutoff + width);
+        assert!(end.value() == 0.0 && end.gradient() == [0.0]);
+        let edge = at(cutoff + width - 1.0e-6);
+        assert!((0.0..1.0e-100).contains(&edge.value()));
+        assert!(edge.gradient()[0] <= 0.0);
+        assert!(at(1.1).value() > 1.0e-2);
+        // The Jet carries the closed value and slope on both sides of the end.
+        for step in 0..60 {
+            let r = 0.8 + 0.025 * f64::from(step);
+            let (value, slope) = super::super::smd::cutoff_switching(r, cutoff, width);
+            assert!((at(r).value() - value).abs() <= 1.0e-15);
+            assert!((at(r).gradient()[0] - slope).abs() <= 1.0e-14 * slope.abs().max(1.0));
+        }
+    }
+
+    /// Water through the report entry point and through the full model.
+    #[test]
+    fn the_report_entry_point_reproduces_the_full_model() {
         let directory = data_directory("data/parameters");
         let (numbers, positions) = water();
-        let model = SmdModel::load(&directory, ParameterProvenance::Gtb, "water")
-            .expect("the water SMD set loads");
-        let generic = model
+        let model = SmdModel::load(&directory, ParameterProvenance::Gtb, "water").unwrap();
+        let full = model
             .energy::<f64>(&positions, &numbers, SMD_LEBEDEV_GRID)
-            .expect("generic CDS energy");
-        let radii_angstrom =
-            super::super::smd::load_smd_radii(&directory, &numbers).expect("SMD radii");
-        let (reference, _) = super::super::smd::cds_energy_with_radii(
+            .unwrap();
+        let radii = super::super::smd::load_smd_radii(&directory, &numbers).unwrap();
+        let (report, _) = super::super::smd::cds_energy_with_radii(
             &model.parameters,
             &numbers,
             &positions,
-            &radii_angstrom,
+            &radii,
             SMD_PROBE_RADIUS_BOHR * BOHR_TO_ANGSTROM,
             SMD_LEBEDEV_GRID,
         )
-        .expect("water CDS path");
-        let error = (generic - reference).abs();
-        println!(
-            "SMD/CDS water: generic {generic:.12e} Eh, water path {reference:.12e} Eh, |delta| {error:e}"
-        );
-        assert!(
-            reference.abs() > 1.0e-6,
-            "the water CDS term is numerically zero; the gate is vacuous"
-        );
-        assert!(
-            error <= 1.0e-12 * reference.abs(),
-            "the generic SMD assembly disagrees with the water path by {error:e} Eh"
-        );
+        .unwrap();
+        assert!(report.abs() > 1.0e-6);
+        assert!((full - report).abs() <= 1.0e-12 * report.abs());
     }
 }

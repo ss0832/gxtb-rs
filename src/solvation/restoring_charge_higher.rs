@@ -54,8 +54,9 @@ impl RestoringCoupling {
             averaging += area * potential * (mean - sigma);
             chemical_potential += area * self.log_term(mean, ortho);
         }
-        Ok(averaging * super::averaging_correction_scale()
+        Ok((averaging * super::averaging_correction_scale()
             + (self.beta * chemical_potential - self.lambda) / HARTREE_TO_KCAL)
+            * self.strength)
     }
 
     /// Second derivative of the charge potential in two charge directions.
@@ -113,7 +114,7 @@ impl RestoringCoupling {
                 Jet::<2, ORDER, N>::variable(state.averaged[segment], 0),
                 Jet::<2, ORDER, N>::variable(state.ortho[segment], 1),
             );
-            let area_weight = self.beta * area / HARTREE_TO_KCAL;
+            let area_weight = self.strength * self.beta * area / HARTREE_TO_KCAL;
             let mut row = [0.0; 5];
             for (num_averaged, value) in row.iter_mut().enumerate().take(ORDER + 1) {
                 let num_ortho = ORDER - num_averaged;

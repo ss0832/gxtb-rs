@@ -403,6 +403,18 @@ pub fn term_registry() -> &'static [TermDescriptor] {
             density_polynomial_degree: Some(2),
             p_dependence: PDependence::SymmetricDualPopulation,
         },
+        // A smooth bounded function of the Mulliken charges and moments, not a
+        // polynomial (`nn::density`).
+        TermDescriptor {
+            id: "nn_density",
+            scf_label: Some("nn_density"),
+            breakdown: "nn_density",
+            scaler: None,
+            kernel_membership_prefix: None,
+            locality: ChargePotential,
+            density_polynomial_degree: None,
+            p_dependence: PDependence::SymmetricDualPopulation,
+        },
         // Exchange: `E = ½⟨P, K_{λ(q(P))}[P]⟩` with λ affine in the shell
         // charges ⇒ cubic in P (the `restricted_g_matrix` unified-exchange
         // channel); the MFX/BOCORR/OFX sublabels are parts of that one build.
@@ -626,7 +638,11 @@ mod tests {
 
     #[test]
     fn registry_matches_energy_breakdown_components() {
-        let breakdown = crate::calculator::EnergyBreakdown::default();
+        // The one component that is listed only when it is not zero.
+        let breakdown = crate::calculator::EnergyBreakdown {
+            nn_density: 1.0,
+            ..Default::default()
+        };
         let components: BTreeSet<String> = breakdown
             .components()
             .iter()
@@ -653,7 +669,8 @@ mod tests {
         // and this pin; the orbital term got neither, which
         // left this test red at HEAD until the first full `cargo test --lib`
         // ran it.
-        assert_eq!(breakdown.components().len(), 19);
+        // 19 → 20: `nn_density`, a model with a density head.
+        assert_eq!(breakdown.components().len(), 20);
     }
 
     /// THE CLI'S PER-TERM REPORT PRINTS EVERY COMPONENT.
@@ -674,7 +691,10 @@ mod tests {
     #[test]
     fn the_cli_energy_report_prints_every_breakdown_component() {
         let source = include_str!("../cli.rs");
-        let breakdown = crate::calculator::EnergyBreakdown::default();
+        let breakdown = crate::calculator::EnergyBreakdown {
+            nn_density: 1.0,
+            ..Default::default()
+        };
         let mut missing = Vec::new();
         for (label, _) in breakdown.components() {
             // Every line has the shape `println!("<label> = {…", …)`; matching
@@ -748,6 +768,9 @@ mod tests {
     fn registry_third_order_set() -> BTreeSet<String> {
         term_registry()
             .iter()
+            // The NN density head is no shell-charge channel: both kernels
+            // take it from `density_head_multilinear`.
+            .filter(|term| term.id != "nn_density")
             .filter(|term| {
                 term.density_polynomial_degree
                     .is_none_or(|degree| degree >= 3)
@@ -916,6 +939,9 @@ mod tests {
     fn registry_fourth_order_set() -> BTreeSet<String> {
         term_registry()
             .iter()
+            // The NN density head is no shell-charge channel: both kernels
+            // take it from `density_head_multilinear`.
+            .filter(|term| term.id != "nn_density")
             .filter(|term| {
                 term.density_polynomial_degree
                     .is_none_or(|degree| degree >= 4)

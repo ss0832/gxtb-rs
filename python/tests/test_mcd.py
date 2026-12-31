@@ -8,6 +8,7 @@ import subprocess
 
 import numpy as np
 import pytest
+from _ase_native import in_atomic_units
 from gxtb_rs import gxtb_native, gxtb_rs as raw
 
 
@@ -27,7 +28,7 @@ def _check_co(spectrum):
     assert [band["faraday_c"] for band in bands] == [0.] * 4
     assert bands[0]["faraday_a"] == pytest.approx(-7.67211038e-4, abs=1e-10)
     assert bands[1]["faraday_a"] is None
-    assert bands[3]["faraday_b"] == pytest.approx(-0.029962644854, abs=1e-8)
+    assert bands[3]["faraday_b"] == pytest.approx(-0.029625534454, abs=1e-8)
 
 
 def test_mcd_native_and_ase_match_pyo3():
@@ -39,7 +40,7 @@ def test_mcd_native_and_ase_match_pyo3():
     with pytest.warns(UserWarning, match=WARNING):
         expected = raw.mcd(NUMBERS, positions, n_states=6, **SCF)
         native = gxtb_native.mcd(NUMBERS, positions, n_states=6, **SCF)
-        wrapped = GxTB(**SCF).get_mcd(atoms, n_states=6)
+        wrapped = in_atomic_units(GxTB(**SCF).get_mcd(atoms, n_states=6), expected)
     _check_co(expected)
     for label, result in (("native", native), ("ASE", wrapped)):
         _check_co(result)

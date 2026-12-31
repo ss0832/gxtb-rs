@@ -1,0 +1,309 @@
+# Source text that the formal proofs read. Written by `verify.py --write`.
+# hash | file | item | implementation block | claims
+b7512250ac6f116e | src/accel/history.rs | packed | impl HistoryVector | packed-history
+917a79c289828dbc | src/accel/history.rs | row_base |  | packed-history
+7f7e00cd0694e4cc | src/coordination.rs | cut_coordination_number |  | coordination-derivatives
+20cb45100643d583 | src/coordination.rs | d4_erf_count |  | coordination-derivatives
+065d96f841799748 | src/coordination.rs | d4_erf_count_radial_derivative |  | coordination-derivatives
+e96ab909b14f42ea | src/coordination.rs | d4_erf_count_radial_second_derivative |  | coordination-derivatives
+d39ef30c2a2f986f | src/coordination.rs | d4_erf_count_rcov_derivative |  | coordination-derivatives
+d126d0e479c50835 | src/coordination.rs | d4_erf_count_with_radius |  | coordination-derivatives
+8c395bc5a3af36a0 | src/coordination.rs | dcut_coordination_number_dcn |  | coordination-derivatives
+23d766f7b4cb2940 | src/coordination.rs | log1pexp |  | coordination-derivatives
+e07ff5ba1a239ae3 | src/coordination.rs | logistic_coordination |  | coordination-derivatives
+d2949f13ecb3ba2c | src/coordination.rs | logistic_coordination_radial_derivative |  | coordination-derivatives
+3602a80a0e7f5106 | src/coordination.rs | logistic_coordination_radial_second_derivative |  | coordination-derivatives
+9ea4415aca0e7b9b | src/dfpt/berry_dipole.rs | index |  | k-plus-q, torus-index
+ca0a30b6bde791b4 | src/dfpt/berry_dipole.rs | triple |  | torus-index
+94729e1e14d42f88 | src/dfpt/boltzmann.rs | fermi |  | fermi-functions
+bddbf645032ca7a1 | src/dfpt/boltzmann.rs | fermi_window |  | fermi-functions
+be91dd16457e5e70 | src/dfpt/field.rs | combine | impl Torus | torus-group
+00298ce9846c8a84 | src/dfpt/field.rs | difference | impl Torus | torus-group
+7d6c1a15fbd18c2a | src/dfpt/field.rs | index | impl Torus | torus-index
+479eeca1a72b9695 | src/dfpt/field.rs | indices | impl Torus | torus-index
+a1a4e6220d81c75d | src/dfpt/field_beta.rs | const PAIRS |  | axis-pair-maps
+04c49d369976eb59 | src/dfpt/field_beta.rs | pair_index |  | axis-pair-maps
+27242045b6b890e9 | src/dfpt/ground_state.rs | k_plus_q_index | impl BlochGroundState | k-plus-q
+01d420b8dd0d7711 | src/dfpt/phased.rs | add | impl Torus | torus-group
+f1b9cfbc92640b47 | src/dfpt/phased.rs | combine | impl Torus | torus-group
+7d6c1a15fbd18c2a | src/dfpt/phased.rs | index | impl Torus | torus-index
+479eeca1a72b9695 | src/dfpt/phased.rs | indices | impl Torus | torus-index
+794f4d42b14c6e7c | src/dfpt/phased.rs | negate | impl Torus | torus-group
+4a753973aa903655 | src/dfpt/phased.rs | sub | impl Torus | torus-group
+4bba16fc8045a0c5 | src/formula/charge.rs | aes_damping |  | charge-model-derivatives
+fa8ae32fa03cb41c | src/formula/charge.rs | aes_damping_deriv2_r |  | charge-model-derivatives
+e408ec48c0cd8094 | src/formula/charge.rs | aes_damping_deriv_r |  | charge-model-derivatives
+d4c31ab81a4a28d3 | src/formula/charge.rs | const GXTB_EFFECTIVE_COULOMB_DAMPING_OMEGA |  | coulomb-kernel-derivatives
+b08a2c6c5f1a794d | src/formula/charge.rs | const GXTB_EFFECTIVE_COULOMB_HARDNESS_EPS |  | element-scaling-derivatives
+c7430d1308ae1b80 | src/formula/charge.rs | const GXTB_EFFECTIVE_COULOMB_RADIUS_EPS |  | element-scaling-derivatives
+9c54a49d229c55e4 | src/formula/charge.rs | d2switch_first_order_dq |  | charge-order-derivatives
+3b767f49e6bc526d | src/formula/charge.rs | d3switch_first_order_dq |  | charge-order-derivatives
+242ccf9653f304aa | src/formula/charge.rs | d4_dzeta_tanh_dx |  | dispersion-derivatives
+42cdcff6503ee3da | src/formula/charge.rs | d4_zeta_tanh |  | dispersion-derivatives
+6ac2c2b15087a5f6 | src/formula/charge.rs | d4_zeta_tanh_denominator |  | dispersion-derivatives
+f3de598980e0883c | src/formula/charge.rs | d_scaled_rep_alpha_dcn |  | element-scaling-derivatives
+091295b4b9849991 | src/formula/charge.rs | d_scaled_zeff_dq |  | element-scaling-derivatives
+dbdcb0b113256ef8 | src/formula/charge.rs | dswitch_first_order_core_dq |  | charge-order-derivatives
+937100c7c86157ae | src/formula/charge.rs | dswitch_first_order_dq |  | charge-order-derivatives
+21c30b6c2ff96d10 | src/formula/charge.rs | e_fourth |  | charge-order-derivatives
+3c1edc0ca4a885e2 | src/formula/charge.rs | eeqbc_cpair |  | charge-model-derivatives
+5afc4500ed36fc3f | src/formula/charge.rs | eeqbc_cpair_prefactor |  | charge-model-derivatives
+33f7eb52ee063df1 | src/formula/charge.rs | eeqbc_dcpair_dr |  | charge-model-derivatives
+8076321d1e3a3952 | src/formula/charge.rs | effective_charge_gamma |  | coulomb-kernel-derivatives
+735e3c291061210b | src/formula/charge.rs | effective_charge_gamma_deriv_eta_i |  | coulomb-kernel-derivatives
+387f9a42f0d07309 | src/formula/charge.rs | effective_charge_gamma_deriv_r |  | coulomb-kernel-derivatives
+65907dc0a462e0b2 | src/formula/charge.rs | first_order_switch |  | charge-order-derivatives
+6d6f88102f555fad | src/formula/charge.rs | first_order_switch_core |  | charge-order-derivatives
+701ffa12b4b2454b | src/formula/charge.rs | gxtb_effective_coulomb_eta |  | element-scaling-derivatives
+b9e9c945db36ce42 | src/formula/charge.rs | gxtb_effective_coulomb_eta_deriv2_cn |  | element-scaling-derivatives
+7ca8cca718c58be4 | src/formula/charge.rs | gxtb_effective_coulomb_eta_deriv_cn |  | element-scaling-derivatives
+3083b3a0308d9b22 | src/formula/charge.rs | gxtb_effective_coulomb_gamma |  | coulomb-kernel-derivatives
+a28c19fafde04c25 | src/formula/charge.rs | gxtb_effective_coulomb_gamma_deriv2_r |  | coulomb-kernel-derivatives
+b4c50b67976d5320 | src/formula/charge.rs | gxtb_effective_coulomb_gamma_deriv_eta_i |  | coulomb-kernel-derivatives
+fa4f7d14878b416f | src/formula/charge.rs | gxtb_effective_coulomb_gamma_deriv_r |  | coulomb-kernel-derivatives
+065f0813aaa7568b | src/formula/charge.rs | gxtb_effective_coulomb_gamma_second_derivatives |  | coulomb-kernel-derivatives
+253c96076a5ef303 | src/formula/charge.rs | h_fourth |  | charge-order-derivatives
+0222fa9b8ead1abd | src/formula/charge.rs | half |  | charge-model-derivatives, charge-order-derivatives
+c16fcbe2b4811697 | src/formula/charge.rs | harmonic_hubbard_average |  | coulomb-kernel-derivatives
+ad72bdfafad5d002 | src/formula/charge.rs | harmonic_hubbard_average_deriv_eta_i |  | coulomb-kernel-derivatives
+218e96c0fa1e5e56 | src/formula/charge.rs | negative_inverse_exponent |  | coulomb-kernel-derivatives
+3b5ff47f74944d8b | src/formula/charge.rs | scaled_rep_alpha |  | element-scaling-derivatives
+bc1727094907bd72 | src/formula/charge.rs | scaled_zeff |  | element-scaling-derivatives
+c45bb485316f982c | src/formula/charge.rs | v_fourth |  | charge-order-derivatives
+5052adc2fb5547bc | src/formula/d4srev/damping_energy.rs | d4_three_body_pair_damping |  | dispersion-derivatives
+5efbcf3f1452561a | src/formula/d4srev/model.rs | d4_charge_zeta_derivative |  | charge-scaling-derivatives
+817dacf97385d152 | src/formula/d4srev/model.rs | d4_d2weight_cn_dcn2 |  | dispersion-derivatives
+7b996242a46beac2 | src/formula/d4srev/model.rs | d4_d2zeta_tanh_dx2 |  | dispersion-derivatives
+8ffb9a688078cbbf | src/formula/d4srev/model.rs | d4_d3zeta_tanh_dx3 |  | dispersion-derivatives
+450f733ed5382656 | src/formula/d4srev/model.rs | d4_dweight_cn_dcn |  | dispersion-derivatives
+242ccf9653f304aa | src/formula/d4srev/model.rs | d4_dzeta_tanh_dx |  | dispersion-derivatives
+e83d65fa140d9a7a | src/formula/d4srev/model.rs | d4_weight_cn |  | dispersion-derivatives
+42cdcff6503ee3da | src/formula/d4srev/model.rs | d4_zeta_tanh |  | dispersion-derivatives
+6ac2c2b15087a5f6 | src/formula/d4srev/model.rs | d4_zeta_tanh_denominator |  | dispersion-derivatives
+820d47de4aa4b239 | src/formula/d4srev/model.rs | d4srev_charge_zeta |  | charge-scaling-derivatives
+74f42a61e19b0fa2 | src/formula/eeqbc.rs | const EEQBC_CN_EXP |  | charge-model-derivatives
+d3ea8cfb05a1e613 | src/formula/eeqbc.rs | const EEQBC_KBC |  | charge-model-derivatives
+13c822d1b211f979 | src/formula/eeqbc.rs | const EEQBC_NORM_EXP |  | charge-model-derivatives
+9a85a2a43d68277c | src/formula/eeqbc.rs | const EEQBC_TWO_OVER_SQRT_PI |  | charge-model-derivatives, screened-coulomb-derivatives
+11768ce740daa8bb | src/formula/eeqbc.rs | cpair |  | charge-model-derivatives
+518516d7f6a285ba | src/formula/eeqbc.rs | cpair_deriv |  | charge-model-derivatives
+fdcf182399cbe2d7 | src/formula/eeqbc.rs | cpair_deriv2 |  | charge-model-derivatives
+c92809f7511463bc | src/formula/eeqbc.rs | cpair_prefactor |  | charge-model-derivatives
+0058bde06cb6366b | src/formula/eeqbc.rs | eeqbc_vdw_rad_pair |  | eeqbc-radius-pairs
+2bca938c7564650e | src/formula/eeqbc.rs | erf_count |  | charge-model-derivatives
+74978f15ffb72236 | src/formula/eeqbc.rs | erf_count_deriv |  | charge-model-derivatives
+d46db611c554d178 | src/formula/eeqbc.rs | erf_count_deriv2 |  | charge-model-derivatives
+3997bd65ed394700 | src/formula/eeqbc.rs | screened_coulomb_derivatives |  | screened-coulomb-derivatives
+def42357e58b1159 | src/formula/eeqbc.rs | screened_coulomb_value |  | screened-coulomb-derivatives
+c6c4d38be368fdb9 | src/formula/eeqbc_data.rs | const VDWRAD_PACKED |  | eeqbc-radius-pairs
+b8a29bbdc436e0ad | src/formula/fock/mod.rs | avg_mfx_hardness |  | exchange-kernel-derivatives
+6837b0780be18b6f | src/formula/fock/mod.rs | mfx_exponent |  | exchange-kernel-derivatives
+51d9bacc04e804dd | src/formula/fock/mod.rs | mfx_hardness_exponents |  | exchange-kernel-derivatives
+811b5dbb2326d3e8 | src/formula/fock/mod.rs | mfx_offsite_gamma |  | exchange-kernel-derivatives
+2d00f44bde3ce587 | src/formula/fock/mod.rs | mfx_offsite_gamma_deriv2_r |  | exchange-kernel-derivatives
+cfe20783f8693a39 | src/formula/fock/mod.rs | mfx_offsite_gamma_deriv_r |  | exchange-kernel-derivatives
+4cc98cbf797c56d6 | src/formula/fock/mod.rs | mfx_offsite_gamma_value |  | exchange-kernel-derivatives
+d01f01d7b59470d1 | src/formula/fock/mod.rs | one_minus_alpha |  | exchange-kernel-derivatives
+06a8285dbf92c86a | src/formula/fock/ofx_bocorr.rs | gbocorr_kernel |  | exchange-kernel-derivatives
+8ac07c442665e329 | src/formula/fock/ofx_bocorr.rs | gbocorr_kernel_deriv2_r |  | exchange-kernel-derivatives
+aa5e8b6334648688 | src/formula/fock/ofx_bocorr.rs | gbocorr_kernel_deriv_r |  | exchange-kernel-derivatives
+0222fa9b8ead1abd | src/formula/fock/ofx_bocorr.rs | half |  | exchange-kernel-derivatives
+de3b2c7a7569ca55 | src/formula/h0.rs | const H0_SHPOLY2_SCALE |  | basis-and-hamiltonian-derivatives
+7be0430b18816831 | src/formula/h0.rs | const H0_SHPOLY4_SCALE |  | basis-and-hamiltonian-derivatives
+fec9ba8e30db1ca4 | src/formula/h0.rs | h0_anisotropy_damping |  | basis-and-hamiltonian-derivatives
+24815130b52d8f2c | src/formula/h0.rs | h0_shell_level |  | basis-and-hamiltonian-derivatives
+00c97a1703305bcf | src/formula/h0.rs | h0_shell_level_deriv_cn |  | basis-and-hamiltonian-derivatives
+020c96118ab114b8 | src/formula/h0.rs | shell_polynomial |  | basis-and-hamiltonian-derivatives
+2b2092c8cdb32b71 | src/formula/h0.rs | shell_polynomial_deriv2_r |  | basis-and-hamiltonian-derivatives
+5b349859d24fba01 | src/formula/h0.rs | shell_polynomial_deriv_r |  | basis-and-hamiltonian-derivatives
+7fc46048f0bcbbf2 | src/formula/h0.rs | shell_polynomial_scales |  | basis-and-hamiltonian-derivatives
+594f99d55d4eb2d5 | src/formula/multipole.rs | aes_sr_switch |  | multipole-switch-shape
+13fd6ddbdd2c7dc7 | src/formula/multipole.rs | aes_sr_switch_onset |  | multipole-switch-shape
+1aeb964c70e778f6 | src/formula/multipole.rs | aes_sr_switch_with_derivative |  | multipole-switch-shape
+6c2b72ff91edbf19 | src/formula/multipole.rs | const AES_PERIODIC_SR_SWITCH_WIDTH |  | multipole-switch-shape
+f2eb2ceb7e3b3a2a | src/formula/multipole.rs | damping_at_distance |  | charge-model-derivatives
+5de76f450c47289d | src/formula/multipole.rs | damping_derivs |  | charge-model-derivatives
+b61a3fbb59e3355c | src/formula/multipole.rs | damping_distance_derivs |  | charge-model-derivatives
+1ff9ebc9baa10a35 | src/formula/multipole.rs | half |  | charge-model-derivatives
+3e06e38f8fa1d55f | src/formula/overlap.rs | binomial |  | exact-factorials
+3f6f0d75e262695b | src/formula/overlap.rs | odd_double_factorial |  | exact-factorials
+d9a646b16e575043 | src/formula/qvszp.rs | const GXTB_QVSZP_CN_EPS |  | basis-and-hamiltonian-derivatives
+8f690b096967beb5 | src/formula/qvszp.rs | const GXTB_QVSZP_CN_OFFSET |  | basis-and-hamiltonian-derivatives
+d65799e07c9f11fa | src/formula/qvszp.rs | qvszp_cn_channel |  | basis-and-hamiltonian-derivatives
+a4f5b9cba904aa83 | src/formula/qvszp.rs | qvszp_dqeff_dcn |  | basis-and-hamiltonian-derivatives
+87f0aeadadc604e0 | src/formula/qvszp.rs | qvszp_dqeff_dq |  | basis-and-hamiltonian-derivatives
+0cad1f6ce6473eda | src/formula/qvszp.rs | qvszp_qeff_second_derivatives |  | basis-and-hamiltonian-derivatives
+bf9cb7c7d4be4bac | src/formula/qvszp.rs | qvszp_qeff_value |  | basis-and-hamiltonian-derivatives
+7abc9e2797d4fbae | src/formula/repulsion.rs | alpha_pair |  | repulsion-derivatives
+ffdb238e0276f89a | src/formula/repulsion.rs | arithmetic_average |  | repulsion-derivatives
+28c557ab150e4616 | src/formula/repulsion.rs | const GXTB_REPULSION_CN_EPSILON |  | repulsion-derivatives
+526b1160f4a1350e | src/formula/repulsion.rs | const GXTB_REPULSION_SQRT_CN_EPSILON |  | repulsion-derivatives
+cc93c0c2c68e06f2 | src/formula/repulsion.rs | dalpha_pair_dalpha_i |  | repulsion-derivatives
+2045fea6ab7bb9cb | src/formula/repulsion.rs | dalpha_pair_dalpha_j |  | repulsion-derivatives
+4803081c081536dc | src/formula/repulsion.rs | half_alpha0_k_cn |  | repulsion-derivatives
+3f19b900e19ebc55 | src/formula/repulsion.rs | packed_vdw_radius |  | packed-pairs
+cd8fe27f3a3f62bf | src/formula/repulsion.rs | repulsion_scaled_alpha |  | repulsion-derivatives
+133ae2df0194f96c | src/formula/repulsion.rs | repulsion_scaled_alpha_second_derivative |  | repulsion-derivatives
+a020857b6dcda33c | src/formula/repulsion.rs | terms |  | repulsion-derivatives
+53ffe35ded796a66 | src/formula/repulsion.rs | terms_second |  | repulsion-derivatives
+24d17dc62041e722 | src/formula/special.rs | const GAUSSIAN_ERF_SERIES |  | gaussian-surface-derivatives, screened-coulomb-derivatives
+841005b2d4b08070 | src/formula/special.rs | const GAUSSIAN_ERF_SERIES_LIMIT |  | gaussian-surface-derivatives, screened-coulomb-derivatives
+7bb0c02166bfe82b | src/formula/special.rs | const SQRT_PI |  | basis-and-hamiltonian-derivatives, charge-model-derivatives, charge-order-derivatives, coordination-derivatives, exchange-kernel-derivatives, jet-derivative-tables, sqrt-pi-constant
+db9011e03fdf12a3 | src/formula/thirdorder.rs | arithmetic_hardness_average |  | third-order-kernel-derivatives
+61b07da3e4049b99 | src/formula/thirdorder.rs | const TAU3_OFFSITE_DECAY |  | third-order-kernel-derivatives
+44087e25d3397781 | src/formula/thirdorder.rs | const TAU3_OFFSITE_PREF |  | third-order-kernel-derivatives
+9f20862c66a17949 | src/formula/thirdorder.rs | const TAU3_ONSITE_COEFF |  | third-order-kernel-derivatives
+c982b90902257fd3 | src/formula/thirdorder.rs | gamma3_offsite |  | third-order-kernel-derivatives
+ec7ca1dac1024032 | src/formula/thirdorder.rs | gamma3_offsite_deriv2_r |  | third-order-kernel-derivatives
+7c792d7147eea3e2 | src/formula/thirdorder.rs | gamma3_offsite_deriv_r |  | third-order-kernel-derivatives
+1371f57cd8e8670d | src/formula/thirdorder.rs | gamma3_onsite |  | third-order-kernel-derivatives
+0222fa9b8ead1abd | src/formula/thirdorder.rs | half |  | third-order-kernel-derivatives
+218eada3145ae08d | src/formula/thirdorder.rs | tau3_i_offsite |  | third-order-kernel-derivatives
+6cc98add11e75340 | src/formula/thirdorder.rs | tau3_i_onsite |  | third-order-kernel-derivatives
+5ee9c066b315a871 | src/formula/thirdorder.rs | tau3_j_offsite |  | third-order-kernel-derivatives
+a11cfa05ec3052f9 | src/formula/thirdorder.rs | tau3_j_onsite |  | third-order-kernel-derivatives
+9841a6e3f658ec8a | src/formula/thirdorder.rs | tau3_offsite_deriv2_h |  | third-order-kernel-derivatives
+87da1a78eecbe9aa | src/formula/thirdorder.rs | tau3_offsite_deriv2_r_h |  | third-order-kernel-derivatives
+f862ae3508bb9ca1 | src/formula/thirdorder.rs | tau3_offsite_deriv_h |  | third-order-kernel-derivatives
+1eb31cb5e4fb948a | src/formula/thirdorder.rs | tau3_offsite_deriv_r_deriv_h |  | third-order-kernel-derivatives
+5ea060584b19cf9f | src/formula/thirdorder.rs | tau3_offsite_deriv_r_h |  | third-order-kernel-derivatives
+d72902aa395b05c3 | src/formula/thirdorder.rs | tau3_offsite_g |  | third-order-kernel-derivatives
+f0fa5559e3a3c850 | src/formula/thirdorder.rs | tau3_offsite_g_deriv |  | third-order-kernel-derivatives
+52ecfc262f375e75 | src/formula/thirdorder.rs | tau3_offsite_g_deriv2 |  | third-order-kernel-derivatives
+aaf859c2a5cdf5e1 | src/formula/thirdorder.rs | tau3_offsite_value |  | third-order-kernel-derivatives
+16542e88e0d15da5 | src/formula/thirdorder.rs | tau3_onsite_deriv2_h |  | third-order-kernel-derivatives
+2d73285dc1b45e24 | src/formula/thirdorder.rs | tau3_onsite_deriv_h |  | third-order-kernel-derivatives
+ed3fc39aeef2e144 | src/formula/thirdorder.rs | tau3_onsite_value |  | third-order-kernel-derivatives
+23c2c48ec396c8ca | src/formula/thirdorder.rs | third_order_onsite_energy |  | charge-order-derivatives
+734ff6245f782672 | src/formula/thirdorder.rs | third_order_onsite_potential |  | charge-order-derivatives
+d175bc88fd4aec9a | src/formula/thirdorder.rs | third_order_onsite_potential_deriv |  | charge-order-derivatives
+c487cc1ee310a3ef | src/integrals/mod.rs | const QVSZP_BASIS_CN_KCN |  | charge-model-derivatives
+8765c430c05d995b | src/integrals/mod.rs | const QVSZP_BASIS_CN_NORM_EXP |  | charge-model-derivatives
+0c3608c2a99d52ce | src/integrals/state_generation.rs | qvszp_mctc_erf_coordination_count |  | charge-model-derivatives
+7ba01ddbc25751a7 | src/integrals/state_generation.rs | qvszp_mctc_erf_coordination_radial_derivative |  | charge-model-derivatives
+3831c124c959bd41 | src/jet/algebra.rs | add | Add<f64> for Jet | jet-composition
+bb4ef4dc3c03d82f | src/jet/algebra.rs | add_assign | AddAssign<f64> for Jet | jet-composition
+d7b1b6dbddcdc438 | src/jet/algebra.rs | const SPARSE_MIN_COEFFICIENTS |  | jet-composition
+82c7a0b7b78f63ce | src/jet/algebra.rs | convolve_dense | impl<const D: usize, const ORDER: usize, const N: usize> Jet<D, ORDER, N> | jet-composition, jet-product
+ad0444c587a77e07 | src/jet/algebra.rs | convolve_from | impl<const D: usize, const ORDER: usize, const N: usize> Jet<D, ORDER, N> | jet-composition
+c9cf8c9e47239c7d | src/jet/algebra.rs | convolve_sparse | impl<const D: usize, const ORDER: usize, const N: usize> Jet<D, ORDER, N> | jet-product
+8988f60d31870db9 | src/jet/elementary.rs | cbrt | impl<const D: usize, const ORDER: usize, const N: usize> Jet<D, ORDER, N> | jet-derivative-tables
+159909d67ec37bc9 | src/jet/elementary.rs | compose | impl<const D: usize, const ORDER: usize, const N: usize> Jet<D, ORDER, N> | jet-composition
+7ab4986aa52f287a | src/jet/elementary.rs | const FACT |  | jet-composition
+07ded1427f82be54 | src/jet/elementary.rs | cos | impl<const D: usize, const ORDER: usize, const N: usize> Jet<D, ORDER, N> | jet-derivative-tables
+7789234d404ba012 | src/jet/elementary.rs | cosh | impl<const D: usize, const ORDER: usize, const N: usize> Jet<D, ORDER, N> | jet-derivative-tables
+7ded4972e5593b9e | src/jet/elementary.rs | erf | impl<const D: usize, const ORDER: usize, const N: usize> Jet<D, ORDER, N> | jet-derivative-tables
+e44f05f407ad5011 | src/jet/elementary.rs | erf_derivatives | impl<const D: usize, const ORDER: usize, const N: usize> Jet<D, ORDER, N> | jet-derivative-tables
+2febde5fff36fcf6 | src/jet/elementary.rs | erfc | impl<const D: usize, const ORDER: usize, const N: usize> Jet<D, ORDER, N> | jet-derivative-tables
+88242414c14b1dc7 | src/jet/elementary.rs | exp | impl<const D: usize, const ORDER: usize, const N: usize> Jet<D, ORDER, N> | jet-derivative-tables
+e221e8568a8458e3 | src/jet/elementary.rs | ln | impl<const D: usize, const ORDER: usize, const N: usize> Jet<D, ORDER, N> | jet-derivative-tables
+91be91913ecebe9e | src/jet/elementary.rs | ln_1p | impl<const D: usize, const ORDER: usize, const N: usize> Jet<D, ORDER, N> | jet-derivative-tables
+89b66f11c36704f0 | src/jet/elementary.rs | powf | impl<const D: usize, const ORDER: usize, const N: usize> Jet<D, ORDER, N> | jet-derivative-tables
+ea0a8235968bdaea | src/jet/elementary.rs | powi | impl<const D: usize, const ORDER: usize, const N: usize> Jet<D, ORDER, N> | jet-derivative-tables
+c9a5fd0ed3c5ec23 | src/jet/elementary.rs | recip | impl<const D: usize, const ORDER: usize, const N: usize> Jet<D, ORDER, N> | jet-derivative-tables
+d07972747e7188f5 | src/jet/elementary.rs | sin | impl<const D: usize, const ORDER: usize, const N: usize> Jet<D, ORDER, N> | jet-derivative-tables
+2a871c8a600d985f | src/jet/elementary.rs | sinh | impl<const D: usize, const ORDER: usize, const N: usize> Jet<D, ORDER, N> | jet-derivative-tables
+04a0974965ef6a75 | src/jet/elementary.rs | sqrt | impl<const D: usize, const ORDER: usize, const N: usize> Jet<D, ORDER, N> | jet-derivative-tables
+6d4763a6465e61bd | src/jet/elementary.rs | tanh | impl<const D: usize, const ORDER: usize, const N: usize> Jet<D, ORDER, N> | jet-derivative-tables
+32f28f5ae419ced9 | src/jet/mod.rs | constant | impl<const D: usize, const ORDER: usize, const N: usize> Jet<D, ORDER, N> | jet-composition
+3720966f336d1f10 | src/jet/tables.rs | compositions |  | jet-composition, jet-product, jet-rank, jet-tables
+275b51abb9a5562e | src/jet/tables.rs | degree |  | jet-composition, jet-product, jet-rank, jet-tables
+d8d4238273406c85 | src/jet/tables.rs | degree_table |  | jet-composition, jet-product, jet-tables
+bc09f314a0a48fe7 | src/jet/tables.rs | factorial_table |  | jet-composition, jet-product, jet-tables
+19cf6d106163bd7c | src/jet/tables.rs | index_of |  | jet-composition, jet-product, jet-rank, jet-tables
+46b20cf45ec1e8a5 | src/jet/tables.rs | multi_indices |  | jet-composition, jet-product, jet-tables
+c85332db207d1fdc | src/jet/tables.rs | ncoef |  | jet-composition, jet-product, jet-rank, jet-tables
+57e63ff520987823 | src/jet/tables.rs | pair_index_table |  | jet-composition, jet-product, jet-tables
+62d1019a4c6237f1 | src/jet/tables.rs | partner_count_table |  | jet-composition, jet-product, jet-tables
+179cae9b2610e664 | src/jet/tables.rs | product_table |  | jet-composition, jet-product, jet-tables
+1fe0517dbb84aabd | src/magnetic/commensurate/peierls_response/fourth.rs | index | impl PlaneJet | plane-jet
+f9e531ec2090c395 | src/magnetic/giao.rs | levi_civita |  | axis-pair-maps
+abd5657b598cde70 | src/magnetic/giao.rs | second_power_index |  | axis-pair-maps
+f9e531ec2090c395 | src/magnetic/gradient.rs | levi_civita |  | axis-pair-maps
+49e6c0b27ef6daaa | src/magnetic/mcd/molecular_curie.rs | annihilate |  | fermion-signs
+b749139e1508b0c3 | src/magnetic/mcd/molecular_curie.rs | create |  | fermion-signs, time-reversal
+ba7777217a993ab5 | src/magnetic/mcd/molecular_curie.rs | occupation_sign |  | fermion-signs, time-reversal
+70bc7f2e84a86712 | src/magnetic/mcd/molecular_curie.rs | time_reversal |  | time-reversal
+b67fd6a85277b822 | src/magnetic/quadrature.rs | becke_step |  | becke-partition
+d69e6f82b6ac2826 | src/multipole.rs | double_factorial_odd |  | exact-factorials
+4c9615cef64425cb | src/multipole.rs | offset | impl CartesianTensor | cartesian-tensor
+c44cb56990f1402a | src/multipole.rs | unflatten | impl CartesianTensor | cartesian-tensor
+e7d12ef100e1900d | src/nn/bound.rs | bounded_shift |  | bounded-shift-range, network-function-derivatives
+2dc24a87f7211436 | src/nn/bound.rs | bounded_shift_derivative |  | bounded-shift-range, network-function-derivatives
+7c59871972a7eede | src/nn/bound.rs | bounded_shift_second_derivative |  | network-function-derivatives
+c0561496b92bb2ac | src/nn/bound.rs | const INNER_SCALE |  | bounded-shift-range, network-function-derivatives
+a83789ec3589d3a9 | src/nn/kernel_hubbard.rs | avg_mfx_hardness_deriv_first |  | exchange-kernel-derivatives
+d2cedd8c969a34b3 | src/nn/kernel_hubbard.rs | mfx_offsite_gamma_deriv_w |  | exchange-kernel-derivatives
+69f1dfb957a4301d | src/nn/layers.rs | silu |  | network-function-derivatives
+a3bd0dd7a0b078b6 | src/nn/layers.rs | silu_derivative |  | network-function-derivatives
+bc344c9a18a5573f | src/nn/model/tangent.rs | silu_second_derivative |  | network-function-derivatives
+613b72d052fc4cd1 | src/nn/radial.rs | cutoff_polynomial |  | network-function-derivatives, radial-envelope-shape
+52a78a0e1487e633 | src/nn/radial.rs | envelope |  | network-function-derivatives
+109c26c1e7424ef0 | src/nn/radial.rs | envelope_derivative |  | network-function-derivatives
+6bac22058e53fad7 | src/nn/train.rs | const SATURATION_SHARPNESS |  | network-function-derivatives
+93cef65dd958e0ac | src/nn/train.rs | saturation_penalty_and_gradient |  | network-function-derivatives
+bd0e95ba944a0cf6 | src/nn/train.rs | softplus |  | network-function-derivatives
+5f36c1137c2f3d7e | src/nn/train.rs | softplus_derivative |  | network-function-derivatives
+550621c277c070fd | src/parameters.rs | aes_multipole_pair_radius |  | packed-pairs
+90894da8921386e4 | src/parameters.rs | const GXTB_FIRST_ORDER_CN_EPS |  | element-scaling-derivatives
+98c9ea8b3c8d3dca | src/parameters.rs | const GXTB_FIRST_ORDER_CN_OFFSET |  | element-scaling-derivatives
+e7f89c1d289faa75 | src/parameters.rs | const G_XTB_MAX_SHELLS |  | parameter-tables
+88ba2fd2e33b1b99 | src/parameters.rs | const H0_DIATOMIC_CHANNELS |  | parameter-tables
+32233b53d59e17eb | src/parameters.rs | const QVSZP_MAX_PRIMITIVES |  | parameter-tables
+efddb45208674eb0 | src/parameters.rs | element_index |  | parameter-tables
+9a87033eac272a36 | src/parameters.rs | first_order_coordination_shift |  | element-scaling-derivatives
+5df8cc12e5ee19dc | src/parameters.rs | first_order_coordination_shift_derivative |  | element-scaling-derivatives
+5e45b0c4d8a96b69 | src/parameters.rs | first_order_coordination_shift_second_derivative |  | element-scaling-derivatives
+60d406d6f40e967b | src/parameters.rs | h0_diatomic_channel_index |  | parameter-tables
+95328e75bc663112 | src/parameters.rs | qvszp_primitive_index |  | parameter-tables
+b4075f15f50b28f2 | src/parameters.rs | qvszp_shell_index |  | parameter-tables
+01c0f42b5fc770ac | src/parameters.rs | shell_index |  | parameter-tables
+aae4f48f705c5efb | src/parameters.rs | sqrt_coordination_shift |  | element-scaling-derivatives
+4104b12124b93f31 | src/parameters.rs | sqrt_coordination_shift_derivative |  | element-scaling-derivatives
+413243ffd6073a40 | src/parameters.rs | sqrt_coordination_shift_second_derivative |  | element-scaling-derivatives
+9227f351704caed0 | src/parameters.rs | sqrt_first_order_coordination |  | element-scaling-derivatives
+d5ea56623c8602ea | src/parameters.rs | sqrt_one_plus_coordination |  | element-scaling-derivatives
+0d35340b8bd75a0e | src/periodic/kpoints.rs | grid_points |  | grid-sizes
+3c68aff9e9c7a3af | src/periodic/kpoints.rs | time_reversal_reduce |  | k-negation, k-reduction-grids, k-reduction-loop
+1fbbe873bc50f2df | src/periodic/neighborlist.rs | build | impl CellGrid | cell-grid
+0c1e438b9dc159ee | src/periodic/neighbors.rs | next | impl Iterator for LatticeTranslations | lattice-enumeration
+854465ff59e61d03 | src/periodic/neighbors.rs | translations_iter_with_mask |  | lattice-enumeration
+305e9f04e96d0240 | src/phonon/supercell.rs | linear | impl Supercell | torus-index
+4ed4ded0523d7388 | src/response/assembly_2np2.rs | const SLOT_PAIRS |  | axis-pair-maps
+47f9defe2ce0c8dc | src/response/assembly_2np2.rs | slot_pair_index |  | axis-pair-maps
+df8092d3b6520da9 | src/response/conventions.rs | factorial |  | exact-factorials
+d568d0dca9a84500 | src/response/cubic_force.rs | analytic_cubic_force_constants_report |  | cubic-samples
+6f95c91de6740719 | src/response/dynamic_beta.rs | index_permutations |  | index-permutations
+6a430f3d7aced597 | src/response/dynamic_hyperpolarizability.rs | index_permutations |  | index-permutations
+739854cf015e68c5 | src/response/quartic_force.rs | analytic_quartic_force_constants_tensor_report |  | quartic-count, quartic-samples
+56229572967b17e9 | src/response/quartic_force.rs | canonical_quartic_indices |  | quartic-count
+479d3d2f03c72de7 | src/response/second_hyperpolarizability.rs | axis_pair_index |  | axis-pair-maps
+a50fa8bfdf48162f | src/response/second_hyperpolarizability.rs | const AXIS_PAIRS |  | axis-pair-maps
+fb1c45043508686e | src/response/second_hyperpolarizability.rs | permutations |  | index-permutations
+a4f4c17321c3de8b | src/scf/thermal.rs | fermi_pair |  | fermi-functions
+9bff95cd55c187f2 | src/solvation/born.rs | born_radius_and_slope |  | solvation-derivatives
+7cc7dd464115bb94 | src/solvation/born.rs | const OBC_ALPHA |  | solvation-derivatives
+429b9a8b044ae14d | src/solvation/born.rs | const OBC_BETA |  | solvation-derivatives
+7f5d0b8b9f9d3a71 | src/solvation/born.rs | const OBC_GAMMA |  | solvation-derivatives
+5e41595fb46943ac | src/solvation/born.rs | pair_integrand |  | solvation-derivatives
+ebd3ef855336de67 | src/solvation/born.rs | pair_integrand_value |  | solvation-derivatives
+63fc0aef03a6da88 | src/solvation/born.rs | reciprocal_f64 |  | solvation-derivatives
+2e1d5f83d4576706 | src/solvation/born.rs | sum_f64 |  | solvation-derivatives
+6f99e03f2b48354b | src/solvation/cpcm.rs | coincident_gaussian_limit |  | gaussian-surface-derivatives
+ec871c1bd063f2e8 | src/solvation/cpcm.rs | const SWITCH_HALF_WIDTH |  | solvation-derivatives
+e545513297fce188 | src/solvation/cpcm.rs | element_switch |  | solvation-derivatives
+b44784c00ea4bc78 | src/solvation/cpcm.rs | element_switch_derivative |  | solvation-derivatives
+524a3bc35cf9f1aa | src/solvation/cpcm.rs | gaussian_coulomb |  | gaussian-surface-derivatives
+d6627b18b667d5ef | src/solvation/cpcm.rs | gaussian_radial_gradient |  | gaussian-surface-derivatives
+ee9074562182e387 | src/solvation/cpcm.rs | smoothstep |  | cavity-switch-shape, solvation-derivatives
+dcfd0e84eabbaecd | src/solvation/cpcm.rs | smoothstep_derivative |  | solvation-derivatives
+875f062b3774527b | src/solvation/cpcm.rs | switch_band_width |  | solvation-derivatives
+7766151e04ec540e | src/solvation/cpcm.rs | switch_inner_edge |  | solvation-derivatives
+125f34d782efc2df | src/solvation/model.rs | const ZETA_P16 |  | p16-kernel-range, solvation-derivatives
+2e0dfb8a1c1e42a9 | src/solvation/model.rs | const ZETA_P16_OVER_16 |  | p16-kernel-range, solvation-derivatives
+80b1b36c7a18fe3a | src/solvation/model.rs | p16_kernel |  | p16-kernel-range, solvation-derivatives
+0300789c0028300d | src/solvation/model.rs | p16_kernel_value |  | solvation-derivatives
+1b6c5ed87eb1e5e8 | src/solvation/smd.rs | cutoff_switching |  | solvation-derivatives
+6bef21e265f6aaf7 | src/spin/g_tensor/degenerate.rs | lift |  | one-body-lift
+319732e9ea7b701d | src/virtual_orbitals/atomic_eri.rs | pair |  | packed-pairs
+8b58c394a3ce2d9c | src/virtual_orbitals/gaussians.rs | pair_index |  | packed-pairs

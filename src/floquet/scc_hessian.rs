@@ -15,6 +15,7 @@ use crate::{
     generalized_symmetric_eigen,
 };
 use faer::{Mat, c64};
+use rayon::prelude::*;
 
 type J = Jet<2, 2, 6>;
 
@@ -292,9 +293,20 @@ pub(super) fn evaluate(
     let mut nuclear = Matrix::zeros(nr, nr);
     let mut coupling = Matrix::zeros(nv, nr);
     let mut electronic = Matrix::zeros(nv, nv);
-    for i in 0..nr + nv {
-        for j in 0..=i {
-            let (h, first) = a.mixed(i, j)?;
+    // Each mixed second derivative is an independent periodic-action Jet, so
+    // the lower triangle is evaluated in parallel. Results are consumed in the
+    // serial (i, j) order, which keeps every value, the error reported first
+    // and the assembled matrices identical to the serial loop.
+    let pairs: Vec<(usize, usize)> = (0..nr + nv)
+        .flat_map(|i| (0..=i).map(move |j| (i, j)))
+        .collect();
+    let values: Vec<Result<(f64, f64)>> = pairs
+        .par_iter()
+        .map(|&(i, j)| a.mixed(i, j))
+        .collect();
+    for (&(i, j), value) in pairs.iter().zip(values) {
+        {
+            let (h, first) = value?;
             if i == j && i >= nr && first.abs() > 1e-7 {
                 return Err(crate::GxtbError::InvalidInput(format!(
                     "SCC Floquet action has orbital stationarity residual {first:.3e} Eh in rotation {}",

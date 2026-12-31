@@ -36,7 +36,7 @@ Rust exposes `virtual_orbitals::ionic_virtual_orbitals`. The compiled Python fun
 
 Each atom receives uncontracted spherical shells from s up to the selected `max_l` (0–2). The kth exponent in inverse square bohr is `largest_exponent / ratio^k`, starting at k = 0. These are numerical basis controls. Vary the exponent range, shell count and metric threshold to assess convergence. The first rows in the coefficient matrix are the original ionic AOs, followed by the restored atomic core shells and then the added shells. Each shell records its zero-based AO offset, bohr centre, exponents and contraction coefficients on individually normalized primitives. The real-harmonic ordering follows the crate's spherical AO transform. `shells=0` gives the ionic operator's result without diffuse basis functions. The two g-xTB total energies are independent of the diffuse basis.
 
-The dense solver supports up to 256 total AOs in a field-free isolated molecule, with integer occupation and a converged global SCF. It supports valence removal while keeping each frozen core doubly occupied. The possible default ion multiplicity is the lower one accessible by single-electron removal, except that a singlet parent necessarily gives a doublet ion. An explicit `ion_multiplicity` selects another allowed branch.
+The dense solver supports a field-free isolated molecule of any size that fits the memory (`--ionic-memory-limit MIB`, `memory_limit_mib=` and `memory_limit_bytes` set a limit, and the default is the memory that the system reports as available), with integer occupation and a converged global SCF. It supports valence removal while keeping each frozen core doubly occupied. The possible default ion multiplicity is the lower one accessible by single-electron removal, except that a singlet parent necessarily gives a doublet ion. An explicit `ion_multiplicity` selects another allowed branch.
 
 ## Scientific references
 
@@ -119,3 +119,27 @@ derivatives use atom-major Cartesian order, in hartree/bohr and
 hartree/bohr². The nuclear derivative is defined for an isolated root
 and a full-rank projected overlap at the reference geometry.
 [Derivative expressions, units and validation](extended-excitations.md#cartesian-hessians-of-the-frozen-ion-surfaces).
+
+### Discarded overlap directions
+
+When the projected overlap has eigenvalues below `metric_cutoff`, the
+attachment space keeps a fixed rank and `ionic_energy_gradient`
+differentiates that fixed-rank surface. With `M = Qᵀ S Q`, `Q = 1 − O Oᵀ S`
+and eigenvectors `v`, retained and discarded eigenvectors give S-orthogonal
+functions, so the retained space is the S-orthogonal complement of the
+occupied orbitals and of the discarded functions `Q v_d`. These enter the
+constrained Lagrangian as extra covectors `S Q v_d`. Contracted with a
+retained root, only the retained components of `dv_d`,
+`Σ_k v_k (v_kᵀ dM v_d)/(λ_d − λ_k)`, survive; discarded partners are
+S-orthogonal to the root and the exact null space of `M` is annihilated by
+`Q`. The denominators are bounded by the cutoff gap. The report gives
+`discarded_metric_directions` and `metric_cutoff_margin`, the smallest
+ratio between a retained (discarded) eigenvalue and the cutoff (and its
+inverse). A margin near one means a small displacement can change the
+retained rank and the surface. For LiH with five s/p layers, ratio 1.4,
+cutoff 10⁻⁵ and eight discarded directions (margin 1.94), the gradients of
+the two lowest isolated roots match fourth-order central differences of
+reconverged levels within 6.4 × 10⁻¹¹ Eh/bohr, and every displaced
+calculation keeps eight discarded directions. The attachment Hessian with
+discarded directions needs the second-order transport of the cutoff
+subspace and remains a typed unimplemented case.

@@ -4,7 +4,7 @@
 //! multiplicity (companion of `tests/reference_class_guards.rs`).
 //!
 //! The analytic APT uses the coupled spin response for a forced unrestricted
-//! singlet. The analytic Raman route still checks its own solvent constraints.
+//! singlet, and the analytic Raman tensor does so in a solvent too.
 
 use gxtb_rs::matrix::Matrix;
 use gxtb_rs::molecule::{Atom, Molecule};
@@ -125,23 +125,17 @@ fn finite_temperature_ir_reports_the_analytic_occupation_response() {
     assert!(maximum < 1e-6);
 }
 
-/// The analytic Raman predicate: a SOLVATED unrestricted reference has no
-/// analytic engine (the open-shell frozen-kernel engine carries no solvation
-/// operator), whatever the multiplicity says.
+/// The solvated open-shell Raman engine: a singlet forced into two spin
+/// channels has the tensor of the closed shell.
 #[test]
-fn the_raman_predicate_sees_a_solvated_forced_unrestricted_reference() {
+fn a_solvated_forced_unrestricted_reference_has_the_closed_shell_raman_tensor() {
     let solvent =
         gxtb_rs::solvation::SolvationRequest::from_solvent_name("data/parameters", "water")
             .expect("ALPB water");
     let mut options = forced();
     options.solvation = Some(solvent.clone());
-    let error = gxtb_rs::response::raman::analytic_raman_applies(&water(), &options)
-        .expect_err("a solvated forced-unrestricted reference");
-    let text = error.to_string();
-    assert!(
-        text.contains("force_unrestricted"),
-        "the Raman predicate must name the forced-unrestricted reference: {text}"
-    );
+    gxtb_rs::response::raman::analytic_raman_applies(&water(), &options)
+        .expect("solvated unrestricted Raman is analytic");
     // Non-vacuity: the gas-phase unrestricted and the solvated restricted
     // twins both keep the analytic route.
     gxtb_rs::response::raman::analytic_raman_applies(&water(), &forced())
@@ -150,4 +144,24 @@ fn the_raman_predicate_sees_a_solvated_forced_unrestricted_reference() {
     restricted.solvation = Some(solvent);
     gxtb_rs::response::raman::analytic_raman_applies(&water(), &restricted)
         .expect("solvated restricted Raman is analytic");
+    let calculator = GxtbCalculator::new(ParameterStore::from_path("data/parameters").unwrap());
+    let tensor = |options: &GeneratedScfOptions| -> Vec<f64> {
+        let mut options = options.clone();
+        options.scf.energy_tolerance = 1.0e-12;
+        options.scf.density_tolerance = 1.0e-10;
+        options.scf.residual_tolerance = 1.0e-10;
+        gxtb_rs::response::raman::analytic_raman_tensor(&calculator, &water(), &options)
+            .unwrap()
+            .dalpha_dr
+            .into_iter()
+            .flatten()
+            .flatten()
+            .collect()
+    };
+    let (open, closed, gas) = (tensor(&options), tensor(&restricted), tensor(&forced()));
+    let distance = |other: &[f64]| {
+        closed.iter().zip(other).fold(0.0_f64, |m, (a, b)| m.max((a - b).abs()))
+    };
+    assert!(distance(&gas) > 1.0e-3);
+    assert!(distance(&open) < 1.0e-6, "{:.3e}", distance(&open));
 }

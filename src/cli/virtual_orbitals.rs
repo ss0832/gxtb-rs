@@ -21,6 +21,7 @@ pub(super) struct Request {
     gradient: Option<IonicRoot>,
     hessian: Option<IonicRoot>,
     spin_orbit_multiplets: Option<usize>,
+    two_component_levels: Option<usize>,
     curie_multiplets: Option<usize>,
     curie_temperature: Option<f64>,
     extended: Option<(TdMethod, usize)>,
@@ -40,6 +41,7 @@ impl Request {
             || self.gradient.is_some()
             || self.hessian.is_some()
             || self.spin_orbit_multiplets.is_some()
+            || self.two_component_levels.is_some()
             || self.curie_multiplets.is_some()
             || self.extended.is_some()
             || self.extended_ground
@@ -76,6 +78,7 @@ impl Request {
                     || self.gradient.is_some()
                     || self.hessian.is_some()
                     || self.spin_orbit_multiplets.is_some()
+                    || self.two_component_levels.is_some()
                     || self.curie_multiplets.is_some())
             {
                 return Err(GxtbError::InvalidInput(
@@ -91,6 +94,7 @@ impl Request {
             metric_cutoff: self.options.metric_cutoff,
             states,
             method,
+            memory_limit_bytes: self.options.memory_limit_bytes,
         };
         if let Some((method, states)) = self.extended {
             let options = extended_options(method, states);
@@ -253,6 +257,10 @@ impl Request {
                 result.max_response_residual
             );
             println!(
+                "# discarded_metric_directions {} metric_cutoff_margin {:.6e}",
+                result.discarded_metric_directions, result.metric_cutoff_margin
+            );
+            println!(
                 "# atom axis parent_Eh_per_bohr ion_Eh_per_bohr attachment_Eh_per_bohr final_Eh_per_bohr excitation_Eh_per_bohr"
             );
             for (i, &coordinate) in result.coordinates.iter().enumerate() {
@@ -317,6 +325,16 @@ impl Request {
         }
         if let Some(n) = self.spin_orbit_multiplets {
             let spectrum = crate::virtual_orbitals::ionic_spin_orbit_excitations(
+                calculator,
+                molecule,
+                scf,
+                &self.options,
+                n,
+            )?;
+            print!("{}", spectrum.export_text());
+        }
+        if let Some(n) = self.two_component_levels {
+            let spectrum = crate::virtual_orbitals::ionic_two_component_excitations(
                 calculator,
                 molecule,
                 scf,
@@ -437,6 +455,10 @@ impl Request {
                 self.spin_orbit_multiplets =
                     Some(s.parse::<usize>().ok().filter(|&n| n > 0).ok_or_else(bad)?);
             }
+            "--ionic-two-component-excitations" => {
+                self.two_component_levels =
+                    Some(s.parse::<usize>().ok().filter(|&n| n > 0).ok_or_else(bad)?);
+            }
             "--ionic-mcd-curie" => {
                 self.curie_multiplets =
                     Some(s.parse::<usize>().ok().filter(|&n| n > 0).ok_or_else(bad)?);
@@ -455,6 +477,14 @@ impl Request {
             "--ionic-max-l" => self.options.max_l = s.parse().map_err(|_| bad())?,
             "--ionic-multiplicity" => {
                 self.options.ion_multiplicity = Some(s.parse().map_err(|_| bad())?)
+            }
+            "--ionic-memory-limit" => {
+                self.options.memory_limit_bytes = Some(
+                    s.parse::<u64>()
+                        .ok()
+                        .and_then(|mebibytes| mebibytes.checked_mul(1 << 20))
+                        .ok_or_else(bad)?,
+                );
             }
             "--ionic-metric-cutoff" => self.options.metric_cutoff = s.parse().map_err(|_| bad())?,
             _ => return Err(bad()),

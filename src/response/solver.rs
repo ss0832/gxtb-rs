@@ -134,6 +134,13 @@ pub const WARNING_PREFIX: &str = "WARNING [cpscf]";
 /// magnitude ends the iteration (the legacy `1.0e-300` guards, kept verbatim).
 const BREAKDOWN: f64 = 1.0e-300;
 
+/// Rayleigh quotient `⟨p, Ap⟩_g / ⟨p, p⟩_g` (Eh) that rounding does not tell
+/// from zero: the orbital energies of the bare term are of order 1. The
+/// quotient of a search direction bounds the lowest eigenvalue from above, so
+/// below this the reference is flat along `p`, whatever the sign of the last
+/// digit says.
+pub(crate) const UNRESOLVED_CURVATURE: f64 = 1.0e-12;
+
 /// Process-wide count of response solves that actually iterated (design §12 (response caching and streaming)).
 static SOLVES_PERFORMED: AtomicU64 = AtomicU64::new(0);
 
@@ -395,7 +402,7 @@ impl FermiDiracSmearing {
             return Err(GxtbError::InvalidInput(format!(
                 "FermiDiracSmearing: the Fermi level must be finite, got {mu} Eh (a NaN level \
                  is what `scf::fermi_occupations_with_level` returns when there is nothing to \
-                 fill, and it must not be smuggled into a response)"
+                 fill, and it must not enter a response)"
             )));
         }
         Self::with_scale(kt, origin, mu, f_max)
@@ -624,7 +631,7 @@ impl FermiDiracSmearing {
     ///
     /// The `0 < x < 1` guard is the same one `scf::electronic_entropy`
     /// documents: at the deep levels `1 − x` rounds to exactly `1.0` and an
-    /// unguarded `0·ln 0` is a NaN that poisons the whole sum.
+    /// unguarded `0·ln 0` is a NaN that enters the whole sum.
     pub fn entropy_term(&self, f: f64) -> f64 {
         self.f_max * crate::scf::electronic_entropy(&[f / self.f_max], self.kt)
     }
@@ -1366,13 +1373,17 @@ pub enum SpinLayout {
     /// Independent `α` / `β` band sets, `f_max = 1`, coupled through the
     /// kernel.
     Unrestricted,
+    /// The same two band sets of a crystal held as ONE list of pairs, the `α`
+    /// k grid and then the `β` one, `f_max = 1`: the first-order equations are
+    /// diagonal in `(σ, k)`, and only the kernel tells the channels apart.
+    SpinStacked,
 }
 
 impl SpinLayout {
     /// Number of spin channels.
     pub fn channels(self) -> usize {
         match self {
-            Self::Restricted => 1,
+            Self::Restricted | Self::SpinStacked => 1,
             Self::Unrestricted => 2,
         }
     }
@@ -1380,7 +1391,7 @@ impl SpinLayout {
     pub fn f_max(self) -> f64 {
         match self {
             Self::Restricted => 2.0,
-            Self::Unrestricted => 1.0,
+            Self::Unrestricted | Self::SpinStacked => 1.0,
         }
     }
 }
@@ -1451,9 +1462,116 @@ pub struct ResponseSystem<S: DenseField> {
     pub parity: OperatorParity,
     /// Preconditioner / indefinite strategy.
     pub policy: SolverPolicy,
+    /// Exact ZERO MODES of `D + K̃` that the reference state carries by
+    /// symmetry (the rotation of a partly filled π shell about the axis of a
+    /// linear open-shell molecule, [`crate::response::axial_null`]). Empty
+    /// for every other state. [`solve`] verifies each (zero curvature, a
+    /// right-hand side orthogonal to it) and solves in their orthogonal
+    /// complement; see [`ResponseSystem::with_null_space`].
+    pub null_space: Vec<Amplitude<S>>,
+    /// Soft modes whose curvature the reference does not resolve (the axial
+    /// turn of a NEARLY linear molecule's π shell, see
+    /// [`crate::response::soft_reference`]). Unlike [`Self::null_space`] they
+    /// are projected out unconditionally and the right-hand side's component
+    /// along them is DROPPED rather than refused: the caller measures what
+    /// that drop costs and flags the result.
+    pub soft_space: Vec<Amplitude<S>>,
+    /// A soft mode of small but RESOLVED curvature, solved exactly by block
+    /// elimination instead of by CG along it (see [`Deflation`] and
+    /// [`ResponseSystem::with_deflated_mode`]). `None` for every other state.
+    pub deflated: Option<Deflation<S>>,
+    /// Set where the soft modes are a π-shell turn that a FIELD response
+    /// solves around ([`crate::response::soft_reference::settle_soft_turn`]):
+    /// [`solve`] then measures what each solve drops along them and flags
+    /// the solution (warning, `converged = false`) when that is not small.
+    pub soft_drop_check: Option<SoftDropCheck>,
+}
+
+/// How [`solve`] judges what it drops along the soft modes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SoftDropCheck {
+    /// The turn's curvature (Eh), as measured.
+    pub curvature: f64,
+    /// The reference is on a symmetric orientation of its π shell.
+    pub oriented: bool,
+}
+
+/// Size of the dropped amplitude `|⟨q, b⟩| / |c|`, relative to the returned
+/// amplitudes, above which a solve around a soft turn is flagged.
+pub const SOFT_DROP_RELATIVE: f64 = 1.0e-3;
+
+/// The block elimination of one soft mode `u` (metric-unit) out of
+/// `A x = b`. With `P` the projector off `u`, `r = P A u` its coupling to the
+/// rest, `z = (PAP)⁻¹ r` and the Schur complement `s = ⟨u, A u⟩ − ⟨r, z⟩`,
+/// the solution is `x = y − α z + α u` with `y = (PAP)⁻¹ P b` and
+/// `α = (⟨u, b⟩ − ⟨r, y⟩) / s`. The CG only ever sees `PAP`, whose spectrum
+/// does not contain the soft curvature, so the condition number that a turn
+/// of curvature 1e-11 Eh would bring (1e10) never reaches it.
+#[derive(Clone, Debug)]
+pub struct Deflation<S: DenseField> {
+    /// `u`, metric-normalized.
+    pub unit: Amplitude<S>,
+    /// `r = P A u`.
+    pub coupling: Amplitude<S>,
+    /// `z = (PAP)⁻¹ r`.
+    pub relaxed: Amplitude<S>,
+    /// `s`, the curvature along `u` with every other rotation relaxed.
+    pub schur: f64,
 }
 
 impl<S: DenseField> ResponseSystem<S> {
+    /// Solve along `mode` by block elimination (see [`Deflation`]): one extra
+    /// solve, for `z`, here. Returns the system and the Schur complement
+    /// `s`, which the caller compares with the resolution it trusts; the
+    /// system is only to be used when it does.
+    pub fn with_deflated_mode(
+        self,
+        kernel: &mut dyn FnMut(&Density<S>) -> Result<Density<S>>,
+        mode: &Amplitude<S>,
+        config: &ResponseSolverConfig,
+    ) -> Result<(Self, f64)> {
+        mode.check_layout(&self, "ResponseSystem::with_deflated_mode")?;
+        let metric = self.metric();
+        let norm = metric.inner(mode, mode)?.sqrt();
+        if !(norm > 1e-8) {
+            return Err(GxtbError::InvalidInput(
+                "with_deflated_mode: the soft mode has no length".to_string(),
+            ));
+        }
+        let mut unit = Amplitude::zeros(&self);
+        unit.add_scaled_assign(mode, 1.0 / norm)?;
+        let image = operator_apply(&self, kernel, &unit)?;
+        let curvature = metric.inner(&unit, &image)?;
+        let mut coupling = image;
+        coupling.add_scaled_assign(&unit, -curvature)?;
+        let mut projected = self.clone();
+        projected.soft_space.push(unit.clone());
+        let relaxed = solve(&projected, kernel, &coupling, "soft-mode coupling", config)?.amplitudes;
+        let schur = curvature - metric.inner(&coupling, &relaxed)?;
+        let mut system = self;
+        system.deflated = Some(Deflation { unit, coupling, relaxed, schur });
+        Ok((system, schur))
+    }
+
+    /// Attach symmetry zero modes (see [`ResponseSystem::null_space`]). The
+    /// amplitudes must be in this system's layout.
+    pub fn with_null_space(mut self, modes: Vec<Amplitude<S>>) -> Result<Self> {
+        for mode in &modes {
+            mode.check_layout(&self, "ResponseSystem::with_null_space")?;
+        }
+        self.null_space = modes;
+        Ok(self)
+    }
+
+    /// Attach unresolved soft modes (see [`ResponseSystem::soft_space`]).
+    pub fn with_soft_space(mut self, modes: Vec<Amplitude<S>>) -> Result<Self> {
+        for mode in &modes {
+            mode.check_layout(&self, "ResponseSystem::with_soft_space")?;
+        }
+        self.soft_space = modes;
+        Ok(self)
+    }
+
     /// Validate and build.
     pub fn new(
         pairs: Vec<Vec<KPair<S>>>,
@@ -1514,6 +1632,10 @@ impl<S: DenseField> ResponseSystem<S> {
             coupling,
             parity,
             policy,
+            null_space: Vec::new(),
+            soft_space: Vec::new(),
+            deflated: None,
+            soft_drop_check: None,
         })
     }
 
@@ -2493,7 +2615,7 @@ fn dominant_component<S: DenseField>(
     let mut best: Option<(&'static str, usize, usize, f64)> = None;
     for (s, (spin_pairs, spin_blocks)) in system.pairs.iter().zip(x.blocks.iter()).enumerate() {
         let label = match (system.layout, s) {
-            (SpinLayout::Restricted, _) => "MO",
+            (SpinLayout::Restricted | SpinLayout::SpinStacked, _) => "MO",
             (SpinLayout::Unrestricted, 0) => "α MO",
             (SpinLayout::Unrestricted, _) => "β MO",
         };
@@ -2598,6 +2720,92 @@ impl<S: DenseField> ResponseSolution<S> {
     }
 }
 
+/// Largest Rayleigh quotient `|⟨z, Az⟩_g| / ⟨z, z⟩_g` (Eh) at which a
+/// symmetry mode counts as a zero mode of the converged state. The modes this
+/// is for are exact symmetries, so their curvature is the SCF's residual
+/// (measured 1e-13 … 3e-11 Eh on the linear radicals); the lowest TRUE
+/// eigenvalues of `D + K̃` there are ~1e-2 Eh.
+pub const NULL_MODE_CURVATURE: f64 = 1.0e-6;
+/// Largest `|⟨z, b⟩_g| / (‖z‖_g ‖b‖_g)` at which the right-hand side counts as
+/// blind to a zero mode. Symmetry makes it exactly zero at the stationary
+/// point; what is left is the SCF's own residual (measured up to 4e-6 on the
+/// warm-started linear radicals at the default SCF tolerances), while a
+/// perturbation that really splits the degenerate shell at first order
+/// overlaps at order one.
+pub const NULL_MODE_RHS_OVERLAP: f64 = 1.0e-4;
+
+/// The metric-orthonormal basis of the verified zero modes of `system`:
+/// each mode must have a curvature below [`NULL_MODE_CURVATURE`] (otherwise
+/// it is not a zero mode of THIS state and is dropped, leaving the solve as
+/// it was), and the right-hand side must be blind to it (otherwise the
+/// derivative is undefined, refused by name).
+fn verified_null_basis<S: DenseField>(
+    system: &ResponseSystem<S>,
+    kernel: &mut dyn FnMut(&Density<S>) -> Result<Density<S>>,
+    rhs: &Amplitude<S>,
+    perturbation: &str,
+) -> Result<Vec<Amplitude<S>>> {
+    if system.null_space.is_empty() && system.soft_space.is_empty() && system.deflated.is_none() {
+        return Ok(Vec::new());
+    }
+    let metric = system.metric();
+    let b_norm = metric.inner(rhs, rhs)?.sqrt();
+    let mut basis: Vec<Amplitude<S>> = Vec::new();
+    for mode in &system.null_space {
+        let mut q = mode.clone();
+        for previous in &basis {
+            let overlap = metric.inner(previous, &q)?;
+            q.add_scaled_assign(previous, -overlap)?;
+        }
+        let norm = metric.inner(&q, &q)?.sqrt();
+        if !(norm > 1e-8) {
+            continue;
+        }
+        let mut unit = Amplitude::zeros(system);
+        unit.add_scaled_assign(&q, 1.0 / norm)?;
+        let q = unit;
+        let image = operator_apply(system, kernel, &q)?;
+        let curvature = metric.inner(&q, &image)?;
+        if curvature.abs() > NULL_MODE_CURVATURE {
+            continue;
+        }
+        // Relative to the right-hand side, with a floor: a right-hand side
+        // that is itself at the rounding level (the Newton gradient of an
+        // exactly converged state, 1e-15) has no meaningful direction.
+        if b_norm > BREAKDOWN {
+            let along = metric.inner(&q, rhs)?.abs();
+            let overlap = along / b_norm;
+            if along > NULL_MODE_RHS_OVERLAP * b_norm.max(1.0e-6) {
+                return Err(GxtbError::InvalidInput(format!(
+                    "response solve ({perturbation}): the right-hand side has a component \
+                     {overlap:.3e} along a symmetry ZERO MODE of the reference (curvature \
+                     {curvature:.3e} Eh; the rotation of a partly filled degenerate shell about \
+                     the molecular axis). The state is degenerate along that rotation and this \
+                     perturbation splits it at first order, so the derivative is not defined for \
+                     this reference — refusing instead of returning one orientation's value"
+                )));
+            }
+        }
+        basis.push(q);
+    }
+    let deflated = system.deflated.as_ref().map(|d| &d.unit);
+    for mode in system.soft_space.iter().chain(deflated) {
+        let mut q = mode.clone();
+        for previous in &basis {
+            let overlap = metric.inner(previous, &q)?;
+            q.add_scaled_assign(previous, -overlap)?;
+        }
+        let norm = metric.inner(&q, &q)?.sqrt();
+        if !(norm > 1e-8) {
+            continue;
+        }
+        let mut unit = Amplitude::zeros(system);
+        unit.add_scaled_assign(&q, 1.0 / norm)?;
+        basis.push(unit);
+    }
+    Ok(basis)
+}
+
 /// Solve `(D + K̃) U = rhs` by conjugate gradients in `⟨,⟩_g`.
 ///
 /// `kernel` maps an AO density image to the kernel image `K[δP]` (the
@@ -2671,6 +2879,31 @@ pub fn solve<S: DenseField>(
     // scoped where they are built.
     let _profile = crate::profiler::profile_scope("response.solve");
     let metric = system.metric();
+    // Symmetry zero modes (`ResponseSystem::null_space`): verified, then
+    // projected out of the right-hand side, the residual and every search
+    // direction. A zero mode the right-hand side does not see adds an
+    // arbitrary multiple to the amplitudes without changing any property, and
+    // in finite precision CG picks it up from rounding (curvature ±1e-26, a
+    // huge step, or the "not a minimum" refusal); a zero mode the right-hand
+    // side DOES see makes the derivative undefined, which is refused by name.
+    let null_basis = verified_null_basis(system, kernel, rhs, perturbation)?;
+    let original_rhs = rhs;
+    let project = |x: &mut Amplitude<S>| -> Result<()> {
+        for q in &null_basis {
+            let overlap = metric.inner(q, x)?;
+            x.add_scaled_assign(q, -overlap)?;
+        }
+        Ok(())
+    };
+    let projected_rhs;
+    let rhs: &Amplitude<S> = if null_basis.is_empty() {
+        rhs
+    } else {
+        let mut b = rhs.clone();
+        project(&mut b)?;
+        projected_rhs = b;
+        &projected_rhs
+    };
     let solver_used = match system.policy.preconditioner {
         Preconditioner::Jacobi => SolverKind::PreconditionedConjugateGradient,
         Preconditioner::Identity => SolverKind::ConjugateGradient,
@@ -2680,18 +2913,25 @@ pub fn solve<S: DenseField>(
     let mut u = Amplitude::zeros(system);
     let mut r = rhs.clone();
     let mut z = precondition(system, &r, floor)?;
+    project(&mut z)?;
     let mut p = z.clone();
     let mut rz_old = metric.inner(&r, &z)?;
     let b_norm = metric.inner(rhs, rhs)?.sqrt().max(BREAKDOWN);
     let mut relative = metric.inner(&r, &r)?.sqrt() / b_norm;
     let mut iterations = 0usize;
     let mut residual_is_measured = true;
+    // The residual is measured in the complement of the verified zero modes:
+    // `⟨q, A u⟩ = ⟨A q, u⟩` is the SCF-residual size of `A q` times `|u|`, a
+    // component no search direction (all orthogonal to `q`) can remove, and
+    // which would otherwise hold the residual at that floor (1.9e-8 on the
+    // warm-started OH) until the iteration budget ran out.
     let measure_residual = |kernel: &mut dyn FnMut(&Density<S>) -> Result<Density<S>>,
                             u: &Amplitude<S>|
      -> Result<(Amplitude<S>, f64)> {
         let image = operator_apply(system, kernel, u)?;
         let mut measured = rhs.clone();
         measured.add_scaled_assign(&image, -1.0)?;
+        project(&mut measured)?;
         let relative = metric.inner(&measured, &measured)?.sqrt() / b_norm;
         Ok((measured, relative))
     };
@@ -2718,10 +2958,11 @@ pub fn solve<S: DenseField>(
         let ap = operator_apply(system, kernel, &p)?;
         iterations += 1;
         let denom = metric.inner(&p, &ap)?;
-        if denom.abs() < BREAKDOWN {
+        let pp = metric.inner(&p, &p)?;
+        if pp.abs() < BREAKDOWN {
             break;
         }
-        if denom < 0.0 {
+        if denom < UNRESOLVED_CURVATURE * pp.max(0.0) || denom <= 0.0 {
             // design §17.5: a negative-curvature refusal carries the DIAGNOSIS,
             // not just the number that tripped it. The refusing direction is
             // a witness of instability, so its Rayleigh quotient is a strict
@@ -2729,8 +2970,8 @@ pub fn solve<S: DenseField>(
             // `crate::response::stability` reports —
             // `λ_min(D + K̃) ≤ ⟨p, Ap⟩_g/⟨p, p⟩_g < 0` — and its dominant
             // occupied→virtual component names the rotation that lowers the
-            // energy. Both are read off what the loop already holds.
-            let pp = metric.inner(&p, &p)?;
+            // energy. Both are read off what the loop already holds. A flat
+            // direction (`UNRESOLVED_CURVATURE`) is refused the same way.
             let quotient = if pp > 0.0 {
                 format!("{:.3e} Eh", denom / pp)
             } else {
@@ -2746,21 +2987,23 @@ pub fn solve<S: DenseField>(
                 .unwrap_or_default();
             return Err(GxtbError::InvalidInput(format!(
                 "response solve ({perturbation}): the curvature ⟨p, Ap⟩_g = {denom:.3e} is \
-                 negative at iteration {iterations} — the operator D + K̃ is not positive \
+                 {} at iteration {iterations} — the operator D + K̃ is not positive \
                  definite in the signed-occupation metric, i.e. the REFERENCE STATE IS NOT A \
                  MINIMUM. The refusing direction bounds the electronic Hessian's lowest \
-                 eigenvalue: λ_min ≤ ⟨p, Ap⟩_g/⟨p, p⟩_g = {quotient} < 0.{dominant} This is the \
+                 eigenvalue: λ_min ≤ ⟨p, Ap⟩_g/⟨p, p⟩_g = {quotient}.{dominant} This is the \
                  INTERNAL (real, spin-free) channel — a spin instability is invisible to this \
                  solve; run `crate::response::stability` (design §17) for the eigenvalue and the \
                  channel of every one of them. The way out keeps the reference class: \
                  `--stab-follow` (Python `stabilize=True` on the single point) follows this \
                  internal instability into the lower basin and computes every property there. \
-                 IndefiniteStrategy::Refuse (MINRES is the anti-Hermitian response sector)"
+                 IndefiniteStrategy::Refuse (MINRES is the anti-Hermitian response sector)",
+                if denom < 0.0 { "negative" } else { "zero to rounding" }
             )));
         }
         let alpha = rz_old / denom;
         u.add_scaled_assign(&p, alpha)?;
         r.add_scaled_assign(&ap, -alpha)?;
+        project(&mut r)?;
         relative = metric.inner(&r, &r)?.sqrt() / b_norm;
         residual_is_measured = false;
         if !relative.is_finite()
@@ -2777,12 +3020,15 @@ pub fn solve<S: DenseField>(
             }
             // Residual replacement changes the residual direction; carrying
             // over its old conjugacy coefficient would mix two recurrences.
+            project(&mut r)?;
             z = precondition(system, &r, floor)?;
+            project(&mut z)?;
             p = z.clone();
             rz_old = metric.inner(&r, &z)?;
             continue;
         }
         z = precondition(system, &r, floor)?;
+        project(&mut z)?;
         let rz_new = metric.inner(&r, &z)?;
         if rz_old.abs() < BREAKDOWN {
             break;
@@ -2790,6 +3036,7 @@ pub fn solve<S: DenseField>(
         let beta = rz_new / rz_old;
         let mut p_new = z.clone();
         p_new.add_scaled_assign(&p, beta)?;
+        project(&mut p_new)?;
         p = p_new;
         rz_old = rz_new;
     }
@@ -2833,6 +3080,44 @@ pub fn solve<S: DenseField>(
         ));
         false
     };
+    // What the solve dropped along a soft turn it solved around.
+    let mut converged = converged;
+    let mut warnings = warnings;
+    if let Some(check) = system.soft_drop_check {
+        let u_norm = metric.inner(&u, &u)?.sqrt();
+        let mut largest = 0.0f64;
+        for mode in &system.soft_space {
+            let norm = metric.inner(mode, mode)?.sqrt();
+            if !(norm > 1e-8) {
+                continue;
+            }
+            let along = metric.inner(mode, original_rhs)?.abs() / norm;
+            largest = largest.max(along / check.curvature.abs().max(f64::MIN_POSITIVE));
+        }
+        let large = !(largest <= SOFT_DROP_RELATIVE * u_norm.max(f64::MIN_POSITIVE));
+        let flags = crate::response::orientation_rules::soft_mode_flags(true, check.oriented, large);
+        if flags.contribution || flags.unresolved_orientation {
+            warnings.push(format!(
+                "WARNING [reference] RESULT LIKELY WRONG: {perturbation}: the molecule is nearly \
+                 linear and its partly filled π shell turns about the axis at a curvature of \
+                 {:.2e} Eh, below what the SCF resolves; the response was solved without that \
+                 turn, which would have added an amplitude of {largest:.2e} against {u_norm:.2e} \
+                 for the rest{}. {}",
+                check.curvature,
+                if check.oriented { "" } else { ", on a reference whose orientation is not known" },
+                crate::response::soft_reference::LIKELY_WRONG_ADVICE
+            ));
+            converged = false;
+        }
+    }
+    // The deflated soft mode, by block elimination (`Deflation`).
+    let mut u = u;
+    if let Some(d) = &system.deflated {
+        let along = metric.inner(&d.unit, original_rhs)?;
+        let alpha = (along - metric.inner(&d.coupling, &u)?) / d.schur;
+        u.add_scaled_assign(&d.relaxed, -alpha)?;
+        u.add_scaled_assign(&d.unit, alpha)?;
+    }
     Ok(ResponseSolution {
         perturbation: perturbation.to_string(),
         amplitudes: u,
@@ -3268,7 +3553,7 @@ mod tests {
         )
         .unwrap();
         // The SPD operator has eigenvalues 10^-12 and 1. Cancelling the
-        // nearly parallel products makes recursive convergence misleading.
+        // nearly parallel products makes recursive convergence appear better than it is.
         let v = [0.3_f64.cos(), 0.3_f64.sin()];
         let delta = |i, j| f64::from(u8::from(i == j));
         let operator: [[f64; 2]; 2] = std::array::from_fn(|i| {
@@ -3620,6 +3905,54 @@ mod tests {
         )))
     }
 
+    /// Block elimination of one mode gives the plain solve's amplitudes:
+    /// a mode that is no eigenvector (it couples to the rest), on a system
+    /// whose denominators span 0.2 to 2.5 Eh, for three right-hand sides
+    /// (one with no component along the mode, one along it only, one
+    /// general), and the Schur complement is the true relaxed curvature
+    /// `1 / ⟨u, A⁻¹ u⟩`.
+    #[test]
+    fn a_deflated_mode_reproduces_the_plain_solve() {
+        let block = toy_block(vec![-1.0, -0.6, -0.4, 0.3, 0.8, 1.5], vec![2.0, 2.0, 2.0, 0.0, 0.0, 0.0], 2.0)
+            .unwrap();
+        let system = toy_system(block);
+        let shape = Amplitude::zeros(&system).to_ov_matrices(&system).unwrap()[0].clone();
+        let (rows, cols) = (shape.nrows(), shape.ncols());
+        let filled = |f: &dyn Fn(usize, usize) -> f64| {
+            let mut m = Matrix::zeros(rows, cols);
+            for i in 0..rows {
+                for a in 0..cols {
+                    m[(i, a)] = f(i, a);
+                }
+            }
+            Amplitude::from_ov_matrices(&system, &[&m]).unwrap()
+        };
+        let mode = filled(&|i, a| 1.0 + 0.3 * i as f64 - 0.2 * a as f64);
+        let config = ResponseSolverConfig { tolerance: 1e-13, accept_residual: 1e-11, ..Default::default() };
+        let mut kernel = zero_kernel;
+        let (deflated, schur) = system.clone().with_deflated_mode(&mut kernel, &mode, &config).unwrap();
+        let metric = system.metric();
+        let norm = metric.inner(&mode, &mode).unwrap().sqrt();
+        let mut unit = Amplitude::zeros(&system);
+        unit.add_scaled_assign(&mode, 1.0 / norm).unwrap();
+        let inverse = solve(&system, &mut kernel, &unit, "u", &config).unwrap().amplitudes;
+        let relaxed = 1.0 / metric.inner(&unit, &inverse).unwrap();
+        assert!((schur - relaxed).abs() <= 1e-10 * relaxed.abs(), "{schur} against {relaxed}");
+        let general = filled(&|i, a| (i as f64 - 1.0) * 0.7 + 0.1 * a as f64 * a as f64);
+        let mut orthogonal = general.clone();
+        let along = metric.inner(&unit, &general).unwrap();
+        orthogonal.add_scaled_assign(&unit, -along).unwrap();
+        for (name, rhs) in [("orthogonal", orthogonal), ("along", unit.clone()), ("general", general)] {
+            let plain = solve(&system, &mut kernel, &rhs, name, &config).unwrap().amplitudes;
+            let eliminated = solve(&deflated, &mut kernel, &rhs, name, &config).unwrap().amplitudes;
+            let mut difference = eliminated.clone();
+            difference.add_scaled_assign(&plain, -1.0).unwrap();
+            let off = metric.inner(&difference, &difference).unwrap().sqrt();
+            let size = metric.inner(&plain, &plain).unwrap().sqrt();
+            assert!(off <= 1e-10 * size, "{name}: {off:.3e} against {size:.3e}");
+        }
+    }
+
     #[test]
     fn degeneracy_screen_refuses_a_near_degenerate_pair_by_name() {
         let block = toy_block(vec![-1.0, -1.0 + 5.0e-4, 1.0], vec![2.0, 0.0, 0.0], 2.0).unwrap();
@@ -3781,6 +4114,42 @@ mod tests {
         .to_string();
         assert!(message.contains("curvature"), "{message}");
         assert!(message.contains("not positive definite"), "{message}");
+    }
+
+    /// A flat direction is refused whatever the sign its curvature rounds to,
+    /// zero itself included; a curvature above the resolution is solved.
+    #[test]
+    fn a_flat_direction_is_refused_on_either_side_of_zero() {
+        let identity = Matrix::from_vec(2, 2, vec![1.0, 0.0, 0.0, 1.0]).unwrap();
+        let block = BandBlock::new(identity, vec![0.0, 1.0], vec![2.0, 0.0], 2.0).unwrap();
+        let system = toy_system(block);
+        let mut rhs = Amplitude::zeros(&system);
+        rhs.blocks[0][0].resonant[(0, 0)] = 1.0;
+        let scaled = |factor: f64| {
+            move |dp: &Density<f64>| -> Result<Density<f64>> {
+                Ok(Density::restricted(dp.single()?.scaled(-factor)))
+            }
+        };
+        // The bare curvature is 1; a kernel −s dP takes `weight · s` from it.
+        let image = operator_apply(&system, &mut scaled(1.0), &rhs).unwrap();
+        let weight = 1.0 - image.blocks[0][0].resonant[(0, 0)];
+        assert!(weight > 0.1, "{weight}");
+        let solved = |curvature: f64| {
+            let mut kernel = scaled((1.0 - curvature) / weight);
+            solve(&system, &mut kernel, &rhs, "toy", &ResponseSolverConfig::default())
+        };
+        for curvature in [-1.0e-3, -1.0e-9, -4.0e-16, 0.0, 4.0e-16, 1.0e-14, 5.0e-13] {
+            let message = solved(curvature).expect_err("flat").to_string();
+            assert!(message.contains("NOT A MINIMUM"), "{curvature:e}: {message}");
+        }
+        for curvature in [1.0e-9, 1.0e-6, 1.0e-3, 0.5] {
+            let solution = solved(curvature).unwrap();
+            let amplitude = solution.amplitudes.blocks[0][0].resonant[(0, 0)];
+            assert!(
+                (amplitude * curvature - 1.0).abs() < 1.0e-6,
+                "{curvature:e}: {amplitude:e}"
+            );
+        }
     }
 
     // -----------------------------------------------------------------------

@@ -303,6 +303,10 @@ pub(crate) fn visit_cartesian_quartic(
     reordered: &[[usize; 4]],
     sink: &mut dyn FnMut([usize; 4], f64) -> Result<()>,
 ) -> Result<QuarticEvaluation> {
+    crate::response::solvent_smoothness::warn_higher_derivatives(
+        scf_options,
+        crate::response::solvent_smoothness::NuclearOrder::Fourth,
+    );
     let nat = molecule.len();
     let ndof = 3 * nat;
     let patterns: Vec<_> = (0..ndof).map(|dof| unit_pattern(nat, dof)).collect();
@@ -612,6 +616,10 @@ pub fn analytic_quartic_force_constants_along(
     patterns: &[Vec<[f64; 3]>],
     quadruples: &[[usize; 4]],
 ) -> Result<AnalyticQuarticForceConstants> {
+    crate::response::solvent_smoothness::warn_higher_derivatives(
+        scf_options,
+        crate::response::solvent_smoothness::NuclearOrder::Fourth,
+    );
     if scf_options
         .solvation
         .as_ref()
@@ -1267,76 +1275,40 @@ impl SlotTables<'_> {
     }
 }
 
-/// What is STILL missing from the `2n+2` engine's strain slot, said exactly
+/// What is still missing from the `2n+2` engine's strain slot, said exactly
 /// rather than falling back to anything.
 ///
-/// # What the CLOSED-SHELL PURE-strain path now has (analytic fourth-order elastic constants)
+/// The CLOSED-SHELL engine carries every strain slot: pure strain (analytic
+/// fourth-order elastic constants) and, since v0.6.0, MIXED nuclear–strain
+/// quadruples. Both kinds of second-order pair are built by
+/// [`strain_frozen_pair`] on the frozen-kernel Jet seeded on the two slot
+/// directions — `F^{(ij)}_frozen`, `S^{(ij)}` and the two `F^{(i)}_P[X]`
+/// partners — in the CONV-VOIGT registry the strain legs use, never through
+/// `frozen_pair_objects` (whose strain identity is the raw tensor component;
+/// mixing the two registries puts a factor of two on every shear). The mixed
+/// values are gated in `tests/analytic_mixed_strain_quartic.rs` against the
+/// nuclear difference of the analytic third derivative plus the linear-seed
+/// frame term.
 ///
-/// `2n+1` needs only FIRST-order strain legs, which is why
-/// `cubic_force::analytic_third_derivatives_along` has carried a strain slot
-/// since analytic third-order elastic constants. `2n+2` additionally needs, per strain pair, the SECOND-order
-/// frozen objects `F^{(ε_I ε_J)}_frozen`, `S^{(ε_I ε_J)}` and the
-/// density-differentiated `F^{(ε_I)}_P[X]` in the AO basis, plus the
-/// second-order strain CPHF they drive. All four now exist:
-///
-/// * the three frozen objects come from
-///   `FrozenKernelJet::fock_p_seeded_directions` on a [`Direction::Strain`]
-///   (two calls per pair, one per density partner) — see
-///   [`strain_frozen_pair`]. The blocker was never the seed, which has always
-///   dispatched on `jet::seed::Direction`; it was
-///   `fock_p_directions`'s argument type (`&[[f64; 3]]`);
-/// * the second-order strain CPHF `U^{(ε_I ε_J)}` is
-///   `second_order_pair_response`, which is PERTURBATION-AGNOSTIC: it takes
-///   two [`FirstOrderLeg`]s and a `FrozenPair` and knows nothing else about
-///   them. `strain_response::strain_first_order_legs` supplies the legs.
-///
-/// So a closed-shell `C⁽⁴⁾` out of this engine is NOT assembled from
-/// first-order legs alone. That statement is gated, not asserted: see
-/// `tests/analytic_foec.rs`.
-///
-/// # What this refusal still covers
-///
-/// 1. **A MIXED second-order pair** — one strain leg and one nuclear or field
-///    leg. Its frozen objects would have to come from a Jet seeded on two
-///    DIFFERENT direction families, and the routing question is not the seed
-///    (which takes both) but the AMPLITUDE REGISTRY: `Slot::Strain` is a
-///    CONV-VOIGT amplitude and `PerturbationId::Strain { a, b }` is the raw
-///    tensor component, and `frozen_pair_objects` dispatches on the latter.
-///    Mixing them silently is exactly how a factor of two reaches `C_44`
-///    (see [`slot_direction`]).
-/// 2. **The OPEN-SHELL engine's strain arm** (`quartic_force_uhf`), which has
-///    no strain legs at all — `strain_first_order_legs` is restricted-only,
-///    and an open-shell CELL is refused before it in any case.
+/// This refusal now covers the OPEN-SHELL engine's strain arm
+/// (`quartic_force_uhf`), which has no per-spin strain legs, and the
+/// (strain, field) pairing, which cannot be requested on a cell.
 ///
 /// # The structural guarantee this refusal carries
 ///
-/// The arms that return it are the FIRST-ORDER slot objects and, through
-/// them, the pair — never the assembly. That ordering is deliberate and must
-/// survive anyone later "enabling" one arm: `2n+1` reaches third order from
-/// first-order responses ALONE and `2n+2` does not, so if a `C⁽⁴⁾` ever comes
-/// out of this engine while the second-order response of one of its pairs is
-/// absent, it was assembled from first-order legs only and is WRONG — not a
-/// result. Enable an arm together with its `U^{(ab)}` or not at all.
+/// The arms that return it are the FIRST-ORDER slot objects and the pair,
+/// never the assembly: `2n+2` needs the second-order response of every pair,
+/// so a fourth derivative assembled while one `U^{(ab)}` is absent would be
+/// wrong rather than partial.
 pub(crate) fn strain_slot_refusal() -> GxtbError {
     GxtbError::NotImplemented {
-        feature: "a MIXED strain slot of the analytic fourth derivatives - a strain leg paired \
-                  with a nuclear or field leg, or a strain slot on the OPEN-SHELL engine. The \
-                  closed-shell PURE-strain path is built (analytic fourth-order elastic constants): the \
-                  second-order frozen strain objects F^(eps_I eps_J)_frozen, S^(eps_I eps_J) \
-                  and F^(eps_I)_P[X] come from FrozenKernelJet::fock_p_seeded_directions on a \
-                  Direction::Strain, and the second-order strain CPHF U^(eps_I eps_J) is \
-                  second_order_pair_response, which is perturbation-agnostic. What is missing \
-                  here is the MIXED pair's frozen objects: Slot::Strain is a CONV-VOIGT \
-                  amplitude while PerturbationId::Strain{a,b} is the raw tensor component, and \
-                  frozen_pair_objects dispatches on the latter - routing a mixed pair through \
-                  it is where a factor of two walks into C_44. The open-shell engine has no \
-                  strain legs at all (strain_first_order_legs is restricted-only). The arms \
-                  that refuse are the FIRST-ORDER ones and the pair, never the assembly: a C4 \
-                  assembled while U^(ab) is absent for one of its pairs would be wrong rather \
-                  than partial"
+        feature: "a strain leg paired with a field leg in the analytic fourth derivatives \
+                  (a strain slot needs a cell and a periodic field slot is a d/dk \
+                  perturbation). Both engines carry pure-strain and mixed nuclear-strain \
+                  quadruples through the frozen-kernel Jet pairs in the CONV-VOIGT registry \
+                  (the unrestricted one since v0.6.0, plan A2)"
             .to_string(),
-        stage: "analytic fourth-order elastic constants (design §7 strain at fourth order; the MIXED pair objects of design §5 (the frozen Fock Hessian Jet) \
-                across two direction families)"
+        stage: "periodic open-shell response (design §9.1: the open-shell strain response)"
             .to_string(),
     }
 }
@@ -1487,12 +1459,48 @@ pub fn analytic_fourth_derivatives_along(
     patterns: &[Vec<[f64; 3]>],
     quadruples: &[[Slot; 4]],
 ) -> Result<MixedFourthDerivatives> {
+    let strained = quadruples
+        .iter()
+        .flatten()
+        .any(|slot| matches!(slot, Slot::Strain(_)));
+    if !strained
+        && scf_options
+            .solvation
+            .as_ref()
+            .is_some_and(|request| request.cpcmx.is_some())
+    {
+        // CPCM-X in both modes: polarized Taylor lines through the nuclear
+        // and field variables, which hold the restoring free energy.
+        let (values, leg_solves, max_residual) =
+            crate::solvation::cpcmx_post::mixed_slot_derivatives(
+                calculator,
+                molecule,
+                scf_options,
+                patterns,
+                quadruples,
+                &options.solver,
+            )?;
+        return Ok(MixedFourthDerivatives {
+            quadruples: quadruples.to_vec(),
+            values,
+            leg_solves,
+            pair_solves: 0,
+            converged: true,
+            max_residual,
+            provenance: Provenance::Analytic,
+            warnings: Vec::new(),
+        });
+    }
     let mut values = Vec::with_capacity(quadruples.len());
-    let evaluation = visit_fourth_derivatives(
+    let mut evaluation = visit_fourth_derivatives(
         calculator, molecule, scf_options, options, patterns,
         QuarticRequests::Explicit(quadruples),
         &mut |_, value| { values.push(value); Ok(()) },
     )?;
+    evaluation.warnings.extend(super::cubic_force::uncompared_open_shell_strains(
+        scf_options.reference_class_for(molecule),
+        quadruples.iter(),
+    ));
     Ok(MixedFourthDerivatives {
         quadruples: quadruples.to_vec(),
         values,
@@ -1515,19 +1523,17 @@ fn visit_fourth_derivatives(
     quadruples: QuarticRequests<'_>,
     sink: &mut dyn FnMut([Slot; 4], f64) -> Result<()>,
 ) -> Result<QuarticEvaluation> {
-    crate::solvation::quadratic_jet::require_total_response(scf_options.solvation.as_ref())?;
     // A MIXED strain quadruple is refused BEFORE any SCF: its second-order
     // frozen pair would have to cross two amplitude registries, and a caller
     // must hear that in milliseconds rather than after the response solves.
     // A PURE-strain quadruple is carried (analytic fourth-order elastic constants); see
     // `strain_slot_refusal`'s doc comment for exactly which arm is which.
-    if let QuarticRequests::Explicit(requests) = quadruples
-        && requests.iter().any(|q| {
-        let strain = q.iter().filter(|s| matches!(s, Slot::Strain(_))).count();
-        strain != 0 && strain != 4
-    }) {
-        return Err(strain_slot_refusal());
-    }
+    // A MIXED (nuclear, strain) quadruple is carried on the closed-shell
+    // engine since v0.6.0: its mixed pairs are built on the frozen-kernel Jet
+    // seeded on the two slot directions (`strain_frozen_pair`), in the SAME
+    // CONV-VOIGT registry as the strain legs. A (field, strain) pairing cannot
+    // arise: a strain slot needs a cell, and a field slot on a cell is refused
+    // below.
     let uses_strain = quadruples.uses(|slot| matches!(slot, Slot::Strain(_)));
     if uses_strain && molecule.cell().is_none() {
         return Err(GxtbError::InvalidInput(
@@ -1550,11 +1556,44 @@ fn visit_fourth_derivatives(
             stage: "the periodic electric-field response (design §6)".to_string(),
         });
     }
-    // An ALLOW-LIST of reference classes (the strain legs are restricted-only),
-    // not a multiplicity test: a `force_unrestricted` singlet is unrestricted.
+    // An ALLOW-LIST of reference classes, not a multiplicity test: the strain
+    // legs exist for the restricted and (v0.6.0, plan A2) the unrestricted
+    // reference; any other class (restricted open shell, noncollinear) has no
+    // strain response and is refused before the SCF.
     let class = scf_options.reference_class_for(molecule);
-    if uses_strain && !matches!(class, crate::integrals::ReferenceClass::Restricted) {
+    let strain_class = |class: &crate::integrals::ReferenceClass| {
+        matches!(
+            class,
+            crate::integrals::ReferenceClass::Restricted
+                | crate::integrals::ReferenceClass::Unrestricted { .. }
+        )
+    };
+    if uses_strain && !strain_class(&class) {
         return Err(open_shell_strain_refusal(class));
+    }
+    if uses_strain {
+        if let Some(refusal) = super::cubic_force::open_shell_strain_count_refusal(
+            class,
+            quadruples.iter().map(|q| q.iter().filter(|s| matches!(s, Slot::Strain(_))).count()),
+            2,
+            "fourth",
+        ) {
+            return Err(refusal);
+        }
+    }
+    // The class-independent strain screen (field, solvation, iterated basis,
+    // finite temperature), read before any SCF — the same screen the mixed
+    // cubic engine reads.
+    if uses_strain {
+        if let Some(reason) = crate::elastic::strain_configuration_blocker(scf_options) {
+            return Err(GxtbError::NotImplemented {
+                feature: format!(
+                    "a STRAIN slot of the analytic fourth derivatives for this configuration: \
+                     {reason}"
+                ),
+                stage: "strain response (design §7)".to_string(),
+            });
+        }
     }
     let nat = molecule.len();
     if quadruples.iter().next().is_none() {
@@ -1610,14 +1649,16 @@ fn visit_fourth_derivatives(
     let uses_patterns = quadruples.uses(|slot| matches!(slot, Slot::Pattern(_)));
     let uses_fields = quadruples.uses(|slot| matches!(slot, Slot::Field(_)));
 
-    let mut scf = scf_options.clone();
+    let mut scf = crate::nn::path::fitted(scf_options, molecule)?;
     scf.include_derivative_buffers = true;
+    super::mesh_reference::refuse_higher_derivatives(molecule, &scf, "an analytic fourth derivative")?;
     let mut generated = calculator.generate_scf_state(molecule, scf.clone())?;
+    crate::response::degenerate_shell::warn_derivatives(&generated, "analytic fourth derivatives");
     let class = generated.reference_class();
     if !matches!(class, crate::integrals::ReferenceClass::Restricted) {
-        if uses_strain {
-            // The odd-electron automatic UHF of a cell: the request said
-            // nothing, the converged state does.
+        if uses_strain && !strain_class(&class) {
+            // The converged state's class decides (the request may have said
+            // nothing about the reference).
             return Err(open_shell_strain_refusal(class));
         }
         if !matches!(class, crate::integrals::ReferenceClass::Unrestricted { .. }) {
@@ -1843,7 +1884,9 @@ fn visit_fourth_derivatives(
             |&(i, j)| {
                 let (leg_i, leg_j) = (leg(i)?, leg(j)?);
                 match (i, j) {
-                    (Slot::Strain(_), Slot::Strain(_)) => {
+                    (Slot::Strain(_), Slot::Strain(_))
+                    | (Slot::Strain(_), Slot::Pattern(_))
+                    | (Slot::Pattern(_), Slot::Strain(_)) => {
                         let engine = strain_engine.as_ref().ok_or_else(|| {
                             GxtbError::InvalidInput(
                                 "analytic fourth derivatives: a strain pair was requested \
@@ -1859,9 +1902,9 @@ fn visit_fourth_derivatives(
                             &leg_j.density,
                         )
                     }
-                    // A pair with exactly one strain leg is refused at the top
-                    // of this function, before the SCF; this arm answers
-                    // rather than panics so the refusal is the only way out.
+                    // (strain, field) cannot be requested: a strain slot needs a
+                    // cell and a periodic field slot is refused before the SCF.
+                    // This arm answers rather than panics.
                     (Slot::Strain(_), _) | (_, Slot::Strain(_)) => Err(strain_slot_refusal()),
                     _ => frozen_pair_objects(
                         Some(&adapter),
@@ -2004,6 +2047,7 @@ fn visit_fourth_derivatives(
         for [(i, j), _] in PAIRINGS {
             var_refs.push(&pairs[pair_index(q[i], q[j])?].variation);
         }
+        let scope_frozen = crate::profiler::profile_scope("quartic.quadruple.frozen");
         let scalars = quadruple_frozen(
             &context,
             &propagator,
@@ -2014,6 +2058,8 @@ fn visit_fourth_derivatives(
             &pair_index,
             &tables,
         )?;
+        drop(scope_frozen);
+        let _scope_assembly = crate::profiler::profile_scope("quartic.quadruple.assembly");
         let frozen = FourthOrderFrozen::with_scalars(q.map(Slot::kind), scalars)?;
         fourth_derivative(
             &propagator,
@@ -2099,10 +2145,9 @@ fn visit_fourth_derivatives(
 fn open_shell_strain_refusal(class: crate::integrals::ReferenceClass) -> GxtbError {
     GxtbError::NotImplemented {
         feature: format!(
-            "a STRAIN slot of the analytic fourth derivatives on the {} reference (the \
-             unrestricted strain response needs the per-spin F^(eps) with the magnetization \
-             channel and the per-spin strain pairs; the nuclear slots of an open-shell cell ARE \
-             carried, periodic open-shell response)",
+            "a STRAIN slot of the analytic fourth derivatives on the {} reference (strain \
+             slots are carried on the restricted and the unrestricted reference; this class \
+             has no strain response)",
             class.label()
         ),
         stage: "periodic open-shell response (design §9.1: the open-shell strain response)"
@@ -2133,6 +2178,210 @@ fn reuse_scalar<K: PartialEq, T: Clone>(
 }
 
 #[allow(clippy::too_many_arguments)]
+/// The four Cartesian patterns of `q` when every slot is a pattern.
+pub(super) fn polarization_patterns(
+    patterns: &[Vec<[f64; 3]>],
+    q: [Slot; 4],
+) -> Option<[&[[f64; 3]]; 4]> {
+    let mut out: [&[[f64; 3]]; 4] = [&[]; 4];
+    for (k, slot) in q.iter().enumerate() {
+        match slot {
+            Slot::Pattern(index) => out[k] = patterns.get(*index)?.as_slice(),
+            _ => return None,
+        }
+    }
+    Some(out)
+}
+
+/// The three Cartesian patterns of `slots` when every slot is a pattern.
+pub(super) fn polarization_triple(
+    patterns: &[Vec<[f64; 3]>],
+    slots: [Slot; 3],
+) -> Option<[&[[f64; 3]]; 3]> {
+    let mut out: [&[[f64; 3]]; 3] = [&[]; 3];
+    for (k, slot) in slots.iter().enumerate() {
+        match slot {
+            Slot::Pattern(index) => out[k] = patterns.get(*index)?.as_slice(),
+            _ => return None,
+        }
+    }
+    Some(out)
+}
+
+fn signed_pattern<const K: usize>(patterns: &[&[[f64; 3]]; K], eps: &[f64; K]) -> Vec<[f64; 3]> {
+    (0..patterns[0].len())
+        .map(|atom| {
+            std::array::from_fn(|axis| (0..K).map(|k| eps[k] * patterns[k][atom][axis]).sum::<f64>())
+        })
+        .collect()
+}
+
+/// `∂_s D³E[a,b,c]` at the density `P + s X` for three Cartesian patterns, by
+/// the polarization identity of the symmetric trilinear form
+/// `T(a,b,c) = (1/24) Σ_{ε₂,ε₃ = ±1} ε₂ε₃ T(v_ε)³`, `v_ε = a + ε₂b + ε₃c`
+/// (`ε₁ = +1`: the cubic form is odd and so is the sign product).
+///
+/// §12 PERF: per sign one `Jet<2, 4, 15>` (the path and the density) with its
+/// geometry factors staged on a `Jet<1, 3, 4>`, against one `Jet<4, 4, 70>`
+/// staged on a `Jet<3, 3, 20>`.
+pub(super) fn polarized_third_with_density(
+    context: &FrozenContext<'_>,
+    patterns: &[&[[f64; 3]]; 3],
+    density: &Matrix,
+) -> Result<f64> {
+    polarized_third(context, patterns, PolarizedDensity::Total(density))
+}
+
+/// The density direction of [`polarized_third`]: the total density of a
+/// closed-shell reference, or the per-spin pair of an open-shell one.
+pub(super) enum PolarizedDensity<'a> {
+    Total(&'a Matrix),
+    Spin(&'a Matrix, &'a Matrix),
+}
+
+/// [`polarized_third_with_density`] for either reference class.
+pub(super) fn polarized_third(
+    context: &FrozenContext<'_>,
+    patterns: &[&[[f64; 3]]; 3],
+    density: PolarizedDensity<'_>,
+) -> Result<f64> {
+    let _scope = crate::profiler::profile_scope("quartic.frozen.b.polarized");
+    let mut total = 0.0;
+    for e2 in [1.0f64, -1.0] {
+        for e3 in [1.0f64, -1.0] {
+            let path = Direction::Cartesian(signed_pattern(patterns, &[1.0, e2, e3]));
+            let stage = build_stage::<1, 3, 4>(context, vec![path.clone()])?;
+            let geometry = context.seed().seed_route_a::<2, 4, 15>(&JetDirections::new(
+                vec![path, Direction::Field([0.0; 3])],
+                4,
+            )?)?;
+            let energy = match density {
+                PolarizedDensity::Total(x) => {
+                    let dens = context.density_jet::<2, 4, 15>(&[(1, x)])?;
+                    context.on_seeds(&stage.0, &stage.1, &geometry, &dens, None)?
+                }
+                PolarizedDensity::Spin(x_alpha, x_beta) => {
+                    let (alpha, beta) =
+                        context.spin_density_jets::<2, 4, 15>(&[(1, x_alpha, x_beta)])?;
+                    let total: super::strain_frozen::JetMat<crate::jet::Jet<2, 4, 15>> = alpha
+                        .iter()
+                        .zip(beta.iter())
+                        .map(|(a, b)| a.iter().zip(b.iter()).map(|(&x, &y)| x + y).collect())
+                        .collect();
+                    context.on_seeds(&stage.0, &stage.1, &geometry, &total, Some((&alpha, &beta)))?
+                }
+            };
+            let value = energy
+                .total
+                .derivative(&[3, 1])
+                .ok_or_else(|| {
+                    GxtbError::InvalidInput(
+                        "analytic quartic force constants: the polarized frozen functional \
+                         carries no (3,1) derivative"
+                            .to_string(),
+                    )
+                })?;
+            total += e2 * e3 * value;
+        }
+    }
+    Ok(total / 24.0)
+}
+
+/// `E^{(abcd)}_frozen` on the base density for four Cartesian slot patterns,
+/// by the polarization identity of the symmetric four-linear form
+/// `D⁴E[a,b,c,d] = (1/192) Σ_{ε₂,ε₃,ε₄ = ±1} ε₂ε₃ε₄ D⁴E[v_ε]⁴`,
+/// `v_ε = a + ε₂b + ε₃c + ε₄d` (`ε₁ = +1`: the quartic form is even).
+///
+/// §12 PERF: one `Jet<1, 4, 5>` per sign (a product costs 15 multiply-adds
+/// against the 495 of the `Jet<4, 4, 70>` on the four directions), eight in
+/// all. The identity is exact; its rounding is that of an eight-term sum of
+/// directional derivatives of the size of `D⁴E[v]`.
+pub(super) fn polarized_fourth(
+    context: &FrozenContext<'_>,
+    patterns: &[&[[f64; 3]]; 4],
+) -> Result<f64> {
+    let _scope = crate::profiler::profile_scope("quartic.frozen.a.polarized");
+    let mut signs = Vec::with_capacity(8);
+    for e2 in [1.0f64, -1.0] {
+        for e3 in [1.0f64, -1.0] {
+            for e4 in [1.0f64, -1.0] {
+                signs.push([1.0, e2, e3, e4]);
+            }
+        }
+    }
+    let values: Vec<f64> = signs
+        .iter()
+        .map(|eps| -> Result<f64> {
+            let combined = signed_pattern(patterns, eps);
+            let geometry = context
+                .seed()
+                .seed_route_a::<1, 4, 5>(&JetDirections::new(vec![Direction::Cartesian(combined)], 4)?)?;
+            context
+                .on_seed(&geometry)?
+                .total
+                .derivative(&[4])
+                .ok_or_else(|| {
+                    GxtbError::InvalidInput(
+                        "analytic quartic force constants: the polarized frozen functional \
+                         carries no fourth directional derivative"
+                            .to_string(),
+                    )
+                })
+                .map(|value| eps[1] * eps[2] * eps[3] * value)
+        })
+        .collect::<Result<_>>()?;
+    Ok(values.iter().sum::<f64>() / 192.0)
+}
+
+/// The geometry-only factors of the frozen functional (the seed and its
+/// AO-pair blocks) on `GD` slot directions, differentiated to order `GO`
+/// (§12 PERF: the staged frozen functional).
+///
+/// Every density-carrying evaluation of [`quadruple_frozen`] reads a
+/// coefficient whose GEOMETRY multi-index has total order `GD` (each seeded
+/// slot direction once), so the integral Jets (S, H0, the ACP projector, the
+/// H0 anisotropy, the AES moment blocks and their interactions) need only
+/// that order on those `GD` variables, not the full `Jet<D, O, N>` of the
+/// evaluation. [`FrozenContext::on_seeds`] promotes them; the coefficients of
+/// geometry order `<= GO` are those of the one-seed functional
+/// (`frozen_energy_staged`), so the value is the one-seed value up to the
+/// rounding of a shorter product.
+pub(super) type Stage<const GD: usize, const GO: usize, const GN: usize> = (
+    crate::jet::builder::SeededGeometry<crate::jet::Jet<GD, GO, GN>>,
+    super::strain_frozen::FrozenBlocks<crate::jet::Jet<GD, GO, GN>>,
+);
+
+pub(super) fn build_stage<const GD: usize, const GO: usize, const GN: usize>(
+    context: &FrozenContext<'_>,
+    directions: Vec<Direction>,
+) -> Result<Stage<GD, GO, GN>> {
+    let _scope = crate::profiler::profile_scope("quartic.frozen.stage");
+    let factors = context
+        .seed()
+        .seed_route_a::<GD, GO, GN>(&JetDirections::new(directions, GO)?)?;
+    let blocks = context.blocks(&factors)?;
+    Ok((factors, blocks))
+}
+
+/// The memoized stage of `key` (bounded by the per-quadruple key count).
+pub(super) fn stage_for<'m, K: PartialEq + Copy, const GD: usize, const GO: usize, const GN: usize>(
+    memo: &'m mut Vec<(K, Stage<GD, GO, GN>)>,
+    key: K,
+    build: impl FnOnce() -> Result<Stage<GD, GO, GN>>,
+) -> Result<&'m Stage<GD, GO, GN>> {
+    if let Some(index) = memo.iter().position(|(held, _)| *held == key) {
+        return Ok(&memo[index].1);
+    }
+    memo.push((key, build()?));
+    Ok(&memo.last().expect("just pushed").1)
+}
+
+/// Whether the staged route is disabled (`DIAG_QUARTIC_UNSTAGED`): the
+/// one-seed functional, kept as the reference the staged one is gated on.
+pub(super) fn quartic_unstaged() -> bool {
+    crate::diagnostics::flag("DIAG_QUARTIC_UNSTAGED")
+}
+
 fn quadruple_frozen(
     context: &FrozenContext<'_>,
     propagator: &OccVirtResponsePropagator,
@@ -2155,6 +2404,7 @@ fn quadruple_frozen(
     let pair = |i: usize, j: usize| -> Result<usize> { pair_index(q[i], q[j]) };
 
     // (A) E^{(abcd)}_frozen − Tr(W S^{(abcd)}) on the base (P, W).
+    let scope_a = crate::profiler::profile_scope("quartic.frozen.a");
     let geom4 = seed.seed_route_a::<4, 4, 70>(&JetDirections::new(
         vec![
             direction(q[0]),
@@ -2164,11 +2414,18 @@ fn quadruple_frozen(
         ],
         4,
     )?)?;
-    let mut explicit = context
-        .on_seed(&geom4)?
-        .total
-        .derivative(&[1, 1, 1, 1])
-        .ok_or_else(|| missing("(1,1,1,1)"))?;
+    let mut explicit = match polarization_patterns(patterns, q) {
+        // §12 PERF: four Cartesian slots — the multilinear coefficient by the
+        // polarization identity over eight one-variable fourth-order Jets.
+        Some(patterns4) if !crate::diagnostics::flag("DIAG_QUARTIC_UNPOLARIZED") => {
+            polarized_fourth(context, &patterns4)?
+        }
+        _ => context
+            .on_seed(&geom4)?
+            .total
+            .derivative(&[1, 1, 1, 1])
+            .ok_or_else(|| missing("(1,1,1,1)"))?,
+    };
     // Tr(S^{(abc)} W^d): the raw-overlap builder on the same four-direction
     // seed, contracted with the four W^d; the multi-index with the zero on
     // slot d is S^{(abc)}.
@@ -2192,8 +2449,16 @@ fn quadruple_frozen(
     let mut duu_values = Vec::new();
     let mut e_values = Vec::new();
     let reuse = !crate::diagnostics::flag("DIAG_QUARTIC_DISABLE_SCALAR_REUSE");
+    let staged = !quartic_unstaged();
+    let polarized = !crate::diagnostics::flag("DIAG_QUARTIC_UNPOLARIZED");
+    // Stages on one slot (blocks D) and on an ordered slot pair (blocks C and
+    // E): per-quadruple, at most 4 and 12 entries.
+    let mut slot_stage: Vec<(Slot, Stage<1, 1, 2>)> = Vec::with_capacity(4);
+    let mut pair_stage: Vec<((Slot, Slot), Stage<2, 2, 6>)> = Vec::with_capacity(12);
 
+    drop(scope_a);
     // (B) Σ_4 [Tr(F^{(abc)} P^d) − Tr(S^{(abc)} W^d)].
+    let scope_b = crate::profiler::profile_scope("quartic.frozen.b");
     for d in 0..4 {
         let others: Vec<usize> = (0..4).filter(|&s| s != d).collect();
         let key = [q[others[0]], q[others[1]], q[others[2]], q[d]];
@@ -2207,10 +2472,28 @@ fn quadruple_frozen(
                 ],
                 4,
             )?;
+            if let (Some(three), true) = (
+                polarization_triple(patterns, [q[others[0]], q[others[1]], q[others[2]]]),
+                polarized,
+            ) {
+                return polarized_third_with_density(context, &three, &legs[d].density);
+            }
             let geom = seed.seed_route_a::<4, 4, 70>(&dirs)?;
             let dens = context.density_jet::<4, 4, 70>(&[(3, &legs[d].density)])?;
-            let value = context
-                .on_seed_with_density(&geom, &dens)?
+            let energy = if staged {
+                let stage = build_stage::<3, 3, 20>(
+                    context,
+                    vec![
+                        direction(q[others[0]]),
+                        direction(q[others[1]]),
+                        direction(q[others[2]]),
+                    ],
+                )?;
+                context.on_seeds(&stage.0, &stage.1, &geom, &dens, None)?
+            } else {
+                context.on_seed_with_density(&geom, &dens)?
+            };
+            let value = energy
                 .total
                 .derivative(&[1, 1, 1, 1])
                 .ok_or_else(|| missing("(1,1,1,s)"))?;
@@ -2233,7 +2516,9 @@ fn quadruple_frozen(
     let mut slot_seed_4_4: Vec<(Slot, _)> = Vec::with_capacity(4);
     let mut slot_seed_3_3: Vec<(Slot, _)> = Vec::with_capacity(4);
 
+    drop(scope_b);
     // (C) Σ_6 [⟨P^c, F^{(ab)}_P[P^d]⟩ + Tr(F^{(ab)} P^{(cd)}_UU) − Tr(S^{(ab)} W^{(cd)}_UU)].
+    let scope_c = crate::profiler::profile_scope("quartic.frozen.c");
     for ((i, j), (k, l)) in SLOT_PAIRS {
         let pair_ij = &pairs[pair(i, j)?];
         let pair_kl = &pairs[pair(k, l)?];
@@ -2263,7 +2548,14 @@ fn quadruple_frozen(
                 (3, &legs[l].density),
                 (4, &pair_kl.uu.density),
             ])?;
-            let energy = context.on_seed_with_density(geom, &dens)?;
+            let energy = if staged {
+                let stage = stage_for(&mut pair_stage, key, || {
+                    build_stage::<2, 2, 6>(context, vec![direction(q[i]), direction(q[j])])
+                })?;
+                context.on_seeds(&stage.0, &stage.1, geom, &dens, None)?
+            } else {
+                context.on_seed_with_density(geom, &dens)?
+            };
             let first = energy
                 .total
                 .derivative(&[1, 1, 1, 1, 0])
@@ -2279,7 +2571,9 @@ fn quadruple_frozen(
         explicit -= pair_ij.overlap.trace_product(&pair_kl.w_uu)?;
     }
 
+    drop(scope_c);
     // (D) Σ_4 [g^{(a)}[P^b,P^c,P^d] − Tr(S^{(a)} W^{(bcd)}_ΛUU)] + Σ_12 ⟨P^{(bc)}_UU, F^{(a)}_P[P^d]⟩.
+    let scope_d = crate::profiler::profile_scope("quartic.frozen.d");
     let norb = propagator.num_orbitals();
     for a in 0..4 {
         let others: Vec<usize> = (0..4).filter(|&s| s != a).collect();
@@ -2300,8 +2594,15 @@ fn quadruple_frozen(
                 (2, &legs[others[1]].density),
                 (3, &legs[others[2]].density),
             ])?;
-            let value = context
-                .on_seed_with_density(geom, &dens)?
+            let energy = if staged {
+                let stage = stage_for(&mut slot_stage, key, || {
+                    build_stage::<1, 1, 2>(context, vec![direction(key)])
+                })?;
+                context.on_seeds(&stage.0, &stage.1, geom, &dens, None)?
+            } else {
+                context.on_seed_with_density(geom, &dens)?
+            };
+            let value = energy
                 .total
                 .derivative(&[1, 1, 1, 1])
                 .ok_or_else(|| missing("(1,s,u,v)"))?;
@@ -2327,8 +2628,15 @@ fn quadruple_frozen(
             let scalar_key = [q[a], q[b].min(q[c]), q[b].max(q[c]), q[d]];
             explicit += reuse_scalar(&mut duu_values, scalar_key, reuse, || {
                 let dens3 = context.density_jet::<3, 3, 20>(&[(1, puu), (2, &legs[d].density)])?;
-                let value = context
-                    .on_seed_with_density(geom3, &dens3)?
+                let energy = if staged {
+                    let stage = stage_for(&mut slot_stage, key, || {
+                        build_stage::<1, 1, 2>(context, vec![direction(key)])
+                    })?;
+                    context.on_seeds(&stage.0, &stage.1, geom3, &dens3, None)?
+                } else {
+                    context.on_seed_with_density(geom3, &dens3)?
+                };
+                let value = energy
                     .total
                     .derivative(&[1, 1, 1])
                     .ok_or_else(|| missing("(1,s,u) with P_UU"))?;
@@ -2356,7 +2664,9 @@ fn quadruple_frozen(
         explicit -= tables.s(q[a])?.trace_product(&w)?;
     }
 
+    drop(scope_d);
     // (E) the frozen pieces of the three pairing functionals.
+    let _scope_e = crate::profiler::profile_scope("quartic.frozen.e");
     let mut pairing = [0.0_f64; 3];
     // Its own memo: the order is 3 here, not 4, so these seeds are a
     // different type from block (C)'s and cannot be shared with them. At
@@ -2391,7 +2701,14 @@ fn quadruple_frozen(
                 (3, &legs[*l].density),
                 (4, &legs[*k].density),
             ])?;
-            let energy = context.on_seed_with_density(geom, &dens)?;
+            let energy = if staged {
+                let stage = stage_for(&mut pair_stage, key, || {
+                    build_stage::<2, 2, 6>(context, vec![direction(q[*k]), direction(q[*l])])
+                })?;
+                context.on_seeds(&stage.0, &stage.1, geom, &dens, None)?
+            } else {
+                context.on_seed_with_density(geom, &dens)?
+            };
             let mut value = energy
                 .total
                 .derivative(&[1, 1, 1, 0, 0])
@@ -2556,5 +2873,341 @@ mod tensor_request_tests {
                 assert_eq!(indices, canonical);
             }
         }
+    }
+}
+
+/// Gates of the §12 PERF evaluation routes of [`quadruple_frozen`]: the
+/// staged geometry factors and the polarization identity, each against the
+/// one-seed `Jet` evaluation it replaces (the pre-PERF route, kept behind
+/// `DIAG_QUARTIC_UNSTAGED` / `DIAG_QUARTIC_UNPOLARIZED`).
+///
+/// Tolerances: the staged route promotes geometry coefficients that are
+/// identical in exact arithmetic, so only the order of the final products
+/// differs — `1e-13` relative. The polarization identity is exact but sums
+/// eight (four) signed directional derivatives `D⁴E[v_ε]`, each up to
+/// `4⁴ = 256` (`3³ = 27`) times a unit-direction derivative, so the bound is
+/// `1e-12 · (1 + max |D⁴E[v_ε]|)`, still eight orders below the
+/// finite-difference gates of `tests/analytic_quartic.rs`.
+#[cfg(test)]
+mod staging_tests {
+    use super::*;
+    use crate::molecule::Atom;
+    use crate::parameters::ParameterStore;
+
+    struct Fixture {
+        generated: crate::integrals::GeneratedScfState,
+        density: Matrix,
+        scf: GeneratedScfOptions,
+        calculator: GxtbCalculator,
+        molecule: Molecule,
+    }
+
+    fn fixture() -> Fixture {
+        let calculator =
+            GxtbCalculator::new(ParameterStore::from_path("data/parameters").expect("parameters"));
+        let atom = |z: u8, position: [f64; 3]| Atom { atomic_number: z, position };
+        let molecule = Molecule::new(
+            vec![
+                atom(8, [0.03, 0.05, 0.10]),
+                atom(1, [1.45, 1.10, -0.20]),
+                atom(1, [-1.52, 1.04, 0.17]),
+            ],
+            0,
+        )
+        .expect("water");
+        let mut scf = GeneratedScfOptions::default();
+        scf.include_derivative_buffers = true;
+        scf.scf.energy_tolerance = 1.0e-11;
+        scf.scf.density_tolerance = 1.0e-9;
+        let generated = calculator.generate_scf_state(&molecule, scf.clone()).expect("scf");
+        let density = generated.electronic_state.density.clone().expect("density");
+        Fixture { generated, density, scf, calculator, molecule }
+    }
+
+    fn context(fx: &Fixture) -> FrozenContext<'_> {
+        FrozenContext::gather(&fx.calculator, &fx.molecule, &fx.scf, &fx.generated, &fx.density)
+            .expect("context")
+    }
+
+    fn symmetric(n: usize, seed: u64) -> Matrix {
+        let mut state = seed;
+        let mut m = Matrix::zeros(n, n);
+        for i in 0..n {
+            for j in 0..=i {
+                state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                let v = 0.1 * (((state >> 11) as f64 / (1u64 << 53) as f64) - 0.5);
+                m[(i, j)] = v;
+                m[(j, i)] = v;
+            }
+        }
+        m
+    }
+
+    fn unit(nat: usize, coordinate: usize) -> Vec<[f64; 3]> {
+        let mut p = vec![[0.0; 3]; nat];
+        p[coordinate / 3][coordinate % 3] = 1.0;
+        p
+    }
+
+    /// A non-unit pattern (a normal-mode-like combination).
+    fn generic(nat: usize) -> Vec<[f64; 3]> {
+        (0..nat)
+            .map(|a| [0.3 + 0.1 * a as f64, -0.7 + 0.2 * a as f64, 0.5 - 0.15 * a as f64])
+            .collect()
+    }
+
+    fn cart(p: &[[f64; 3]]) -> Direction {
+        Direction::Cartesian(p.to_vec())
+    }
+
+    fn field0() -> Direction {
+        Direction::Field([0.0; 3])
+    }
+
+    fn reference_fourth(ctx: &FrozenContext<'_>, p: [&[[f64; 3]]; 4]) -> f64 {
+        let geom = ctx
+            .seed()
+            .seed_route_a::<4, 4, 70>(
+                &JetDirections::new(p.iter().map(|x| cart(x)).collect(), 4).unwrap(),
+            )
+            .unwrap();
+        ctx.on_seed(&geom).unwrap().total.derivative(&[1, 1, 1, 1]).unwrap()
+    }
+
+    fn largest_directional(ctx: &FrozenContext<'_>, p: &[&[[f64; 3]]]) -> f64 {
+        let mut largest = 0.0f64;
+        let k = p.len();
+        for mask in 0..(1usize << (k - 1)) {
+            let mut eps = vec![1.0; k];
+            for (bit, e) in eps.iter_mut().enumerate().skip(1) {
+                if mask >> (bit - 1) & 1 == 1 {
+                    *e = -1.0;
+                }
+            }
+            let v: Vec<[f64; 3]> = (0..p[0].len())
+                .map(|a| std::array::from_fn(|x| (0..k).map(|i| eps[i] * p[i][a][x]).sum()))
+                .collect();
+            let geom = ctx
+                .seed()
+                .seed_route_a::<1, 4, 5>(&JetDirections::new(vec![Direction::Cartesian(v)], 4).unwrap())
+                .unwrap();
+            let e = ctx.on_seed(&geom).unwrap().total;
+            largest = largest.max(e.derivative(&[4]).unwrap().abs()).max(e.derivative(&[3]).unwrap().abs());
+        }
+        largest
+    }
+
+    /// The polarized four-linear coefficient against the `Jet<4, 4, 70>` one
+    /// on four distinct unit directions, a repeated pair, a fully repeated
+    /// slot, a generic (non-unit) pattern and an all-zero pattern.
+    #[test]
+    fn the_polarized_fourth_derivative_is_the_four_direction_jet_coefficient() {
+        let fx = fixture();
+        let ctx = context(&fx);
+        let nat = fx.molecule.len();
+        let u: Vec<Vec<[f64; 3]>> = (0..3 * nat).map(|c| unit(nat, c)).collect();
+        let g = generic(nat);
+        let zero = vec![[0.0; 3]; nat];
+        let cases: Vec<[&[[f64; 3]]; 4]> = vec![
+            [&u[0], &u[1], &u[4], &u[8]],
+            [&u[0], &u[0], &u[5], &u[5]],
+            [&u[2], &u[2], &u[2], &u[2]],
+            [&g, &u[3], &g, &u[7]],
+            [&zero, &u[1], &u[2], &u[3]],
+        ];
+        for p in cases {
+            let reference = reference_fourth(&ctx, p);
+            let polarized = polarized_fourth(&ctx, &p).unwrap();
+            let bound = 1e-12 * (1.0 + largest_directional(&ctx, &p));
+            eprintln!("fourth: reference {reference:.15e}, polarized {polarized:.15e}, bound {bound:.2e}");
+            assert!((reference - polarized).abs() <= bound, "{reference} vs {polarized}");
+        }
+    }
+
+    /// The polarized `∂_s D³E[a,b,c]` against the unstaged `Jet<4, 4, 70>`
+    /// with the density on the fourth variable, including a repeated
+    /// direction and a zero density direction (the coefficient must vanish).
+    #[test]
+    fn the_polarized_third_derivative_with_density_is_the_four_variable_jet_coefficient() {
+        let fx = fixture();
+        let ctx = context(&fx);
+        let nat = fx.molecule.len();
+        let nao = fx.density.nrows();
+        let u: Vec<Vec<[f64; 3]>> = (0..3 * nat).map(|c| unit(nat, c)).collect();
+        let g = generic(nat);
+        let x = symmetric(nao, 7);
+        let zero = Matrix::zeros(nao, nao);
+        let cases: Vec<([&[[f64; 3]]; 3], &Matrix)> = vec![
+            ([&u[0], &u[4], &u[8]], &x),
+            ([&u[1], &u[1], &u[6]], &x),
+            ([&g, &u[2], &g], &x),
+            ([&u[0], &u[4], &u[8]], &zero),
+        ];
+        for (p, dens) in cases {
+            let geom = ctx
+                .seed()
+                .seed_route_a::<4, 4, 70>(
+                    &JetDirections::new(vec![cart(p[0]), cart(p[1]), cart(p[2]), field0()], 4).unwrap(),
+                )
+                .unwrap();
+            let jet_density = ctx.density_jet::<4, 4, 70>(&[(3, dens)]).unwrap();
+            let reference = ctx
+                .on_seed_with_density(&geom, &jet_density)
+                .unwrap()
+                .total
+                .derivative(&[1, 1, 1, 1])
+                .unwrap();
+            let polarized = polarized_third_with_density(&ctx, &p, dens).unwrap();
+            let bound = 1e-12 * (1.0 + 27.0 * reference.abs().max(1.0));
+            eprintln!("third: reference {reference:.15e}, polarized {polarized:.15e}");
+            assert!((reference - polarized).abs() <= bound, "{reference} vs {polarized}");
+            if std::ptr::eq(dens, &zero) {
+                assert!(polarized.abs() <= 1e-13, "a zero density direction gave {polarized}");
+            }
+        }
+    }
+
+    fn staged_matches<
+        const GD: usize,
+        const GO: usize,
+        const GN: usize,
+        const D: usize,
+        const O: usize,
+        const N: usize,
+    >(
+        ctx: &FrozenContext<'_>,
+        geometry: Vec<Direction>,
+        densities: &[(usize, &Matrix)],
+        alpha: &[u8; D],
+    ) {
+        let mut all = geometry.clone();
+        all.resize(D, field0());
+        let seeded = ctx.seed().seed_route_a::<D, O, N>(&JetDirections::new(all, O).unwrap()).unwrap();
+        let dens = ctx.density_jet::<D, O, N>(densities).unwrap();
+        let reference = ctx.on_seed_with_density(&seeded, &dens).unwrap().total.derivative(alpha).unwrap();
+        let stage = build_stage::<GD, GO, GN>(ctx, geometry).unwrap();
+        let staged = ctx.on_seeds(&stage.0, &stage.1, &seeded, &dens, None).unwrap().total.derivative(alpha).unwrap();
+        eprintln!("stage <{GD},{GO},{GN}> into <{D},{O},{N}> at {alpha:?}: {reference:.15e} vs {staged:.15e}");
+        assert!(
+            (reference - staged).abs() <= 1e-13 * reference.abs().max(1e-3),
+            "{reference} vs {staged}"
+        );
+    }
+
+    /// Every stage shape [`quadruple_frozen`] uses, at every coefficient it
+    /// reads, against the one-seed functional.
+    #[test]
+    fn every_staged_shape_reproduces_the_one_seed_coefficients() {
+        let fx = fixture();
+        let ctx = context(&fx);
+        let nat = fx.molecule.len();
+        let nao = fx.density.nrows();
+        let (a, b, c) = (cart(&unit(nat, 0)), cart(&unit(nat, 4)), cart(&generic(nat)));
+        let (x, y, z) = (symmetric(nao, 3), symmetric(nao, 5), symmetric(nao, 9));
+        // (B): three geometry slots and one density.
+        staged_matches::<3, 3, 20, 4, 4, 70>(&ctx, vec![a.clone(), b.clone(), c.clone()], &[(3, &x)], &[1, 1, 1, 1]);
+        // (C): a slot pair and three densities, both coefficients.
+        for alpha in [[1u8, 1, 1, 1, 0], [1, 1, 0, 0, 1]] {
+            staged_matches::<2, 2, 6, 5, 4, 126>(
+                &ctx,
+                vec![a.clone(), c.clone()],
+                &[(2, &x), (3, &y), (4, &z)],
+                &alpha,
+            );
+        }
+        // (D): one slot and three (two) densities.
+        staged_matches::<1, 1, 2, 4, 4, 70>(&ctx, vec![b.clone()], &[(1, &x), (2, &y), (3, &z)], &[1, 1, 1, 1]);
+        staged_matches::<1, 1, 2, 3, 3, 20>(&ctx, vec![c.clone()], &[(1, &x), (2, &y)], &[1, 1, 1]);
+        // (E): a slot pair, order 3, its three coefficients.
+        for alpha in [[1u8, 1, 1, 0, 0], [1, 0, 1, 1, 0], [0, 1, 1, 0, 1]] {
+            staged_matches::<2, 2, 6, 5, 3, 56>(
+                &ctx,
+                vec![b.clone(), a.clone()],
+                &[(2, &x), (3, &y), (4, &z)],
+                &alpha,
+            );
+        }
+        // The polarized (B) path's stage: one path direction, order 3.
+        staged_matches::<1, 3, 4, 2, 4, 15>(&ctx, vec![c.clone()], &[(1, &x)], &[3, 1]);
+        // A repeated slot direction on a pair stage.
+        staged_matches::<2, 2, 6, 5, 4, 126>(&ctx, vec![a.clone(), a.clone()], &[(2, &x), (3, &y), (4, &z)], &[1, 1, 1, 1, 0]);
+    }
+
+    /// The open-shell polarized routes: the fourth derivative on the converged
+    /// spin densities and `∂_s D³E` along a per-spin density pair, against
+    /// the four-direction Jets of the per-spin functional (a CH2F radical).
+    #[test]
+    fn the_open_shell_polarized_routes_match_the_per_spin_jets() {
+        let calculator =
+            GxtbCalculator::new(ParameterStore::from_path("data/parameters").expect("parameters"));
+        let atom = |z: u8, position: [f64; 3]| Atom { atomic_number: z, position };
+        let molecule = Molecule::with_charge_and_multiplicity(
+            vec![
+                atom(6, [0.01, -0.02, 0.03]),
+                atom(9, [2.55, 0.04, -0.06]),
+                atom(1, [-0.95, 1.78, 0.22]),
+                atom(1, [-0.90, -1.70, 0.35]),
+            ],
+            0,
+            2,
+        )
+        .expect("CH2F");
+        let mut scf = GeneratedScfOptions::default();
+        scf.include_derivative_buffers = true;
+        let generated = calculator.generate_scf_state(&molecule, scf.clone()).expect("scf");
+        let a = generated.electronic_state.alpha_density.clone().expect("open shell");
+        let b = generated.electronic_state.beta_density.clone().expect("open shell");
+        let mut total = a.clone();
+        total.add_assign(&b).unwrap();
+        let ctx = FrozenContext::gather(&calculator, &molecule, &scf, &generated, &total).unwrap();
+        let nat = molecule.len();
+        let nao = total.nrows();
+        let u: Vec<Vec<[f64; 3]>> = (0..3 * nat).map(|c| unit(nat, c)).collect();
+        let g = generic(nat);
+        let p4: [&[[f64; 3]]; 4] = [&u[0], &g, &u[5], &u[11]];
+        let reference = reference_fourth(&ctx, p4);
+        let polarized = polarized_fourth(&ctx, &p4).unwrap();
+        let bound = 1e-12 * (1.0 + largest_directional(&ctx, &p4));
+        eprintln!("open-shell fourth: {reference:.15e} vs {polarized:.15e} (bound {bound:.2e})");
+        assert!((reference - polarized).abs() <= bound);
+
+        let (xa, xb) = (symmetric(nao, 21), symmetric(nao, 23));
+        let p3: [&[[f64; 3]]; 3] = [&u[1], &g, &u[7]];
+        let geom = ctx
+            .seed()
+            .seed_route_a::<4, 4, 70>(
+                &JetDirections::new(vec![cart(p3[0]), cart(p3[1]), cart(p3[2]), field0()], 4).unwrap(),
+            )
+            .unwrap();
+        let (ja, jb) = ctx.spin_density_jets::<4, 4, 70>(&[(3, &xa, &xb)]).unwrap();
+        let reference = ctx
+            .on_seed_with_spin_densities(&geom, &ja, &jb)
+            .unwrap()
+            .total
+            .derivative(&[1, 1, 1, 1])
+            .unwrap();
+        let polarized = polarized_third(&ctx, &p3, PolarizedDensity::Spin(&xa, &xb)).unwrap();
+        eprintln!("open-shell third: {reference:.15e} vs {polarized:.15e}");
+        assert!((reference - polarized).abs() <= 1e-12 * (1.0 + 27.0 * reference.abs().max(1.0)));
+        // A closed-shell density route on an open-shell context is refused,
+        // not silently split between the spins.
+        assert!(polarized_third(&ctx, &p3, PolarizedDensity::Total(&xa)).is_err());
+    }
+
+    /// The polarization routes are taken for Cartesian patterns only: a field
+    /// or strain slot, or a pattern index outside the table, falls back to
+    /// the multi-direction Jet (`None`).
+    #[test]
+    fn polarization_is_refused_for_non_pattern_slots() {
+        let patterns = vec![vec![[1.0, 0.0, 0.0]], vec![[0.0, 1.0, 0.0]]];
+        let p = Slot::Pattern;
+        assert!(polarization_patterns(&patterns, [p(0), p(1), p(0), p(1)]).is_some());
+        assert!(polarization_patterns(&patterns, [p(0), p(1), p(0), Slot::Field(2)]).is_none());
+        assert!(polarization_patterns(&patterns, [Slot::Strain(0), p(1), p(0), p(1)]).is_none());
+        assert!(polarization_patterns(&patterns, [p(0), p(1), p(2), p(1)]).is_none());
+        assert!(polarization_triple(&patterns, [p(0), p(1), p(1)]).is_some());
+        assert!(polarization_triple(&patterns, [p(0), Slot::Field(0), p(1)]).is_none());
+        assert!(polarization_triple(&patterns, [p(0), p(1), Slot::Strain(3)]).is_none());
+        assert!(polarization_triple(&patterns, [p(5), p(1), p(1)]).is_none());
     }
 }

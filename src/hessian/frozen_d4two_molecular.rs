@@ -81,10 +81,10 @@
 //! finite-difference test exercises the same entry points end to end.
 
 use crate::error::{GxtbError, Result};
+use crate::formula::d4srev::fade::PAIR_FADE;
 use crate::formula::special::erf;
 use crate::formula::{D4ElementReferenceTable, D4SRevParameters};
-use crate::hessian::frozen::accumulate_pair_rqcn_hessian_image_with_curvature;
-use crate::hessian::terms::SiteCurvature;
+use crate::hessian::terms::{SiteChain, SiteCurvature};
 use crate::matrix::Matrix;
 
 /// Screened radial factor `G(r) = s6 reff^-6 + s8 reff^-8` (so `E = -C6 * G`)
@@ -139,6 +139,19 @@ fn screened_radial_second_derivatives(
             g: 0.0,
             dg_dr: 0.0,
             d2g_dr2: 0.0,
+        };
+    }
+    if PAIR_FADE.acts(r, params) {
+        // u = w/reff, G = s6 u⁶ + s8 u⁸.
+        let [w, dw, d2w] = PAIR_FADE.derivatives(r);
+        let u = w / reff;
+        let du = (dw - u * dreff_dr) / reff;
+        let d2u = (d2w - 2.0 * du * dreff_dr - u * d2reff_dr2) / reff;
+        let by_u = 6.0 * s6 * u.powi(5) + 8.0 * s8 * u.powi(7);
+        return ScreenedRadial {
+            g: s6 * u.powi(6) + s8 * u.powi(8),
+            dg_dr: by_u * du,
+            d2g_dr2: (30.0 * s6 * u.powi(4) + 56.0 * s8 * u.powi(6)) * du * du + by_u * d2u,
         };
     }
     let inv = 1.0 / reff;
@@ -360,23 +373,12 @@ pub(crate) fn d4_two_body_pairwise_molecular_frozen_density_hessian(
         })
         .collect::<Result<Vec<_>>>()?;
 
-    let mut hessian = Matrix::zeros(ndof, ndof);
-    for (i, j, grad5, hess5) in pair_terms {
-        accumulate_pair_rqcn_hessian_image_with_curvature(
-            &mut hessian,
-            positions,
-            i,
-            j,
-            [0.0; 3],
-            grad5,
-            hess5,
-            dq_dr,
-            &mut charge,
-            dcn_dr,
-            d2cn_dr,
-        )?;
+    let mut chain = SiteChain::new(nat, 2 * nat);
+    for (i, j, grad5, hess5) in &pair_terms {
+        let vector = std::array::from_fn(|axis| positions[*i][axis] - positions[*j][axis]);
+        chain.add_pair([*i, *j], vector, 1.0, grad5, hess5);
     }
-    Ok(hessian)
+    chain.finish_pairs(dq_dr, &mut charge, dcn_dr, d2cn_dr)
 }
 
 /// PERIODIC sibling of [`d4_two_body_pairwise_molecular_frozen_density_hessian`]
@@ -455,73 +457,37 @@ pub(crate) fn d4_two_body_pairwise_periodic_frozen_density_hessian(
         })
         .collect::<Result<Vec<_>>>()?;
 
-    let mut hessian = Matrix::zeros(ndof, ndof);
-    let mut geometric = crate::hessian::periodic::accumulator::GammaForceConstants::new(nat);
-    {
-        use crate::hessian::periodic::accumulator::ForceConstantAccumulator;
-        for (i, j, c6, rdamp) in &pair_models {
-            let (i, j, rdamp) = (*i, *j, *rdamp);
-            let weight = if i == j { 0.5 } else { 1.0 };
-            for image in &images {
-                if i == j && image.is_home() {
-                    continue;
-                }
-                let t = image.translation;
-                let rvec = [
-                    positions[i][0] - positions[j][0] + t[0],
-                    positions[i][1] - positions[j][1] + t[1],
-                    positions[i][2] - positions[j][2] + t[2],
-                ];
-                let r = (rvec[0] * rvec[0] + rvec[1] * rvec[1] + rvec[2] * rvec[2]).sqrt();
-                if r <= 1.0e-14 || r > cutoff {
-                    continue;
-                }
-                let (mut grad5, mut hess5) = screened_pair_energy_second_derivatives(
-                    r,
-                    rdamp,
-                    c6.value,
-                    c6.gradient,
-                    c6.hessian,
-                    params,
-                );
-                if weight != 1.0 {
-                    for value in grad5.iter_mut() {
-                        *value *= weight;
-                    }
-                    for row in hess5.iter_mut() {
-                        for value in row.iter_mut() {
-                            *value *= weight;
-                        }
-                    }
-                }
-                if i != j {
-                    geometric.add_pair_image(
-                        i,
-                        j,
-                        t,
-                        crate::hessian::analytic::pair_hessian_block(rvec, grad5[0], hess5[0][0]),
-                    );
-                }
-                grad5[0] = 0.0;
-                hess5[0][0] = 0.0;
-                accumulate_pair_rqcn_hessian_image_with_curvature(
-                    &mut hessian,
-                    &positions,
-                    i,
-                    j,
-                    t,
-                    grad5,
-                    hess5,
-                    dq_dr,
-                    &mut charge,
-                    dcn_dr,
-                    d2cn_dr,
-                )?;
+    // The images of a pair share one coefficient and one set of descriptors.
+    let mut chain = SiteChain::new(nat, 2 * nat);
+    for (i, j, c6, rdamp) in &pair_models {
+        let (i, j) = (*i, *j);
+        let weight = if i == j { 0.5 } else { 1.0 };
+        for image in &images {
+            if i == j && image.is_home() {
+                continue;
             }
+            let t = image.translation;
+            let rvec = [
+                positions[i][0] - positions[j][0] + t[0],
+                positions[i][1] - positions[j][1] + t[1],
+                positions[i][2] - positions[j][2] + t[2],
+            ];
+            let r = (rvec[0] * rvec[0] + rvec[1] * rvec[1] + rvec[2] * rvec[2]).sqrt();
+            if r <= 1.0e-14 || r > cutoff {
+                continue;
+            }
+            let (gradient, second) = screened_pair_energy_second_derivatives(
+                r,
+                *rdamp,
+                c6.value,
+                c6.gradient,
+                c6.hessian,
+                params,
+            );
+            chain.add_pair([i, j], rvec, weight, &gradient, &second);
         }
     }
-    hessian.add_assign(&geometric.into_matrix())?;
-    Ok(hessian)
+    chain.finish_pairs(dq_dr, &mut charge, dcn_dr, d2cn_dr)
 }
 
 #[cfg(test)]
@@ -601,6 +567,7 @@ mod tests {
             a4: 0.65,
             kcn: 16.0,
             ncoord_cutoff: 7.5,
+            periodic: false,
         };
         (atomic_numbers, frequencies, vec![table_o, table_h], params)
     }
@@ -769,6 +736,38 @@ mod tests {
 
     /// Confirm the analytic descriptor derivatives are self-consistent with the
     /// closed-form fields (guards the FD oracle itself).
+    /// The hand-written radial factor and its two derivatives are those of the
+    /// damping that the energy and the higher derivatives use, before, inside
+    /// and at the end of the window of a cell.
+    #[test]
+    fn the_radial_factor_is_that_of_the_shared_damping() {
+        use crate::formula::d4srev::d4_screened_inverse_radius;
+        use crate::jet::Jet;
+        for periodic in [false, true] {
+            let mut params = D4SRevParameters {
+                periodic,
+                ..Default::default()
+            };
+            params.base.s8 = 0.9;
+            params.base.a1 = 0.4;
+            for rdamp in [2.5, 9.0] {
+                for r in [4.0, 9.0, 59.9, 60.5, 63.0, 66.0, 69.0, 69.9, 70.0] {
+                    let u = d4_screened_inverse_radius(Jet::<1, 2, 3>::variable(r, 0), rdamp, params);
+                    let g = params.base.s6 * u.powi(6) + params.base.s8 * u.powi(8);
+                    let hand = screened_radial_second_derivatives(r, rdamp, params);
+                    let scale = (1.0_f64 / r).powi(6);
+                    for (order, value) in [hand.g, hand.dg_dr, hand.d2g_dr2].iter().enumerate() {
+                        let reference = g.derivative(&[order as u8]).unwrap();
+                        assert!(
+                            (value - reference).abs() <= 1.0e-12 * scale,
+                            "periodic {periodic}, order {order} at {r}: {value:e} against {reference:e}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn descriptor_derivatives_are_self_consistent() {
         let positions = vec![[0.0, 0.0, 0.0], [1.82, 0.10, -0.05], [-0.40, 1.50, 0.20]];

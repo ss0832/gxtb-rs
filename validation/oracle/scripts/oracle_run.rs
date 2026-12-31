@@ -327,7 +327,15 @@ pub fn run_single_point(
     calculator: &GxtbCalculator,
     molecule: &Molecule,
 ) -> Result<SinglePoint, String> {
-    let options = GeneratedScfOptions::default();
+    // Same state as the reference program: the SCF's own state is kept.
+    // The default settling of a degenerate shell reaches a lower state for
+    // some f-block molecules (NdCl3, PmCl3, DyCl3, FmCl3), which the
+    // reference program does not; comparing that state would compare two
+    // different solutions.
+    let options = GeneratedScfOptions {
+        settle_degenerate_shell: false,
+        ..GeneratedScfOptions::default()
+    };
     let (result, state) = calculator
         .calculate_with_generated_state(molecule, options)
         .map_err(|err| err.to_string())?;

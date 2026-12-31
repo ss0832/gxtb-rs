@@ -199,7 +199,7 @@ impl FrozenFloquetModel {
                     for a in 0..occ {
                         for i in 0..n {
                             for j in 0..n {
-                                mu[axis] -= 2.
+                                mu[axis] -= self.occupancy
                                     * prev[(b * n + i, a)].conj()
                                     * self.coupling[axis][(i, j)]
                                     * prev[((b + k) * n + j, a)];
@@ -227,7 +227,7 @@ impl FrozenFloquetModel {
             let gram = u.adjoint() * &u;
             let mut charge = 0.;
             for a in 0..occ {
-                charge += 2. * gram[(a, a)].re;
+                charge += self.occupancy * gram[(a, a)].re;
                 for j in 0..occ {
                     if (gram[(a, j)] - f64::from(a == j)).norm() > 1e-2 {
                         return Err(invalid(
@@ -236,10 +236,10 @@ impl FrozenFloquetModel {
                     }
                 }
             }
-            max_charge_error = max_charge_error.max((charge - 2. * occ as f64).abs());
+            max_charge_error = max_charge_error.max((charge - self.occupancy * occ as f64).abs());
         }
         let rectified = std::array::from_fn(|axis| {
-            real[0][axis] + 2. * (0..occ).map(|i| self.coupling[axis][(i, i)]).sum::<f64>()
+            real[0][axis] + self.occupancy * (0..occ).map(|i| self.coupling[axis][(i, i)]).sum::<f64>()
         });
         Ok(FloquetSpectrum {
             quasienergies: energies[..occ].to_vec(),
@@ -247,7 +247,7 @@ impl FrozenFloquetModel {
             all_quasienergies: energies,
             field_free_energies: self.energies.clone(),
             photon_indices: photons,
-            virtual_population: 2.
+            virtual_population: self.occupancy
                 * orbital
                     .iter()
                     .map(|row| row[occ..].iter().sum::<f64>())
@@ -261,7 +261,7 @@ impl FrozenFloquetModel {
             boundary_weight: boundary,
             max_charge_error,
             min_continuation_overlap: minimum,
-            electron_count: 2 * occ,
+            electron_count: (self.occupancy as usize) * occ,
         })
     }
 }

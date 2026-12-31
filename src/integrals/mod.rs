@@ -88,17 +88,22 @@ mod aes_geometry_periodic;
 mod aux_build;
 mod basis;
 mod charge_kernels;
+mod charge_pair_sums;
 mod charge_kernels_matfree;
 mod charge_stage;
 mod cycle_build;
 pub(crate) mod density_derivative;
 mod derivative_sink;
 mod direct_aux;
-mod direct_minimization;
+pub(crate) mod direct_minimization;
 mod h0_anisotropy;
+pub(crate) mod image_folds;
+pub(crate) mod pair_curvature;
+pub(crate) mod image_kernel;
 pub(crate) mod kscf;
 mod mixers;
 mod options;
+mod orbital_filling;
 mod periodic_band;
 mod potential;
 pub mod registry;
@@ -119,14 +124,17 @@ pub(crate) use charge_stage::*;
 pub(crate) use cycle_build::*;
 pub(crate) use derivative_sink::*;
 pub(crate) use h0_anisotropy::*;
+#[cfg(test)]
+pub(crate) use image_folds::with_general_route;
 pub(crate) use kscf::*;
 pub use kscf::{BandCharacter, SpectralEdges, KscfBands, OCCUPIED_FLOOR, kpoint_realspace_blocks, kpoint_realspace_blocks_of};
 pub(crate) use mixers::*;
 pub use options::*;
+pub(crate) use orbital_filling::*;
 pub(crate) use periodic_band::*;
 pub use roks::{
-    RoksDriver, RoksGradient, RoksReference, restricted_open_shell_gradient,
-    restricted_open_shell_reference,
+    PeriodicRoks, PeriodicRoksRequest, RoksDriver, RoksGradient, RoksReference, periodic_roks,
+    restricted_open_shell_gradient, restricted_open_shell_reference,
 };
 /// How much TRANSIENT one parallel batch of a shell-pair loop may hold live.
 ///

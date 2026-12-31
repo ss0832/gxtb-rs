@@ -52,7 +52,7 @@ pub(in crate::magnetic) fn full_operator_first_order(
         .collect();
     let spin = match reference {
         ReferenceDensities::Restricted(_) => None,
-        ReferenceDensities::Unrestricted { alpha, beta } if potential.spin_coupling.is_some() => {
+        ReferenceDensities::Unrestricted { alpha, beta } if potential.reads_magnetization() => {
             Some(potential.shell_magnetization(alpha, beta)?)
         }
         ReferenceDensities::Unrestricted { .. } => None,
@@ -153,7 +153,7 @@ pub(in crate::magnetic) fn full_operator_first_order(
             channel[axis].add_assign(&shared[axis])?;
         }
         if let Some(spin) = &spin
-            && let Some((_, alpha, beta)) = local.spin_fock_for_magnetization(spin)?
+            && let Some((_, alpha, beta)) = local.spin_terms(&variables.shell_charges, spin)?
         {
             response[0][axis].add_assign(&alpha)?;
             response[1][axis].add_assign(&beta)?;

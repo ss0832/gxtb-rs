@@ -2,6 +2,7 @@
 // This file is part of gxtb-rs.
 //! BJ/screened/zero dampings and the two-body + ATM three-body energy/gradient kernels.
 
+use super::fade::{PAIR_FADE, TRIPLE_FADE};
 use super::*;
 use crate::jet::{LhsOps, Scalar};
 
@@ -282,7 +283,11 @@ where
     let r0 = screened_critical_radius(rdamp, params);
     let argument = -params.a3 * (r - screened_argument_offset(rdamp, params));
     let screen = 0.5 * (1.0 + argument.erf());
-    r + r0 * screen
+    let reff = r + r0 * screen;
+    if PAIR_FADE.acts(r.value(), params) {
+        return reff / PAIR_FADE.weight(r);
+    }
+    reff
 }
 
 /// `1/r_eff` with `d4_screened_damping`'s degenerate guard, generic over
@@ -298,9 +303,17 @@ pub fn d4_screened_inverse_radius<T: Scalar>(r: T, rdamp: f64, params: D4SRevPar
 where
     f64: LhsOps<T>,
 {
-    let reff = d4_screened_effective_radius(r, rdamp, params);
+    // The factor of a cell belongs in the numerator: its reciprocal is
+    // unbounded at the cutoff.
+    let molecular = D4SRevParameters {
+        periodic: false,
+        ..params
+    };
+    let reff = d4_screened_effective_radius(r, rdamp, molecular);
     if reff.value().abs() <= 1.0e-30 {
         T::from_f64(0.0)
+    } else if PAIR_FADE.acts(r.value(), params) {
+        PAIR_FADE.weight(r) / reff
     } else {
         1.0 / reff
     }
@@ -323,6 +336,27 @@ pub(crate) fn d4_screened_damping(
     } else {
         1.0 / reff
     };
+    if PAIR_FADE.acts(r, params) {
+        let [weight, slope, _] = PAIR_FADE.derivatives(r);
+        if weight <= 0.0 {
+            return D4ScreenedDamping {
+                inv_reff: 0.0,
+                inv_reff6: 0.0,
+                inv_reff8: 0.0,
+                dreff_dr: 0.0,
+                dreff_drdamp: 0.0,
+            };
+        }
+        // R = reff/w.
+        let inverse = inv_reff * weight;
+        return D4ScreenedDamping {
+            inv_reff: inverse,
+            inv_reff6: inverse.powi(6),
+            inv_reff8: inverse.powi(8),
+            dreff_dr: (1.0 + r0 * dscreen_dr - reff * slope / weight) / weight,
+            dreff_drdamp: (params.base.a1 * screen + r0 * dscreen_drdamp) / weight,
+        };
+    }
     D4ScreenedDamping {
         inv_reff,
         inv_reff6: inv_reff.powi(6),
@@ -626,17 +660,15 @@ pub fn d4_xtb_atm_energy_gradient(
 }
 
 /// Periodic sibling of [`d4_xtb_atm_energy_gradient`]: the ATM lattice sum
-/// `E_cell = (1/6) Σ_{i,j,k ∈ cell} Σ_{T2,T3}' e(i@0, j@T2, k@T3)` — ordered
-/// vertices with the home-anchored first vertex, coincident-vertex exclusion,
-/// and the 1/6 per-cell attribution (each physical triple appears exactly 6
-/// ordered times among its home-anchored representatives; reduces to the
-/// molecular `i<j<k` sum in the big-box limit). Repeated ATOM indices with
+/// `E_cell = (1/6) Σ_{i,j,k ∈ cell} Σ_{T2,T3}' e(i@0, j@T2, k@T3)`, evaluated
+/// once per physical triangle (`atm_images`; reduces to the molecular
+/// `i<j<k` sum in the big-box limit). Repeated ATOM indices with
 /// distinct images (self-triples) are physical and included. Per-triple
 /// coefficients `c9(c6_ij, c6_ik, c6_jk)` come from the FULL pairwise-weight
 /// matrices ([`super::model::d4srev_pairwise_c6_matrices`], the production
 /// neutral-dispersion path — charge derivatives are zero there) and are
 /// geometry-independent, so they hoist out of the image loops. Each edge is
-/// gated by `triple_cutoff` (production 25 bohr).
+/// gated by `triple_cutoff`, where the damping has faded out ([`super::fade`]).
 #[allow(clippy::too_many_arguments)]
 pub fn d4_xtb_atm_energy_gradient_images(
     positions: &[[f64; 3]],
@@ -669,166 +701,28 @@ pub fn d4_xtb_atm_energy_gradient_images(
         });
     }
 
-    const WEIGHT: f64 = 1.0 / 6.0;
-    let mut energy = 0.0;
-    let charge_potential = vec![0.0; nat];
-    let mut cn_adjoint = vec![0.0; nat];
-    let mut gradient = vec![[0.0; 3]; nat];
-    let cutoff2 = triple_cutoff * triple_cutoff;
-
-    // Neighbour list: for each ordered pair (i, j), the images whose i→j
-    // displacement lies within the cutoff, stored in image (t_index) order.
-    // The original O(N³·n_img²) loop rescanned every image for every (i,j,k)
-    // triple and built the hoisted c9/edge-radii even for triples that never
-    // fell in range. Iterating only in-range images — and skipping (i,j)/(i,k)
-    // pairs with NO in-range image — preserves the EXACT triple set AND the
-    // image-ascending summation order, so energy/gradient stay bit-identical;
-    // it only removes wasted iterations. Periodic-only path (molecular ATM is
-    // a separate function), so molecular results are untouched.
-    let mut pair_images: Vec<Vec<(usize, [f64; 3])>> = vec![Vec::new(); nat * nat];
-    for i in 0..nat {
-        for j in 0..nat {
-            let rij_home = [
-                positions[j][0] - positions[i][0],
-                positions[j][1] - positions[i][1],
-                positions[j][2] - positions[i][2],
-            ];
-            let slot = &mut pair_images[i * nat + j];
-            for (t_index, image) in images.iter().enumerate() {
-                if j == i && image.is_home() {
-                    continue;
-                }
-                let t = image.translation;
-                let dij = [rij_home[0] + t[0], rij_home[1] + t[1], rij_home[2] + t[2]];
-                let r2 = dij[0] * dij[0] + dij[1] * dij[1] + dij[2] * dij[2];
-                if r2 <= 1.0e-28 || r2 > cutoff2 {
-                    continue;
-                }
-                slot.push((t_index, dij));
-            }
-        }
-    }
-
-    // The vertex-i triple sum is embarrassingly parallel: each i owns an
-    // independent partial (energy, per-atom gradient, per-atom cn_adjoint).
-    // Running it across cores and reducing the partials in ASCENDING i order
-    // keeps the result deterministic (run-to-run identical); the sum differs
-    // from the old serial running-sum only at FP-rounding level (~1e-14, well
-    // under the periodic FD/energy gates). Periodic-only path — molecular ATM
-    // is a separate function and is untouched.
-    use rayon::prelude::*;
-    let partials: Vec<(f64, Vec<[f64; 3]>, Vec<f64>)> = (0..nat)
-        .into_par_iter()
-        .map(|i| {
-            let mut energy_i = 0.0;
-            let mut gradient_i = vec![[0.0; 3]; nat];
-            let mut cn_adjoint_i = vec![0.0; nat];
-            for j in 0..nat {
-                let ij_list = &pair_images[i * nat + j];
-                if ij_list.is_empty() {
-                    continue;
-                }
-                for k in 0..nat {
-                    let c6_ij = c6[i][j];
-                    let c6_ik = c6[i][k];
-                    let c6_jk = c6[j][k];
-                    if c6_ij == 0.0 || c6_ik == 0.0 || c6_jk == 0.0 {
-                        continue;
-                    }
-                    let ik_list = &pair_images[i * nat + k];
-                    if ik_list.is_empty() {
-                        continue;
-                    }
-                    // Geometry-independent triple coefficients (hoisted).
-                    let c9 = d4_three_body_c9(c6_ij, c6_ik, c6_jk);
-                    // Vertex CN chains: mirrors the molecular builder's dc9_dcn
-                    // assembly (dq is zero on the neutral pairwise path).
-                    let dc9_dcn = [
-                        c9.dc9_dc6_ab * dc6_dcn[i][j][0] + c9.dc9_dc6_ac * dc6_dcn[i][k][0],
-                        c9.dc9_dc6_ab * dc6_dcn[i][j][1] + c9.dc9_dc6_bc * dc6_dcn[j][k][0],
-                        c9.dc9_dc6_ac * dc6_dcn[i][k][1] + c9.dc9_dc6_bc * dc6_dcn[j][k][1],
-                    ];
-                    let c_ij = d4_atm_edge_radius(r4r2[i], r4r2[j]);
-                    let c_jk = d4_atm_edge_radius(r4r2[j], r4r2[k]);
-                    let c_ik = d4_atm_edge_radius(r4r2[i], r4r2[k]);
-
-                    for &(t2_index, dij) in ij_list.iter() {
-                        let t2 = images[t2_index].translation;
-                        let rj = [
-                            positions[j][0] + t2[0],
-                            positions[j][1] + t2[1],
-                            positions[j][2] + t2[2],
-                        ];
-                        for &(t3_index, dik) in ik_list.iter() {
-                            if k == j && t3_index == t2_index {
-                                continue;
-                            }
-                            let djk = [dik[0] - dij[0], dik[1] - dij[1], dik[2] - dij[2]];
-                            let r_jk2 = djk[0] * djk[0] + djk[1] * djk[1] + djk[2] * djk[2];
-                            if r_jk2 <= 1.0e-28 || r_jk2 > cutoff2 {
-                                continue;
-                            }
-                            let t3 = images[t3_index].translation;
-                            let rk = [
-                                positions[k][0] + t3[0],
-                                positions[k][1] + t3[1],
-                                positions[k][2] + t3[2],
-                            ];
-                            let local = xtb_screened_atm_energy_dual(
-                                positions[i],
-                                rj,
-                                rk,
-                                c9.c9,
-                                c_ij,
-                                c_jk,
-                                c_ik,
-                                params,
-                            );
-                            energy_i += WEIGHT * local.energy;
-                            let atoms = [i, j, k];
-                            for vertex in 0..3 {
-                                for axis in 0..3 {
-                                    gradient_i[atoms[vertex]][axis] +=
-                                        WEIGHT * local.gradient[vertex][axis];
-                                }
-                                cn_adjoint_i[atoms[vertex]] +=
-                                    WEIGHT * local.c9_adjoint * dc9_dcn[vertex];
-                            }
-                        }
-                    }
-                }
-            }
-            (energy_i, gradient_i, cn_adjoint_i)
-        })
-        .collect();
-    for (energy_i, gradient_i, cn_adjoint_i) in partials {
-        energy += energy_i;
-        for atom in 0..nat {
-            gradient[atom][0] += gradient_i[atom][0];
-            gradient[atom][1] += gradient_i[atom][1];
-            gradient[atom][2] += gradient_i[atom][2];
-            cn_adjoint[atom] += cn_adjoint_i[atom];
-        }
-    }
-
-    add_cn_backprop(&mut gradient, &cn_adjoint, dcn_dxyz)?;
+    let mut sum = super::atm_images::atm_image_sum(
+        positions,
+        r4r2,
+        c6,
+        dc6_dcn,
+        params,
+        images,
+        triple_cutoff,
+    );
+    add_cn_backprop(&mut sum.gradient, &sum.cn_adjoint, dcn_dxyz)?;
 
     Ok(D4ThreeBodyGradientResult {
-        energy,
-        charge_potential,
-        cn_adjoint,
-        gradient,
+        energy: sum.energy,
+        charge_potential: vec![0.0; nat],
+        cn_adjoint: sum.cn_adjoint,
+        gradient: sum.gradient,
     })
 }
 
 /// Strain virial of the periodic ATM three-body dispersion — the strain sibling
-/// of [`d4_xtb_atm_energy_gradient_images`], sharing its EXACT ordered-triple
-/// lattice sum (home-anchored first vertex, `1/6` weight, neighbour list, edge
-/// cutoff) so the two stay bit-consistent. Each triple's per-vertex Cartesian
-/// gradient (`xtb_screened_atm_energy_dual`) contracts into the virial through
-/// the vertex-position form `W_αβ = Σ_v (∂E/∂r_v)_α (r_v)_β` (`r_v` the actual
-/// image-shifted vertex position); translation invariance `Σ_v ∂E/∂r_v = 0`
-/// makes this origin-independent and equal to the pair-vector virial. The `c9`
+/// of [`d4_xtb_atm_energy_gradient_images`], from the same triangle sum. The
+/// direct virial is `W_αβ = Σ_edges 2 ∂E/∂(r²) d_α d_β`. The `c9`
 /// (→`c6`→`CN`) chain rides the SAME `dc9_dcn` per-vertex adjoint as the
 /// gradient, accumulated into a per-atom `cn_adjoint` and contracted with the
 /// strain response `dCN_i/dε` (`cn_strain_derivatives`) instead of `dCN/dR`. The
@@ -870,137 +764,19 @@ pub fn d4_xtb_atm_stress_images(
         });
     }
 
-    const WEIGHT: f64 = 1.0 / 6.0;
-    let mut cn_adjoint = vec![0.0; nat];
-    let cutoff2 = triple_cutoff * triple_cutoff;
-
-    // Neighbour list identical to the gradient builder (image-ascending order).
-    let mut pair_images: Vec<Vec<(usize, [f64; 3])>> = vec![Vec::new(); nat * nat];
-    for i in 0..nat {
-        for j in 0..nat {
-            let rij_home = [
-                positions[j][0] - positions[i][0],
-                positions[j][1] - positions[i][1],
-                positions[j][2] - positions[i][2],
-            ];
-            let slot = &mut pair_images[i * nat + j];
-            for (t_index, image) in images.iter().enumerate() {
-                if j == i && image.is_home() {
-                    continue;
-                }
-                let t = image.translation;
-                let dij = [rij_home[0] + t[0], rij_home[1] + t[1], rij_home[2] + t[2]];
-                let r2 = dij[0] * dij[0] + dij[1] * dij[1] + dij[2] * dij[2];
-                if r2 <= 1.0e-28 || r2 > cutoff2 {
-                    continue;
-                }
-                slot.push((t_index, dij));
-            }
-        }
-    }
-
-    use rayon::prelude::*;
-    let partials: Vec<([[f64; 3]; 3], Vec<f64>)> = (0..nat)
-        .into_par_iter()
-        .map(|i| {
-            let mut virial_i = [[0.0; 3]; 3];
-            let mut cn_adjoint_i = vec![0.0; nat];
-            for j in 0..nat {
-                let ij_list = &pair_images[i * nat + j];
-                if ij_list.is_empty() {
-                    continue;
-                }
-                for k in 0..nat {
-                    let c6_ij = c6[i][j];
-                    let c6_ik = c6[i][k];
-                    let c6_jk = c6[j][k];
-                    if c6_ij == 0.0 || c6_ik == 0.0 || c6_jk == 0.0 {
-                        continue;
-                    }
-                    let ik_list = &pair_images[i * nat + k];
-                    if ik_list.is_empty() {
-                        continue;
-                    }
-                    let c9 = d4_three_body_c9(c6_ij, c6_ik, c6_jk);
-                    let dc9_dcn = [
-                        c9.dc9_dc6_ab * dc6_dcn[i][j][0] + c9.dc9_dc6_ac * dc6_dcn[i][k][0],
-                        c9.dc9_dc6_ab * dc6_dcn[i][j][1] + c9.dc9_dc6_bc * dc6_dcn[j][k][0],
-                        c9.dc9_dc6_ac * dc6_dcn[i][k][1] + c9.dc9_dc6_bc * dc6_dcn[j][k][1],
-                    ];
-                    let c_ij = d4_atm_edge_radius(r4r2[i], r4r2[j]);
-                    let c_jk = d4_atm_edge_radius(r4r2[j], r4r2[k]);
-                    let c_ik = d4_atm_edge_radius(r4r2[i], r4r2[k]);
-
-                    for &(t2_index, dij) in ij_list.iter() {
-                        let t2 = images[t2_index].translation;
-                        let rj = [
-                            positions[j][0] + t2[0],
-                            positions[j][1] + t2[1],
-                            positions[j][2] + t2[2],
-                        ];
-                        for &(t3_index, dik) in ik_list.iter() {
-                            if k == j && t3_index == t2_index {
-                                continue;
-                            }
-                            let djk = [dik[0] - dij[0], dik[1] - dij[1], dik[2] - dij[2]];
-                            let r_jk2 = djk[0] * djk[0] + djk[1] * djk[1] + djk[2] * djk[2];
-                            if r_jk2 <= 1.0e-28 || r_jk2 > cutoff2 {
-                                continue;
-                            }
-                            let t3 = images[t3_index].translation;
-                            let rk = [
-                                positions[k][0] + t3[0],
-                                positions[k][1] + t3[1],
-                                positions[k][2] + t3[2],
-                            ];
-                            let local = xtb_screened_atm_energy_dual(
-                                positions[i],
-                                rj,
-                                rk,
-                                c9.c9,
-                                c_ij,
-                                c_jk,
-                                c_ik,
-                                params,
-                            );
-                            // Direct virial: Σ_v (∂E/∂r_v)_α (r_v)_β.
-                            let verts = [positions[i], rj, rk];
-                            for (vertex, rv) in verts.iter().enumerate() {
-                                for alpha in 0..3 {
-                                    let g = WEIGHT * local.gradient[vertex][alpha];
-                                    for beta in 0..3 {
-                                        virial_i[alpha][beta] += g * rv[beta];
-                                    }
-                                }
-                            }
-                            // c9(CN) chain: same per-vertex adjoint as the gradient.
-                            let atoms = [i, j, k];
-                            for vertex in 0..3 {
-                                cn_adjoint_i[atoms[vertex]] +=
-                                    WEIGHT * local.c9_adjoint * dc9_dcn[vertex];
-                            }
-                        }
-                    }
-                }
-            }
-            (virial_i, cn_adjoint_i)
-        })
-        .collect();
-
-    let mut virial = [[0.0; 3]; 3];
-    for (virial_i, cn_adjoint_i) in partials {
-        for alpha in 0..3 {
-            for beta in 0..3 {
-                virial[alpha][beta] += virial_i[alpha][beta];
-            }
-        }
-        for atom in 0..nat {
-            cn_adjoint[atom] += cn_adjoint_i[atom];
-        }
-    }
+    let sum = super::atm_images::atm_image_sum(
+        positions,
+        r4r2,
+        c6,
+        dc6_dcn,
+        params,
+        images,
+        triple_cutoff,
+    );
+    let mut virial = sum.virial;
 
     // CN chain: Σ_i (∂E/∂CN_i) dCN_i/dε.
-    for (atom, &adjoint) in cn_adjoint.iter().enumerate() {
+    for (atom, &adjoint) in sum.cn_adjoint.iter().enumerate() {
         for alpha in 0..3 {
             for beta in 0..3 {
                 virial[alpha][beta] += adjoint * cn_strain_derivatives[atom][alpha][beta];
@@ -1396,12 +1172,21 @@ use crate::formula::forward2::Trio2;
 
 /// The screened edge damping `(r / (r + r0*screen))^3` in [`Trio2`] form --
 /// the exact mirror of [`xtb_screened_edge_damping`].
-fn xtb_screened_edge_damping_trio(r: Trio2, rdamp: f64, params: D4SRevParameters) -> Trio2 {
+pub(super) fn xtb_screened_edge_damping_trio(r: Trio2, rdamp: f64, params: D4SRevParameters) -> Trio2 {
     let r0 = params.base.a1 * rdamp + params.base.a2;
     let arg = Trio2::constant(-params.a3).mul(r.sub(Trio2::constant(params.a4 * rdamp)));
     let screen = Trio2::constant(0.5).mul(Trio2::constant(1.0).add(arg.erf()));
     let reff = r.add(Trio2::constant(r0).mul(screen));
-    r.div(reff).powi3()
+    let ratio = r.div(reff);
+    if TRIPLE_FADE.acts(r.v, params) {
+        let slope = 1.0 / (TRIPLE_FADE.end - TRIPLE_FADE.onset);
+        let x = r.sub(Trio2::constant(TRIPLE_FADE.onset)).mul(Trio2::constant(slope));
+        let x2 = x.mul(x);
+        let bracket = Trio2::constant(6.0).sub(Trio2::constant(5.0).mul(x));
+        let weight = Trio2::constant(1.0).sub(x2.mul(x2).mul(x).mul(bracket));
+        return ratio.mul(weight).powi3();
+    }
+    ratio.powi3()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1617,6 +1402,9 @@ where
     let screen = 0.5 * (1.0 + arg.erf());
     let reff = r + r0 * screen;
     let ratio = r / reff;
+    if TRIPLE_FADE.acts(r.value(), params) {
+        return (ratio * TRIPLE_FADE.weight(r)).powi(3);
+    }
     ratio.powi(3)
 }
 
@@ -1677,6 +1465,13 @@ pub(crate) fn xtb_screened_edge_damping(r: Dual9, rdamp: f64, params: D4SRevPara
     let screen = Dual9::constant(0.5) * (Dual9::constant(1.0) + arg.erf());
     let reff = r + Dual9::constant(r0) * screen;
     let ratio = r / reff;
+    if TRIPLE_FADE.acts(r.value, params) {
+        let slope = 1.0 / (TRIPLE_FADE.end - TRIPLE_FADE.onset);
+        let x = (r - Dual9::constant(TRIPLE_FADE.onset)) * Dual9::constant(slope);
+        let bracket = Dual9::constant(6.0) - Dual9::constant(5.0) * x;
+        let weight = Dual9::constant(1.0) - x * x * x * x * x * bracket;
+        return (ratio * weight).powi(3);
+    }
     ratio.powi(3)
 }
 

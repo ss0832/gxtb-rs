@@ -402,7 +402,7 @@ impl UnrestrictedScfPotential for Functional {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::virtual_orbitals::extended::{ExtendedTdOptions, basis, response};
+    use crate::virtual_orbitals::extended::{ExtendedTdOptions, Storage, basis, response};
     use crate::{Atom, GeneratedScfOptions, GxtbCalculator, ParameterStore};
 
     fn setup() -> (Functional, Ground, ScfOptions, [usize; 2], [Matrix; 3]) {
@@ -437,7 +437,8 @@ mod tests {
         let (parent, state) = calc
             .calculate_with_generated_state(&molecule, scf.clone())
             .unwrap();
-        let (shells, frozen, counts) = basis(&calc, &molecule, &state, &options).unwrap();
+        let (shells, frozen, counts) =
+            basis(&calc, &molecule, &state, &options, Storage::Spectrum).unwrap();
         let [s, x, y, z] = gaussians::cross_moments(&shells, &shells, [0.0; 3]).unwrap();
         let mut model =
             Functional::new(&molecule, &shells, &s, frozen, state, options.metric_cutoff).unwrap();

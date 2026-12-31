@@ -45,6 +45,9 @@ pub struct DcCalculation {
     pub state: GeneratedScfState,
     /// The spatial partitioning the DC solver ran on.
     pub partition: Partition,
+    /// The options the partitioning was built from (the exact gradient
+    /// differentiates the smooth weights through them).
+    pub partition_options: PartitionOptions,
     /// The one chemical potential shared by every subsystem (Eh).
     pub fermi_level: f64,
     /// `−T·S_el` (Eh, non-positive), central-region weighted.
@@ -163,6 +166,7 @@ pub fn run_dc(
         entropy_term: dc.entropy_term,
         result,
         partition,
+        partition_options: partition_options.clone(),
         subsystem_orbital_counts,
         state,
         scf_options: options,
@@ -327,13 +331,25 @@ pub fn dc_report(
         partition_options.kind = parse_partition_kind(spec)?;
     }
 
-    let calculation = run_dc(
+    let mut calculation = run_dc(
         calculator,
         molecule,
         scf_options.clone(),
         &partition_options,
         kt,
     )?;
+    // v0.6.0: the reported gradient is the EXACT derivative of the DC free
+    // energy (the adjoint of the DC map, `super::gradient`) wherever the
+    // adjoint is built — any run (restricted, or unrestricted with one
+    // adjoint per spin channel) at a positive temperature. A zero-temperature
+    // run keeps the assembly gradient and says so.
+    let exact = if kt > 0.0 {
+        let exact = super::gradient::exact_dc_gradient(calculator, molecule, &calculation)?;
+        calculation.result.gradient = exact.gradient.clone();
+        Some(exact)
+    } else {
+        None
+    };
 
     let mut log = crate::features::ReportLog::new();
     log.say(String::new());
@@ -408,12 +424,20 @@ pub fn dc_report(
              NVE molecular dynamics.",
         );
     }
-    log.say(
-        "  note: the gradient is the ordinary g-xTB assembly evaluated at the DC density \
-         and energy-weighted density. The Yang-Lee DC energy is NOT variational, so the \
-         gradient carries a residual that no implementation care removes; treat it as \
-         approximate and validate before using it for dynamics.",
-    );
+    match &exact {
+        Some(exact) => log.say(format!(
+            "  gradient route     = exact (the Yang-Lee DC energy is not variational; the \
+             density response enters through the adjoint of the DC map: non-variational \
+             residual {:.3e}, adjoint residual {:.3e} in {} kernel applications)",
+            exact.non_variational_residual, exact.adjoint_residual, exact.adjoint_iterations
+        )),
+        None => log.warn(
+            "  warning: the gradient is the ordinary g-xTB assembly evaluated at the DC density \
+             (a zero-temperature DC map is not differentiable, so it has no adjoint). The \
+             Yang-Lee DC energy is NOT variational, so this gradient carries a residual; treat \
+             it as approximate.",
+        ),
+    }
     let converged = calculation.state.scf.converged && calculation.state.scc_converged;
     if !converged {
         log.warn(
@@ -574,7 +598,14 @@ pub fn dc_stress_report(
         .cell()
         .expect("periodic_dc_report refused a structure without a cell")
         .volume();
-    let stress = dc_stress(calculator, molecule, &dc.calculation, fd_strain_step)?;
+    // Restricted or (v0.6.0, the per-spin strain Focks) unrestricted: the
+    // adjoint exists at every finite temperature.
+    let exact_stress = dc.electronic_kt > 0.0;
+    let stress = if exact_stress {
+        super::gradient::exact_dc_stress(calculator, molecule, &dc.calculation)?.stress
+    } else {
+        dc_stress(calculator, molecule, &dc.calculation, fd_strain_step)?
+    };
     let pressure = -(stress[0][0] + stress[1][1] + stress[2][2]) / 3.0;
 
     let mut log = crate::features::ReportLog::new();
@@ -595,13 +626,17 @@ pub fn dc_stress_report(
         "  pressure           = {pressure:+.10e} Eh/bohr^3   (-tr(sigma)/3)"
     ));
     let subsystems = dc.calculation.partition.subsystems.len();
-    if subsystems > 1 {
+    if exact_stress {
+        log.say(format!(
+            "  stress route       = exact (the density response of the DC map enters through \
+             its adjoint; {subsystems} subsystem(s))"
+        ));
+    } else if subsystems > 1 {
         log.warn(format!(
             "  warning: the DC stress is the ordinary strain path evaluated at the DC density \
-             and energy-weighted density. It is EXACT only in the single-subsystem limit; on \
-             this {subsystems}-subsystem partition it carries the same Yang-Lee residual the DC \
-             gradient does (the DC energy is not variational), and that residual is NOT gated. \
-             Validate before using it for cell relaxation or a pressure."
+             (a zero-temperature DC run has no adjoint yet). On this \
+             {subsystems}-subsystem partition it carries the Yang-Lee residual of the \
+             non-variational DC energy. Validate before using it for cell relaxation."
         ));
     } else {
         log.say(

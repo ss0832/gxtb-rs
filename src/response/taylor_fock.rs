@@ -49,7 +49,7 @@
 //!   potential and `k ≥ 3` (with `M₀`) / `k ≥ 2` (with `δM`) in the energy;
 //! - `dispersion.d4_scf` (`E = ½ Σ_{A,B} Σ'_T Σ_refs d_AB(T) W_A(q_A) W_B(q_B)`,
 //!   `W = G(CN)·ζ(q)` at fixed CN; `Σ'_T` is the single home image with
-//!   `A ≠ B` for a molecule and, under PBC, the 60-bohr lattice sum of the
+//!   `A ≠ B` for a molecule and, under PBC, the lattice sum of the
 //!   periodic SCF potential with the self-images `A = B, T ≠ 0` — the image
 //!   set of `third_derivative::d4_charge_channel_images`, so this channel and
 //!   the `g`/`h` kernels differentiate the same energy): the tanh charge
@@ -156,7 +156,7 @@ impl MultiIndexTable {
                 "MultiIndexTable: order {order} exceeds the u8 multi-index component range"
             )));
         }
-        // binom(d + order, order) with CHECKED arithmetic: an absurd (D, order)
+        // binom(d + order, order) with CHECKED arithmetic: an out-of-range (D, order)
         // must be a typed refusal, not an overflow.
         let mut count: usize = 1;
         for k in 1..=order {
@@ -2049,7 +2049,7 @@ mod tests {
     /// (`kernel_jet::periodic_gates`). `TaylorFunctional` is public, so a
     /// periodic state reaches it from the Rust API. Until its D4
     /// pair table summed the HOME cell only (`iat != jat`) while the SCF
-    /// potential and the kernels sum the 60-bohr lattice with self-images:
+    /// potential and the kernels sum the lattice with self-images:
     /// on this cell `F_2` missed the kernel by the lattice part of the D4
     /// sector. Non-vacuity: the D4 sector of `g` (the same kernel with the
     /// channel switched off on the same state) is asserted far above the gap.

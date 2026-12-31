@@ -893,6 +893,50 @@ pub(crate) fn build_acp_projector_overlap_into(
     )
 }
 
+/// `Σ_T ⟨p@A | μ@(B + T)⟩` of one projector and one shell over the images within
+/// `cutoff` (the home image always), with the `[dq, dCN]` responses of the
+/// shell. The projector is a shell of one primitive with coefficient 1; `h0`
+/// takes the EHT basis of the shell.
+pub(crate) fn fold_acp_projector_shell(
+    (angular, center, exponent): (usize, [f64; 3], &[f64]),
+    shell: &ShellBasis,
+    h0: bool,
+    images: &[crate::periodic::LatticeImage],
+    cutoff: f64,
+    motion: super::image_folds::Motion,
+    [dq, dcn]: [bool; 2],
+) -> Option<super::image_folds::FoldedOperator> {
+    let one: &[f64] = &[1.0];
+    let (exponents, coefficients, dcoeff_dq, dcoeff_dcn) = if h0 {
+        let response = &shell.h0_response;
+        (&shell.h0_exponents, &response.coeff, &response.dcoeff_dq, &response.dcoeff_dcn)
+    } else {
+        let response = &shell.response;
+        (&shell.exponents, &shell.coefficients, &response.dcoeff_dq, &response.dcoeff_dcn)
+    };
+    let nonzero = |vector: &[f64]| vector.iter().any(|value| *value != 0.0);
+    let responses = [
+        None,
+        None,
+        (dq && nonzero(dcoeff_dq)).then_some((one, &dcoeff_dq[..])),
+        (dcn && nonzero(dcoeff_dcn)).then_some((one, &dcoeff_dcn[..])),
+    ];
+    let side = |angular_momentum, exponents| super::image_kernel::KernelShell {
+        angular_momentum,
+        exponents,
+    };
+    super::image_folds::fold_overlap(
+        side(angular, exponent),
+        side(shell.angular_momentum, exponents),
+        (one, coefficients),
+        &responses,
+        motion,
+        super::image_folds::image_displacements(center, shell.center, images)
+            .filter(|(image, _, r2)| image.is_home() || r2.sqrt() <= cutoff)
+            .map(|(_, displacement, _)| displacement),
+    )
+}
+
 /// [`build_acp_projector_overlap_into`] with the staging budget of its
 /// projector chunks explicit (the production value is
 /// [`super::PAIR_BATCH_BUDGET_BYTES`]); the chunking is a memory bound only,
@@ -943,6 +987,11 @@ fn build_acp_projector_overlap_into_budgeted(
     let separate_passes = FORCE_SEPARATE_ACP_PASSES.with(std::cell::Cell::get);
     #[cfg(not(test))]
     let separate_passes = false;
+    let kernel_images = super::image_folds::kernel_images(molecule.cell(), |_| {
+        Ok(periodic_images.as_ref().map_or_else(Vec::new, |(_, images)| images.clone()))
+    })?
+    .filter(|_| !separate_passes && !crate::diagnostics::flag("DIAG_ACP_NO_RESPONSE"));
+    let general_route = kernel_images.is_none();
     let build_projector_rows =
         |spec: &AcpProjectorSpec| -> Result<(Matrix, Option<Vec<AcpShellPieces>>)> {
             let atom_index = spec.atom_index;
@@ -967,6 +1016,43 @@ fn build_acp_projector_overlap_into_budgeted(
             };
 
             for shell in shells {
+                if let Some(images) = &kernel_images
+                    && let Some(folded) = fold_acp_projector_shell(
+                        (angular, projector_center, &projector_exponent),
+                        shell,
+                        use_h0_basis,
+                        images,
+                        acp_cutoff,
+                        super::image_folds::Motion::centre(
+                            include_derivatives && atom_index != shell.atom_index,
+                        ),
+                        [
+                            include_derivatives && options.initial_charge_derivatives.is_some(),
+                            include_derivatives,
+                        ],
+                    )
+                {
+                    for row in 0..row_count {
+                        for col in 0..shell.ao_count {
+                            row_block[(row, shell.ao_offset + col)] = folded.value[(row, col)];
+                        }
+                    }
+                    let [_, _, dq_block, dcn_block] = folded.responses;
+                    if let Some(pieces) = &mut row_pieces
+                        && (folded.direct.is_some() || dq_block.is_some() || dcn_block.is_some())
+                    {
+                        pieces.push(AcpShellPieces {
+                            ao_offset: shell.ao_offset,
+                            ao_count: shell.ao_count,
+                            projector_atom: atom_index,
+                            shell_atom: shell.atom_index,
+                            direct: folded.direct,
+                            dq_block,
+                            dcn_block,
+                        });
+                    }
+                    continue;
+                }
                 if let Some(pieces) = &mut row_pieces {
                     // Unified molecular/periodic derivative path (PBC Phase 7):
                     // one entry per lattice image (molecules get the single home
@@ -1311,8 +1397,10 @@ fn build_acp_projector_overlap_into_budgeted(
         // it as one image made the whole family a single chunk (design §12 (the scaling survey):
         // 61 `nao²` matrices of pieces at the streamed-gradient peak at 128
         // atoms), which the chunked expansion below now bounds.
+        // The image kernels fold each shell to one entry.
         let images_per_shell = periodic_images
             .as_ref()
+            .filter(|_| general_route)
             .map_or(1, |(_, images)| images.len().max(1));
         let blocks_per_spec = if include_derivatives {
             1 + 5 * images_per_shell
@@ -1324,7 +1412,9 @@ fn build_acp_projector_overlap_into_budgeted(
             .saturating_mul(nao)
             .saturating_mul(std::mem::size_of::<f64>());
         let chunk_size = (budget_bytes / per_spec.max(1)).max(1);
-        for chunk in specs.chunks(chunk_size) {
+        let first_cell = molecule.len() / sink.cells();
+        let kept = specs.partition_point(|spec| spec.atom_index < first_cell);
+        for chunk in specs[..kept].chunks(chunk_size) {
             let rows_scope = crate::profiler::profile_scope("acp.rows");
             let results = chunk
                 .par_iter()
@@ -1412,168 +1502,80 @@ pub(crate) fn periodic_acp_projector_overlap_strain_derivatives(
     cn_strain: &[[[f64; 3]; 3]],
     q_strain: &[[[f64; 3]; 3]],
 ) -> Result<Option<Vec<Matrix>>> {
-    use crate::formula::{overlap_grad_cgto, spherical_overlap_from_cartesian};
+    use rayon::prelude::*;
     let positions: Vec<[f64; 3]> = molecule.atoms().iter().map(|a| a.position).collect();
-    let nao = shells.last().map(|s| s.ao_offset + s.ao_count).unwrap_or(0);
-    // q_strain comes from the stress path even when the Cartesian derivative
-    // buffer is disabled. Its coefficient response follows the value basis.
+    let nao = shells.last().map_or(0, |s| s.ao_offset + s.ao_count);
     let specs = active_acp_projectors(view, molecule, options);
-    let use_h0_basis = crate::diagnostics::env_flag("ACP_H0BASIS");
     if specs.is_empty() {
         return Ok(None);
     }
     // The image set of the value fold (`build_acp_projector_overlap`): the same
     // projectors and shells give the same cutoff.
-    let acp_cutoff = periodic_acp_cutoff(specs.iter().map(|spec| spec.exponent), shells);
-    let image_translations: Vec<(bool, [f64; 3])> = match molecule.cell() {
+    let cutoff = periodic_acp_cutoff(specs.iter().map(|spec| spec.exponent), shells);
+    let images = match molecule.cell() {
         Some(cell) => crate::periodic::lattice_translations_within(
             cell,
-            acp_cutoff,
+            cutoff,
             crate::periodic::pair_margin(cell, molecule.atoms()),
-        )?
-        .iter()
-        .map(|im| (im.is_home(), im.translation))
-        .collect(),
-        None => vec![(true, [0.0; 3])],
+        )?,
+        None => crate::periodic::HOME_IMAGE.to_vec(),
     };
-    let total_rows: usize = specs.iter().map(|s| spherical_shell_size(s.angular)).sum();
-    let row_counts: Vec<usize> = specs
-        .iter()
-        .map(|s| spherical_shell_size(s.angular))
-        .collect();
-    use rayon::prelude::*;
-    // Each projector spec fills a DISJOINT row block of the 9 outputs (independent of
-    // every other spec's rows), so build the per-spec blocks in parallel and stack them
-    // in spec order — the heavy per-(spec, shell, image) projector–AO overlap gradients
-    // are the cost.
-    let spec_blocks: Vec<[Matrix; 9]> = specs
+    let h0_basis = crate::diagnostics::env_flag("ACP_H0BASIS");
+    let chains = super::image_folds::StrainChains {
+        charge: Some(q_strain),
+        coordination: cn_strain,
+    };
+    // The rows of each projector, in projector order.
+    let blocks: Vec<[Matrix; 9]> = specs
         .par_iter()
-        .zip(row_counts.par_iter())
-        .map(|(spec, &row_count)| -> Result<[Matrix; 9]> {
-            let atom_a = spec.atom_index;
-            let angular = spec.angular;
-            let projector_functions =
-                projector_cartesian_functions(positions[atom_a], angular, spec.exponent, 1.0);
-            let mut block: [Matrix; 9] = std::array::from_fn(|_| Matrix::zeros(row_count, nao));
+        .map(|spec| {
+            let rows = spherical_shell_size(spec.angular);
+            let mut out: [Matrix; 9] = std::array::from_fn(|_| Matrix::zeros(rows, nao));
             for shell in shells {
-                let atom_b = shell.atom_index;
-                let (dcn_vector, dq_vector) = if use_h0_basis {
-                    (&shell.h0_response.dcoeff_dcn, &shell.h0_response.dcoeff_dq)
-                } else {
-                    (&shell.response.dcoeff_dcn, &shell.response.dcoeff_dq)
-                };
-                let want_dq = dq_vector.iter().any(|v| *v != 0.0);
-                let want_dcn = dcn_vector.iter().any(|v| *v != 0.0);
-                let mut shifted = shell.clone();
-                for &(is_home, t) in &image_translations {
-                    shifted.center = [
-                        shell.center[0] + t[0],
-                        shell.center[1] + t[1],
-                        shell.center[2] + t[2],
-                    ];
-                    let delta = [
-                        positions[atom_a][0] - shifted.center[0],
-                        positions[atom_a][1] - shifted.center[1],
-                        positions[atom_a][2] - shifted.center[2],
-                    ];
-                    let distance =
-                        (delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]).sqrt();
-                    if !is_home && distance > acp_cutoff {
-                        continue;
-                    }
-                    let image_functions = if use_h0_basis {
-                        shifted.h0_cartesian_functions(&shifted.h0_response.coeff)
-                    } else {
-                        shifted.cartesian_functions(&shifted.coefficients)
-                    };
-                    let mut cd = [
-                        Matrix::zeros(projector_functions.len(), image_functions.len()),
-                        Matrix::zeros(projector_functions.len(), image_functions.len()),
-                        Matrix::zeros(projector_functions.len(), image_functions.len()),
-                    ];
-                    for i in 0..projector_functions.len() {
-                        for j in 0..image_functions.len() {
-                            let grad =
-                                overlap_grad_cgto(&projector_functions[i], &image_functions[j])?;
-                            cd[0][(i, j)] = grad.d_center_a[0];
-                            cd[1][(i, j)] = grad.d_center_a[1];
-                            cd[2][(i, j)] = grad.d_center_a[2];
-                        }
-                    }
-                    let sph = [
-                        spherical_overlap_from_cartesian(&cd[0], angular, shell.angular_momentum)?,
-                        spherical_overlap_from_cartesian(&cd[1], angular, shell.angular_momentum)?,
-                        spherical_overlap_from_cartesian(&cd[2], angular, shell.angular_momentum)?,
-                    ];
-                    for row in 0..row_count {
+                let folded = fold_acp_projector_shell(
+                    (spec.angular, positions[spec.atom_index], &[spec.exponent]),
+                    shell,
+                    h0_basis,
+                    &images,
+                    cutoff,
+                    super::image_folds::Motion::Strain,
+                    [true; 2],
+                )
+                .ok_or_else(|| {
+                    GxtbError::InvalidInput(format!(
+                        "an ACP projector of atom {} or a shell of atom {} has a missing or \
+                         invalid exponent",
+                        spec.atom_index, shell.atom_index
+                    ))
+                })?;
+                let strain = folded.strain_components([spec.atom_index, shell.atom_index], chains)?;
+                for (matrix, block) in out.iter_mut().zip(&strain) {
+                    for row in 0..rows {
                         for col in 0..shell.ao_count {
-                            for (alpha, sph_a) in sph.iter().enumerate() {
-                                let d = sph_a[(row, col)];
-                                if d == 0.0 {
-                                    continue;
-                                }
-                                for beta in 0..3 {
-                                    block[3 * alpha + beta][(row, shell.ao_offset + col)] +=
-                                        d * delta[beta];
-                                }
-                            }
-                        }
-                    }
-                    if want_dq || want_dcn {
-                        let build_response = |vector: &[f64]| -> Result<Matrix> {
-                            let rf = if use_h0_basis {
-                                shifted.h0_cartesian_functions(vector)
-                            } else {
-                                shifted.cartesian_functions(vector)
-                            };
-                            let rc = cartesian_overlap_block(&projector_functions, &rf)?;
-                            spherical_overlap_from_cartesian(&rc, angular, shell.angular_momentum)
-                        };
-                        let dq_block = if want_dq {
-                            Some(build_response(dq_vector)?)
-                        } else {
-                            None
-                        };
-                        let dcn_block = if want_dcn {
-                            Some(build_response(dcn_vector)?)
-                        } else {
-                            None
-                        };
-                        for row in 0..row_count {
-                            for col in 0..shell.ao_count {
-                                for alpha in 0..3 {
-                                    for beta in 0..3 {
-                                        let mut add = 0.0;
-                                        if let Some(b) = &dq_block {
-                                            add += b[(row, col)] * q_strain[atom_b][alpha][beta];
-                                        }
-                                        if let Some(b) = &dcn_block {
-                                            add += b[(row, col)] * cn_strain[atom_b][alpha][beta];
-                                        }
-                                        block[3 * alpha + beta][(row, shell.ao_offset + col)] +=
-                                            add;
-                                    }
-                                }
-                            }
+                            matrix[(row, shell.ao_offset + col)] = block[(row, col)];
                         }
                     }
                 }
             }
-            Ok(block)
+            Ok(out)
         })
-        .collect::<Result<Vec<_>>>()?;
-
-    let mut out: Vec<Matrix> = (0..9).map(|_| Matrix::zeros(total_rows, nao)).collect();
-    let mut row_offset = 0usize;
-    for (block, &row_count) in spec_blocks.iter().zip(row_counts.iter()) {
-        for (c, out_c) in out.iter_mut().enumerate() {
-            for row in 0..row_count {
+        .collect::<Result<_>>()?;
+    let total_rows = specs
+        .iter()
+        .map(|spec| spherical_shell_size(spec.angular))
+        .sum();
+    let mut out = vec![Matrix::zeros(total_rows, nao); 9];
+    for (component, matrix) in out.iter_mut().enumerate() {
+        let mut offset = 0;
+        for block in &blocks {
+            let block = &block[component];
+            for row in 0..block.nrows() {
                 for col in 0..nao {
-                    out_c[(row_offset + row, col)] = block[c][(row, col)];
+                    matrix[(offset + row, col)] = block[(row, col)];
                 }
             }
+            offset += block.nrows();
         }
-        row_offset += row_count;
     }
     Ok(Some(out))
 }
@@ -2118,7 +2120,8 @@ mod chunk_gates {
     /// value+gradient and response passes, BIT FOR BIT: the base matrix and
     /// every word of the materialized and contracted `∂B/∂R` (real SCF
     /// drivers, so the charge and CN responses are live), on water, on
-    /// cisplatin (d shells) and on the NaCl cell (pieces per image).
+    /// cisplatin (d shells) and on the NaCl cell, where both are the general
+    /// route (pieces per image) that the image kernels are checked against.
     #[test]
     fn the_fused_acp_pass_is_the_separate_passes_bit_for_bit() {
         fn with_separate<T>(f: impl FnOnce() -> T) -> T {
@@ -2177,8 +2180,9 @@ mod chunk_gates {
             ("cisplatin", cisplatin),
             ("NaCl cell", cell),
         ] {
-            let separate = with_separate(|| expansions(&molecule));
-            let fused = expansions(&molecule);
+            let (separate, fused) = super::super::image_folds::with_general_route(|| {
+                (with_separate(|| expansions(&molecule)), expansions(&molecule))
+            });
             assert_eq!(separate.len(), fused.len(), "{system}");
             for ((label, a), (_, b)) in separate.iter().zip(fused.iter()) {
                 assert_eq!(a.len(), b.len(), "{system}: {label}");
@@ -2195,7 +2199,7 @@ mod chunk_gates {
     }
 
     /// Same-binary production cost of the fused ACP pass: `GE_XYZ` molecule,
-    /// default streamed E+G, median of three per mode (one warmup), no
+    /// streamed E+G on the general route, median of three per mode (one warmup), no
     /// profiler. Energies must agree to the bit.
     #[test]
     #[ignore = "isolated release benchmark; fixed Rayon threads"]
@@ -2226,7 +2230,7 @@ mod chunk_gates {
             let _restore = Restore(FORCE_SEPARATE_ACP_PASSES.with(|flag| flag.replace(separate)));
             let t = Instant::now();
             let result = black_box(
-                crate::streamed_gradient(&calculator, &molecule, options.clone()).unwrap(),
+                crate::integrals::with_general_route(|| crate::streamed_gradient(&calculator, &molecule, options.clone())).unwrap(),
             );
             (t.elapsed().as_secs_f64(), result.0.energy.total())
         };

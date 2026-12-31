@@ -28,11 +28,9 @@
 use crate::error::Result;
 use crate::formula::{RepulsionElement, RepulsionPair, repulsion_pair_energy_second_derivatives};
 use crate::hessian::analytic::pair_hessian_block;
-use crate::hessian::frozen::{
-    accumulate_pair_rqcn_hessian_image, accumulate_pair_rqcn_hessian_image_with_curvature,
-};
+use crate::hessian::frozen::accumulate_pair_rqcn_hessian_image;
 use crate::hessian::periodic::accumulator::{ForceConstantAccumulator, GammaForceConstants};
-use crate::hessian::terms::SiteCurvature;
+use crate::hessian::terms::{SiteChain, SiteCurvature};
 use crate::matrix::Matrix;
 use crate::molecule::Molecule;
 use crate::periodic::Lattice;
@@ -61,20 +59,12 @@ pub(crate) fn repulsion_periodic_frozen_density_hessian(
 ) -> Result<Matrix> {
     let positions: Vec<[f64; 3]> = molecule.atoms().iter().map(|atom| atom.position).collect();
     let nat = positions.len();
-    let ndof = 3 * nat;
     let images = crate::periodic::lattice_translations_within(
         cell,
         cutoff,
         crate::periodic::pair_margin(cell, molecule.atoms()),
     )?;
-    let mut hessian = Matrix::zeros(ndof, ndof);
-    // The PURE-GEOMETRIC (r–r) channel of every pair image goes through the
-    // q-ready accumulator; the descriptor channels (q/CN legs and their
-    // crosses with r) stay dense. That split is what makes the same walk
-    // reusable for the finite-q frozen dynamical matrix, where the r–r blocks
-    // pick up `e^{iq·T}` and the charge legs are handled by the response
-    // machinery instead.
-    let mut geometric = GammaForceConstants::new(nat);
+    let mut chain = SiteChain::new(nat, 2 * nat);
     for image in &images {
         let t = image.translation;
         for i in 0..nat {
@@ -103,52 +93,11 @@ pub(crate) fn repulsion_periodic_frozen_density_hessian(
                 );
                 // Self-image bonds are seen twice (±T) — weight ½.
                 let weight = if i == j { 0.5 } else { 1.0 };
-                let mut gradient = pair_hessian.gradient;
-                let mut second = pair_hessian.hessian;
-                if weight != 1.0 {
-                    for value in gradient.iter_mut() {
-                        *value *= weight;
-                    }
-                    for row in second.iter_mut() {
-                        for value in row.iter_mut() {
-                            *value *= weight;
-                        }
-                    }
-                }
-                // (r–r) channel: `g_r·d²r + g_rr·(dr ⊗ dr)` is EXACTLY the
-                // radial pair block, so it routes through the accumulator. A
-                // self-image bond has no distance channel at all (`dr ≡ 0`).
-                if i != j {
-                    geometric.add_pair_image(
-                        i,
-                        j,
-                        t,
-                        pair_hessian_block(rvec, gradient[0], second[0][0]),
-                    );
-                }
-                // Descriptor channels only — zero the (r, r) entries so the
-                // dense chain rule does not double-count what the accumulator
-                // just took. The r–q / r–CN crosses (H_0k, k ≠ 0) stay.
-                gradient[0] = 0.0;
-                second[0][0] = 0.0;
-                accumulate_pair_rqcn_hessian_image_with_curvature(
-                    &mut hessian,
-                    &positions,
-                    i,
-                    j,
-                    t,
-                    gradient,
-                    second,
-                    dq_dr,
-                    &mut charge,
-                    dcn_dr,
-                    d2cn_dr,
-                )?;
+                chain.add_pair([i, j], rvec, weight, &pair_hessian.gradient, &pair_hessian.hessian);
             }
         }
     }
-    hessian.add_assign(&geometric.into_matrix())?;
-    Ok(hessian)
+    chain.finish_pairs(dq_dr, &mut charge, dcn_dr, d2cn_dr)
 }
 
 /// Frozen-density Cartesian Hessian of the PERIODIC D4 two-body dispersion —

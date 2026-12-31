@@ -89,7 +89,7 @@ use super::assembly_2np2::{
     FourthOrderFrozen, NuclearFrozenScalars, PAIRINGS, SLOT_PAIRS, UuBlock, VariationObjects,
     fourth_derivative_unrestricted,
 };
-use super::fourth_kernel::restricted_h_trilinear;
+use super::fourth_kernel::unrestricted_h_trilinear;
 use super::kernel_jet::{FockPGeometry, FrozenKernelJet};
 use super::perturbation::{
     MixedFieldGeometry, PerturbationId, Provenance, unit_pattern_coordinate,
@@ -151,9 +151,16 @@ pub(crate) fn analytic_fourth_derivatives_along_unrestricted(
     // cell, so this is unreachable through that route — but this function is
     // reachable on its own, and a refusal that depends on a caller is not a
     // refusal).
-    if quadruples.uses(|slot| matches!(slot, Slot::Strain(_)))
-    {
-        return Err(crate::response::quartic_force::strain_slot_refusal());
+    // v0.6.0 (plan A2): a STRAIN slot is carried on an open-shell CELL — its
+    // per-spin legs are `strain_response_uhf::strain_first_order_legs_unrestricted`
+    // and its pairs the seeded per-spin frozen-kernel Jet. A molecule has no
+    // strain (refused by the dispatcher), and the (strain, field) pairing
+    // cannot arise (a periodic field slot is refused).
+    let uses_strain = quadruples.uses(|slot| matches!(slot, Slot::Strain(_)));
+    if uses_strain && molecule.cell().is_none() {
+        return Err(GxtbError::InvalidInput(format!(
+            "{CALLER}: a strain slot requires a periodic input (a cell)"
+        )));
     }
     let uses_patterns = quadruples.uses(|slot| matches!(slot, Slot::Pattern(_)));
     let uses_fields = quadruples.uses(|slot| matches!(slot, Slot::Field(_)));
@@ -265,13 +272,31 @@ pub(crate) fn analytic_fourth_derivatives_along_unrestricted(
             },
         )?;
     }
+    // --- the strain legs per spin (CONV-VOIGT, plan A2) ---------------------
+    let mut strain_legs: [Vec<FirstOrderLeg>; 2] = [Vec::new(), Vec::new()];
+    let mut s_strain: Vec<Matrix> = Vec::new();
+    if uses_strain {
+        let (legs, overlaps, strain_status) =
+            super::strain_response_uhf::strain_first_order_legs_unrestricted(
+                calculator,
+                molecule,
+                scf,
+                &mut generated,
+                &system,
+                &response_system,
+                &options.solver,
+            )?;
+        strain_status.check(&format!("{CALLER}: strain legs"), &options.assembly)?;
+        leg_solves += 6;
+        status = status.and(strain_status);
+        strain_legs = legs;
+        s_strain = overlaps;
+    }
     let leg = |slot: Slot, spin: usize| -> Result<&FirstOrderLeg> {
         match slot {
             Slot::Pattern(index) => pattern_legs[spin].get(index),
             Slot::Field(axis) => field_legs[spin].get(axis),
-            // Unreachable: the dispatching entry point refuses a strain slot
-            // before the SCF (`quartic_force::strain_slot_refusal`).
-            Slot::Strain(_) => return Err(crate::response::quartic_force::strain_slot_refusal()),
+            Slot::Strain(voigt) => strain_legs[spin].get(voigt),
         }
         .ok_or_else(|| GxtbError::InvalidInput(format!("{CALLER}: no leg for {slot:?}")))
     };
@@ -364,7 +389,19 @@ pub(crate) fn analytic_fourth_derivatives_along_unrestricted(
                         "{CALLER}: the pair list is sorted pattern-first, got {:?}",
                         (i, j)
                     ))),
-                    // Unreachable: refused before the SCF.
+                    (Slot::Strain(_), Slot::Strain(_))
+                    | (Slot::Pattern(_), Slot::Strain(_))
+                    | (Slot::Strain(_), Slot::Pattern(_)) => {
+                        super::strain_response_uhf::frozen_pair_objects_unrestricted_seeded(
+                            &engine,
+                            &slot_direction(patterns, i),
+                            &slot_direction(patterns, j),
+                            densities_i,
+                            densities_j,
+                        )
+                    }
+                    // A (field, strain) pairing cannot be requested: a strain
+                    // slot needs a cell and a periodic field slot is refused.
                     (Slot::Strain(_), _) | (_, Slot::Strain(_)) => {
                         Err(crate::response::quartic_force::strain_slot_refusal())
                     }
@@ -555,14 +592,8 @@ pub(crate) fn analytic_fourth_derivatives_along_unrestricted(
     };
     let w_pattern = spin_summed_w(&pattern_legs)?;
     let w_field = spin_summed_w(&field_legs)?;
+    let w_strain = spin_summed_w(&strain_legs)?;
     let zero = Matrix::zeros(nao, nao);
-    // No strain tables: the OPEN-SHELL engine has no strain legs
-    // (`strain_response::strain_first_order_legs` is restricted-only), and a
-    // strain slot is refused before this point. Empty slices, so
-    // `SlotTables::w`/`s` answer `no W for Strain(..)` rather than reading an
-    // unrelated table.
-    let w_strain: [Matrix; 0] = [];
-    let s_strain: [Matrix; 0] = [];
     let tables = SlotTables {
         w_pattern: &w_pattern,
         w_field: &w_field,
@@ -595,16 +626,16 @@ pub(crate) fn analytic_fourth_derivatives_along_unrestricted(
                     return Ok(Slot::Field(axis));
                 }
             }
+            for (voigt, l) in strain_legs[spin].iter().enumerate() {
+                if std::ptr::eq(m, &l.density) {
+                    return Ok(Slot::Strain(voigt));
+                }
+            }
         }
         Err(GxtbError::InvalidInput(format!(
             "{CALLER}: the unrestricted 2n+2 assembly asked a kernel for a density that is \
              not one of the legs it was handed"
         )))
-    };
-    let total_of = |slot: Slot| -> Result<Matrix> {
-        let mut total = leg(slot, 0)?.density.clone();
-        total.add_assign(&leg(slot, 1)?.density)?;
-        Ok(total)
     };
     // One quadruple's value — the body of the former serial loop (its `g`/`h`
     // hoists are per quadruple). Independent quadruples over read-only
@@ -643,14 +674,23 @@ pub(crate) fn analytic_fourth_derivatives_along_unrestricted(
             )?;
             g_cache.insert(key, block);
         }
-        // h_σ = h[P^1_tot, P^2_tot, P^3_tot] (the charge family only, spin-free).
-        let h_block = restricted_h_trilinear(
+        // h_σ[P^1, P^2, P^3].
+        let spin_densities = |slot: Slot| -> Result<SpinDensities<'_>> {
+            Ok(SpinDensities {
+                alpha: &leg(slot, 0)?.density,
+                beta: &leg(slot, 1)?.density,
+            })
+        };
+        let h_blocks = unrestricted_h_trilinear(
             state,
             potential,
             scf,
-            &total_of(q[1])?,
-            &total_of(q[2])?,
-            &total_of(q[3])?,
+            base,
+            [
+                spin_densities(q[1])?,
+                spin_densities(q[2])?,
+                spin_densities(q[3])?,
+            ],
         )?;
         let h_key = (q[1], q[2], q[3]);
         let g_of = |spin: usize| {
@@ -670,8 +710,8 @@ pub(crate) fn analytic_fourth_derivatives_along_unrestricted(
                 })
             }
         };
-        let h_of = || {
-            let h_block = &h_block;
+        let h_of = |spin: usize| {
+            let h_block = &h_blocks[spin];
             let slot_of_density = &slot_of_density;
             move |x: &Matrix, y: &Matrix, z: &Matrix| -> Result<Matrix> {
                 let key = (
@@ -689,8 +729,8 @@ pub(crate) fn analytic_fourth_derivatives_along_unrestricted(
         };
         let mut g_alpha = g_of(0);
         let mut g_beta = g_of(1);
-        let mut h_alpha = h_of();
-        let mut h_beta = h_of();
+        let mut h_alpha = h_of(0);
+        let mut h_beta = h_of(1);
 
         let legs_alpha = [leg(q[0], 0)?, leg(q[1], 0)?, leg(q[2], 0)?, leg(q[3], 0)?];
         let legs_beta = [leg(q[0], 1)?, leg(q[1], 1)?, leg(q[2], 1)?, leg(q[3], 1)?];
@@ -767,6 +807,36 @@ pub(crate) fn analytic_fourth_derivatives_along_unrestricted(
     })
 }
 
+/// The open-shell frozen functional on `geometry` over per-spin densities,
+/// with its geometry-only factors on `stage` when given (see
+/// [`super::quartic_force::build_stage`]).
+fn spin_energy<
+    const GD: usize,
+    const GO: usize,
+    const GN: usize,
+    const D: usize,
+    const O: usize,
+    const N: usize,
+>(
+    context: &FrozenContext<'_>,
+    stage: Option<&super::quartic_force::Stage<GD, GO, GN>>,
+    geometry: &crate::jet::builder::SeededGeometry<crate::jet::Jet<D, O, N>>,
+    alpha: &super::strain_frozen::JetMat<crate::jet::Jet<D, O, N>>,
+    beta: &super::strain_frozen::JetMat<crate::jet::Jet<D, O, N>>,
+) -> Result<super::strain_frozen::FrozenEnergy<crate::jet::Jet<D, O, N>>> {
+    match stage {
+        None => context.on_seed_with_spin_densities(geometry, alpha, beta),
+        Some((factors, blocks)) => {
+            let total: super::strain_frozen::JetMat<crate::jet::Jet<D, O, N>> = alpha
+                .iter()
+                .zip(beta.iter())
+                .map(|(a, b)| a.iter().zip(b.iter()).map(|(&x, &y)| x + y).collect())
+                .collect();
+            context.on_seeds(factors, blocks, geometry, &total, Some((alpha, beta)))
+        }
+    }
+}
+
 /// The frozen scalars of one quadruple on an open shell — the closed-shell
 /// `quadruple_frozen` term for term (module docs of `quartic_force`), with
 /// the per-spin densities on the Jet variables and the energy-weighted
@@ -808,11 +878,17 @@ fn quadruple_frozen_unrestricted(
         ],
         4,
     )?)?;
-    let mut explicit = context
+    let polarized = !crate::diagnostics::flag("DIAG_QUARTIC_UNPOLARIZED");
+    let mut explicit = match super::quartic_force::polarization_patterns(patterns, q) {
+        // §12 PERF: four Cartesian slots — the polarization identity
+        // (`quartic_force::polarized_fourth`).
+        Some(patterns4) if polarized => super::quartic_force::polarized_fourth(context, &patterns4)?,
+        _ => context
         .on_seed(&geom4)?
         .total
         .derivative(&[1, 1, 1, 1])
-        .ok_or_else(|| missing("(1,1,1,1)"))?;
+        .ok_or_else(|| missing("(1,1,1,1)"))?,
+    };
     let alphas: Vec<[u8; 4]> = vec![[0, 1, 1, 1], [1, 0, 1, 1], [1, 1, 0, 1], [1, 1, 1, 0]];
     let weights: Vec<&Matrix> = q
         .iter()
@@ -823,6 +899,14 @@ fn quadruple_frozen_unrestricted(
         &weights,
         &MaterializeMask::<4>::exactly(alphas.clone())?,
     )?;
+
+    // §12 PERF: the geometry-only factors of every density-carrying
+    // evaluation on a Jet of the geometry order it reads (see
+    // `quartic_force::build_stage`).
+    let staged = !super::quartic_force::quartic_unstaged();
+    let mut slot_stage: Vec<(Slot, super::quartic_force::Stage<1, 1, 2>)> = Vec::with_capacity(4);
+    let mut pair_stage: Vec<((Slot, Slot), super::quartic_force::Stage<2, 2, 6>)> =
+        Vec::with_capacity(12);
 
     // (B) Σ_4 [Tr(F^{(abc)} P^d) − Tr(S^{(abc)} W^d)].
     for d in 0..4 {
@@ -836,11 +920,39 @@ fn quadruple_frozen_unrestricted(
             ],
             4,
         )?;
-        let geom = seed.seed_route_a::<4, 4, 70>(&dirs)?;
         let (pd_alpha, pd_beta) = leg_pair(d);
+        if let (Some(three), true) = (
+            super::quartic_force::polarization_triple(
+                patterns,
+                [q[others[0]], q[others[1]], q[others[2]]],
+            ),
+            polarized,
+        ) {
+            explicit += super::quartic_force::polarized_third(
+                context,
+                &three,
+                super::quartic_force::PolarizedDensity::Spin(pd_alpha, pd_beta),
+            )?;
+            explicit -= traces
+                .trace(d, &alphas[d])
+                .ok_or_else(|| missing("S^(abc) W^d trace"))?;
+            continue;
+        }
+        let geom = seed.seed_route_a::<4, 4, 70>(&dirs)?;
         let (alpha, beta) = context.spin_density_jets::<4, 4, 70>(&[(3, pd_alpha, pd_beta)])?;
-        explicit += context
-            .on_seed_with_spin_densities(&geom, &alpha, &beta)?
+        let stage = if staged {
+            Some(super::quartic_force::build_stage::<3, 3, 20>(
+                context,
+                vec![
+                    direction(q[others[0]]),
+                    direction(q[others[1]]),
+                    direction(q[others[2]]),
+                ],
+            )?)
+        } else {
+            None
+        };
+        explicit += spin_energy(context, stage.as_ref(), &geom, &alpha, &beta)?
             .total
             .derivative(&[1, 1, 1, 1])
             .ok_or_else(|| missing("(1,1,1,s)"))?;
@@ -871,7 +983,17 @@ fn quadruple_frozen_unrestricted(
             (3, pl_alpha, pl_beta),
             (4, &pair_kl.uu[0].density, &pair_kl.uu[1].density),
         ])?;
-        let energy = context.on_seed_with_spin_densities(&geom, &alpha, &beta)?;
+        let stage = if staged {
+            Some(super::quartic_force::stage_for(&mut pair_stage, (q[i], q[j]), || {
+                super::quartic_force::build_stage::<2, 2, 6>(
+                    context,
+                    vec![direction(q[i]), direction(q[j])],
+                )
+            })?)
+        } else {
+            None
+        };
+        let energy = spin_energy(context, stage, &geom, &alpha, &beta)?;
         explicit += energy
             .total
             .derivative(&[1, 1, 1, 1, 0])
@@ -896,23 +1018,35 @@ fn quadruple_frozen_unrestricted(
             (2, p1a, p1b),
             (3, p2a, p2b),
         ])?;
-        explicit += context
-            .on_seed_with_spin_densities(&geom, &alpha, &beta)?
+        let stage = if staged {
+            Some(super::quartic_force::stage_for(&mut slot_stage, q[a], || {
+                super::quartic_force::build_stage::<1, 1, 2>(context, vec![direction(q[a])])
+            })?)
+        } else {
+            None
+        };
+        explicit += spin_energy(context, stage, &geom, &alpha, &beta)?
             .total
             .derivative(&[1, 1, 1, 1])
             .ok_or_else(|| missing("(1,s,u,v)"))?;
+        let dirs3 = JetDirections::new(vec![direction(q[a]), field0(), field0()], 3)?;
+        let geom3 = seed.seed_route_a::<3, 3, 20>(&dirs3)?;
         for (x, y, z) in [(0usize, 1usize, 2usize), (0, 2, 1), (1, 2, 0)] {
             let (b, c, d) = (others[x], others[y], others[z]);
             let puu = &pairs[pair(b, c)?].uu;
             let (pd_alpha, pd_beta) = leg_pair(d);
-            let dirs3 = JetDirections::new(vec![direction(q[a]), field0(), field0()], 3)?;
-            let geom3 = seed.seed_route_a::<3, 3, 20>(&dirs3)?;
             let (alpha3, beta3) = context.spin_density_jets::<3, 3, 20>(&[
                 (1, &puu[0].density, &puu[1].density),
                 (2, pd_alpha, pd_beta),
             ])?;
-            explicit += context
-                .on_seed_with_spin_densities(&geom3, &alpha3, &beta3)?
+            let stage = if staged {
+                Some(super::quartic_force::stage_for(&mut slot_stage, q[a], || {
+                    super::quartic_force::build_stage::<1, 1, 2>(context, vec![direction(q[a])])
+                })?)
+            } else {
+                None
+            };
+            explicit += spin_energy(context, stage, &geom3, &alpha3, &beta3)?
                 .total
                 .derivative(&[1, 1, 1])
                 .ok_or_else(|| missing("(1,s,u) with P_UU"))?;
@@ -970,7 +1104,17 @@ fn quadruple_frozen_unrestricted(
             (3, pl_alpha, pl_beta),
             (4, pk_alpha, pk_beta),
         ])?;
-        let energy = context.on_seed_with_spin_densities(&geom, &alpha, &beta)?;
+        let stage = if staged {
+            Some(super::quartic_force::stage_for(&mut pair_stage, (q[*k], q[*l]), || {
+                super::quartic_force::build_stage::<2, 2, 6>(
+                    context,
+                    vec![direction(q[*k]), direction(q[*l])],
+                )
+            })?)
+        } else {
+            None
+        };
+        let energy = spin_energy(context, stage, &geom, &alpha, &beta)?;
         let mut value = energy
             .total
             .derivative(&[1, 1, 1, 0, 0])

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // This file is part of gxtb-rs.
-//! Orbital-field derivative of the variational restricted singlet RPA.
+//! Orbital-field derivative of the variational restricted singlet RPA and of
+//! its resonant (Tamm-Dancoff) block with the antisymmetric exchange.
 
 use super::{GroundResponse, centred_dipoles, faraday_lines, ground_response, transition_operator};
 use crate::error::{GxtbError, Result};
@@ -15,15 +16,15 @@ use crate::magnetic::mixed_pair::{kernel_charge_chain, metric_slot_charge_chain}
 use crate::magnetic::scf_complex::ComplexMatrix;
 use crate::magnetic::susceptibility::{AntiHermitianKernel, ExchangeSlots, ImaginarySector};
 use crate::matrix::Matrix;
-use crate::response::ResponseSolverConfig;
+use crate::response::{ResponseSolverConfig, TdMethod};
 use crate::scf::generalized_symmetric_eigen;
 
 pub(in crate::magnetic::mcd) mod unrestricted;
 
-struct ParityMatrices {
-    even: Matrix,
-    odd: Matrix,
-    field_mixing: [Matrix; 3],
+pub(in crate::magnetic) struct ParityMatrices {
+    pub(in crate::magnetic) even: Matrix,
+    pub(in crate::magnetic) odd: Matrix,
+    pub(in crate::magnetic) field_mixing: [Matrix; 3],
 }
 
 fn square_from_fn(n: usize, mut value: impl FnMut(usize, usize) -> f64) -> Matrix {
@@ -231,14 +232,14 @@ fn parity_matrices(
     })
 }
 
-struct RpaRoots {
-    energy: Vec<f64>,
+pub(in crate::magnetic) struct RpaRoots {
+    pub(in crate::magnetic) energy: Vec<f64>,
     position: Matrix,
     momentum: Matrix,
-    max_residual: f64,
+    pub(in crate::magnetic) max_residual: f64,
 }
 
-fn rpa_roots(even: &Matrix, odd: &Matrix) -> Result<RpaRoots> {
+pub(in crate::magnetic) fn rpa_roots(even: &Matrix, odd: &Matrix) -> Result<RpaRoots> {
     let n = even.nrows();
     let identity = Matrix::identity(n);
     let stiffness = generalized_symmetric_eigen(odd, &identity)?;
@@ -288,6 +289,7 @@ fn rpa_roots(even: &Matrix, odd: &Matrix) -> Result<RpaRoots> {
 pub(in crate::magnetic::mcd) fn spectrum(
     state: &mut GeneratedScfState,
     n_states: usize,
+    method: TdMethod,
     config: &ResponseSolverConfig,
 ) -> Result<McdSpectrum> {
     let mut ground = ground_response(state, config)?;
@@ -318,9 +320,17 @@ pub(in crate::magnetic::mcd) fn spectrum(
             }
         }
     }
-    let (states, rpa_residual) = rpa_bands(&parity, &electric, &derivatives, n_states)?;
+    let (states, rpa_residual) = bands(method, &parity, &electric, &derivatives, n_states)?;
+    let operator = match method {
+        TdMethod::Rpa => {
+            "RPA with the pair-midpoint London phase, both Fock-kernel parities and both frequency signs"
+        }
+        TdMethod::Tda => {
+            "TDA with the pair-midpoint London phase and both Fock-kernel parities of the finite-field Hamiltonian"
+        }
+    };
     ground.warnings.insert(0, format!(
-        "MODEL [mcd] restricted singlet RPA with the pair-midpoint London phase, both Fock-kernel parities and both frequency signs. {}. Coefficients are isotropic with field in Gaussian atomic units. [experimental]",
+        "MODEL [mcd] restricted singlet {operator}. {}. Coefficients are isotropic with field in Gaussian atomic units. [experimental]",
         MagneticModel::LondonPhasePlusTmag.declaration(),
     ));
     let converged = ground.converged && rpa_residual <= config.tolerance;
@@ -330,6 +340,56 @@ pub(in crate::magnetic::mcd) fn spectrum(
         max_residual: ground.max_residual.max(rpa_residual),
         warnings: ground.warnings,
     })
+}
+
+pub(in crate::magnetic) fn bands(
+    method: TdMethod,
+    parity: &ParityMatrices,
+    electric: &Matrix,
+    derivatives: &[Matrix; 3],
+    requested: usize,
+) -> Result<(Vec<McdState>, f64)> {
+    match method {
+        TdMethod::Rpa => rpa_bands(parity, electric, derivatives, requested),
+        TdMethod::Tda => Ok((
+            resonant_bands(parity, electric, derivatives, requested)?,
+            0.0,
+        )),
+    }
+}
+
+/// The Tamm-Dancoff block `A = (even + odd) / 2` of the variational RPA and
+/// its first field derivative, the antisymmetric part of the parity mixing.
+fn resonant_bands(
+    parity: &ParityMatrices,
+    electric: &Matrix,
+    derivatives: &[Matrix; 3],
+    requested: usize,
+) -> Result<Vec<McdState>> {
+    let mut resonant = parity.even.clone();
+    resonant.add_assign(&parity.odd)?;
+    let resonant = resonant.scaled(0.5);
+    let roots = generalized_symmetric_eigen(&resonant, &Matrix::identity(resonant.nrows()))?;
+    if roots.values[0] <= 0.0 {
+        return Err(GxtbError::InvalidInput(format!(
+            "MCD requires a stable TDA spectrum; lowest root {:.6e} hartree",
+            roots.values[0],
+        )));
+    }
+    let mut perturbations = Vec::with_capacity(3);
+    let mut moments_prime = Vec::with_capacity(3);
+    for (mixing, electric_prime) in parity.field_mixing.iter().zip(derivatives) {
+        let block = mixing.sub(&mixing.transpose())?.scaled(0.5);
+        perturbations.push(roots.vectors.transpose_mul(&block)?.mul(&roots.vectors)?);
+        moments_prime.push(electric_prime.mul(&roots.vectors)?);
+    }
+    Ok(faraday_lines(
+        &roots.values,
+        requested,
+        &electric.mul(&roots.vectors)?,
+        &moments_prime,
+        &perturbations,
+    ))
 }
 
 fn rpa_bands(

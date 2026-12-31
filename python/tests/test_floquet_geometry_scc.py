@@ -11,6 +11,7 @@ from typing import Any
 
 import numpy as np
 import pytest
+from _ase_native import in_atomic_units
 from gxtb_rs import (
     floquet_branch_overlap,
     floquet_geometry,
@@ -130,6 +131,8 @@ def test_periodic_scc_ase_matches_native() -> None:
     ase_result = GxTB(**SCF).get_floquet_scc(
         0.12, 0.0005, direction, atoms=atoms, **settings,
     )
+    assert ase_result["ase_units"]["rt_harmonics"] == "e angstrom"
+    ase_result = in_atomic_units(ase_result, result)
     assert result["converged"] and ase_result["converged"]
     np.testing.assert_allclose(ase_result["harmonics"], result["harmonics"], atol=1e-12, rtol=0)
     np.testing.assert_allclose(ase_result["rt_harmonics"], result["rt_harmonics"], atol=1e-12, rtol=0)

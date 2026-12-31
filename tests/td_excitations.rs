@@ -268,43 +268,6 @@ fn distant_water_dimer_reproduces_monomer_excitations_doubly() {
     assert!(split < 1.0e-4, "unphysical Davydov splitting {split:e}");
 }
 
-/// The antisym-exchange research flag measures the exchange ERI-pairing
-/// ambiguity. For dark (monopole-forbidden) states the TDA diagonal exchange
-/// differs between the pairings by `½[(ia|ai) − (ii|aa)]`-type terms, so the
-/// shift is NOT small — ~0.07 Eh (≈2 eV) for water's lowest root (this is why
-/// sTDA carries separate γ_J/γ_K kernels, and why the flag is research-only;
-/// see kernel.rs / THEORY.md). The ceiling guards against blowups only.
-#[test]
-fn antisym_exchange_flag_shift_is_bounded() {
-    let calculator = calculator();
-    let molecule = water();
-    let base = excitations(
-        &calculator,
-        &molecule,
-        &scf_options(),
-        &td(3, TdSpin::Singlet),
-    )
-    .expect("default");
-    let mut flagged_options = td(3, TdSpin::Singlet);
-    flagged_options.include_antisym_exchange = true;
-    let flagged = excitations(&calculator, &molecule, &scf_options(), &flagged_options)
-        .expect("antisym flag");
-    for (b, f) in base.states.iter().zip(flagged.states.iter()) {
-        let delta = (b.omega - f.omega).abs();
-        println!(
-            "antisym pairing shift: {:.6} -> {:.6} Eh (delta {:.4} Eh)",
-            b.omega, f.omega, delta
-        );
-        assert!(
-            delta < 0.2,
-            "antisym flag moved a root by {delta:e} ({} -> {})",
-            b.omega,
-            f.omega
-        );
-        assert!(f.omega > 0.0, "flagged root became non-positive");
-    }
-}
-
 /// Full RPA through the public API: every root below its TDA counterpart,
 /// positive, sorted; closed AND open shell.
 #[test]

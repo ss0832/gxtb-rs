@@ -80,6 +80,7 @@ from ._virtual_orbitals import (
     ionic_mcd_curie,
     ionic_parent_excitations,
     ionic_spin_orbit_excitations,
+    ionic_two_component_excitations,
     ionic_virtual_orbitals,
 )
 
@@ -152,11 +153,14 @@ __all__ = [
     "spin_susceptibility",
     "fermi_contact_couplings",
     "dynamic_polarizability",
+    "lanczos_spectrum",
+    "quantum_metric",
     "save_orbitals",
     "periodic_dc",
     "dc_stress",
     "hyper_raman",
     "analytic_quartic_force_constants",
+    "analytic_mixed_derivatives",
     "analytic_quartic_force_constants_tensor",
     "analytic_cubic_force_constants",
     "analytic_cubic_force_constants_along",
@@ -173,6 +177,7 @@ __all__ = [
     "projected_direct_nmr_shieldings",
     "magnon",
     "magnetizability",
+    "magnetizability_gradient",
     "hypermagnetizability",
     "cotton_mouton",
     "mcd",
@@ -200,6 +205,7 @@ __all__ = [
     "ionic_energy_hessian",
     "ionic_parent_excitations",
     "ionic_spin_orbit_excitations",
+    "ionic_two_component_excitations",
     "ionic_mcd_curie",
     "molecular_mcd_curie",
     "floquet_spectrum",
@@ -267,7 +273,7 @@ class ResultDict(dict):
     def __dir__(self):
         # So tab-completion and `dir()` show the data keys next to the dict
         # methods. `str` filter: a non-identifier key is not reachable as an
-        # attribute anyway, and offering it would be a lie.
+        # attribute anyway, and offering it would be incorrect.
         return sorted(set(super().__dir__()) | {k for k in self if isinstance(k, str)})
 
 
@@ -371,6 +377,9 @@ def single_point(
     scf_density_tol=None,
     scf_residual_tol=None,
     mixer=None,
+    keep_degenerate_state=False,
+    saddle_check=None,
+    descend_saddle=False,
     etemp=None,
     unrestricted=False,
     solvent=None,
@@ -473,6 +482,9 @@ def single_point(
         scf_density_tol=None if scf_density_tol is None else float(scf_density_tol),
         scf_residual_tol=None if scf_residual_tol is None else float(scf_residual_tol),
         mixer=None if mixer is None else str(mixer),
+        keep_degenerate_state=bool(keep_degenerate_state),
+        saddle_check=saddle_check,
+        descend_saddle=bool(descend_saddle),
         etemp=etemp,
         unrestricted=bool(unrestricted),
         solvent=None if solvent is None else str(solvent),
@@ -545,6 +557,7 @@ def periodic_single_point(
     mixer=None,
     etemp=None,
     pbc=None,
+    nn_model=None,
 ):
     """Periodic (BvK) g-xTB single point. ATOMIC UNITS.
 
@@ -566,11 +579,12 @@ def periodic_single_point(
         is a SLAB, ``[True, False, False]`` a CHAIN: every real-space
         lattice sum then images only the periodic axes (exact), while the
         electrostatics stays on the 3D Ewald sum over the vacuum-padded cell
-        and is GATED after the SCF -- a charged cell is refused, a cell with
-        a dipole along the vacuum direction is refused (the Yeh-Berkowitz
-        depolarization term ``2*pi*M_perp**2/V`` that the 3D sum lacks is
-        quoted), and a vacuum too thin for the replica-interaction bound to
-        fall under 1e-6 Eh/cell is refused with the vacuum that would do.
+        and is GATED after the SCF. A slab may have a dipole across it: its
+        electrostatics contains the term that removes the field between the
+        stacked copies. A charged cell is refused, a chain with a dipole
+        across it is refused, and a vacuum too thin for the
+        replica-interaction bound to fall under 1e-6 Eh/cell is refused with
+        the vacuum that would do.
         ``[False, False, False]`` is refused here: that is a molecule, use
         ``single_point``. With ``kpoints``, the divisions along non-periodic
         axes must be 1. ``stress`` for a slab/chain is the affine-strain
@@ -581,7 +595,9 @@ def periodic_single_point(
     charge : int
         Total charge of the cell.
     uhf : int
-        Unpaired electrons (Γ-point only; k-point runs are closed-shell).
+        Unpaired electrons per primitive cell. With ``kpoints`` each spin
+        channel fills the mesh up to its own Fermi level, and the moments of
+        all cells are parallel.
     params : str or None
         External parameter directory or TSV file. When omitted, use
         GXTB_PARAMS if set, otherwise use the compiled standard tables.
@@ -601,6 +617,10 @@ def periodic_single_point(
     strain_step : float
         Strain step for the finite-difference stress FALLBACK (used only for
         open-shell partial-exchange cells); ignored on the analytic path.
+    nn_model : str or None
+        NN-xTB checkpoint. Energy, forces and stress are then those of the
+        NN-xTB energy: the parameter shifts move with the atoms and the cell.
+        The forces need a closed-shell cell.
 
     Returns
     -------
@@ -610,11 +630,18 @@ def periodic_single_point(
         'free_energy' / 'free_energy_per_cell' : Mermin A = E - T*S_el
         'electronic_entropy' : float, Hartree
         'cells'            : int, replica count (1 without kpoints)
+        'nn_force_correction_max' : float, the largest gradient component the
+                             moving NN shifts add (Hartree/Bohr), or None
         'forces'           : (N', 3) ndarray in Hartree/Bohr (−dE/dR), or None
         'stress'           : (3, 3) ndarray in Hartree/Bohr**3, or None
         'charges'          : (N',) ndarray in e, or None
         'cell'             : (3, 3) ndarray, the actual cell in Bohr
         'pbc'              : list[bool], the per-axis periodicity computed
+        'vacuum_potential_step' : float (Hartree/e) or None, for a slab the
+                             electrostatic potential beyond its far face
+                             (along the vacuum lattice vector) minus that
+                             beyond the near one: the difference of the work
+                             functions of the two faces
         'energy_breakdown' : dict[str, float], Hartree
     """
     numbers = np.ascontiguousarray(numbers, dtype=np.int64)
@@ -640,6 +667,7 @@ def periodic_single_point(
         mixer=None if mixer is None else str(mixer),
         etemp=etemp,
         pbc=pbc_arg,
+        nn_model=None if nn_model is None else str(nn_model),
     )
     grad = result["gradient"]
     stress_tensor = result["stress"]
@@ -648,12 +676,14 @@ def periodic_single_point(
         "energy": float(result["energy"]),
         "energy_per_cell": float(result["energy_per_cell"]),
         "pbc": [bool(flag) for flag in result["pbc"]],
+        "vacuum_potential_step": result["vacuum_potential_step"],
         # Mermin free energies, per supercell and per primitive cell; the ASE
         # wrapper reports the per-cell one as `free_energy`.
         "free_energy": float(result["free_energy"]),
         "free_energy_per_cell": float(result["free_energy_per_cell"]),
         "electronic_entropy": float(result["electronic_entropy"]),
         "cells": int(result["cells"]),
+        "nn_force_correction_max": result["nn_force_correction_max"],
         "forces": None if grad is None else -np.asarray(grad, dtype=float),
         "stress": None
         if stress_tensor is None
@@ -678,6 +708,9 @@ def hessian(
     scf_density_tol=None,
     scf_residual_tol=None,
     mixer=None,
+    keep_degenerate_state=False,
+    saddle_check=None,
+    descend_saddle=False,
     etemp=None,
     solvent=None,
     solvent_params=None,
@@ -722,6 +755,9 @@ def hessian(
         scf_density_tol=None if scf_density_tol is None else float(scf_density_tol),
         scf_residual_tol=None if scf_residual_tol is None else float(scf_residual_tol),
         mixer=None if mixer is None else str(mixer),
+        keep_degenerate_state=bool(keep_degenerate_state),
+        saddle_check=saddle_check,
+        descend_saddle=bool(descend_saddle),
         etemp=etemp,
         cpcmx=cpcmx,
         cpcmx_mode=cpcmx_mode,
@@ -815,34 +851,67 @@ def excitations(
     scf_density_tol=None,
     scf_residual_tol=None,
     mixer=None,
+    keep_degenerate_state=False,
+    saddle_check=None,
+    descend_saddle=False,
     etemp=None,
     solvent=None,
     solvent_params=None,
+    kpoints=None,
+    cpcmx=None,
+    cpcmx_mode=None,
+    nn_model=None,
+    time_odd_exchange=False,
+    diffuse=False,
+    memory_limit_mib=None,
+    excitation_shifts=None,
 ):
     """TD-g-xTB excited states (adiabatic linear response; TDA or full RPA).
 
     positions are in BOHR; energies in HARTREE (an ``energies_ev`` array is
     included for convenience). Closed-shell references give spin-adapted
     singlets (default) or triplets (``triplets=True``); open-shell (uhf > 0)
-    references give M_s-conserving UHF-TDA states.     ``gradient_state`` (1-based)
+    references give M_s-conserving UHF states. ``gradient_state`` (1-based)
     additionally computes the ANALYTIC excited-state gradient of that state
-    (singlet TDA/RPA only). ``hessian_state`` (1-based) additionally computes
-    the ANALYTIC excited-state Hessian d2E/dR2 with Eckart-projected
-    excited-state frequencies. In scope (closed shell): singlet AND triplet,
-    TDA AND RPA/Casida, lowest root; singlet higher roots on both TDA and RPA.
-    Molecular unrestricted TDA and RPA support isolated roots. The lowest
-    restricted TDA doublet has a Cartesian Hessian when one quadratic branch
-    stays lowest for all displacements. Other unresolved manifolds, restricted
-    triplet higher roots and periodic Hessians raise an error. NOTE: g-xTB
-    is ground-state parameterized — treat absolute excitation energies as
-    qualitative.
+    and ``hessian_state`` (1-based) its ANALYTIC Hessian d2E/dR2 with
+    projected excited-state frequencies. Both take every isolated singlet,
+    triplet and open-shell root, TDA and RPA, of a molecule or a cell. The
+    lowest restricted TDA doublet has a Cartesian Hessian when one quadratic
+    branch stays lowest for all displacements. Other unresolved manifolds
+    raise an error. NOTE: g-xTB is ground-state parameterized — treat absolute
+    excitation energies as qualitative.
 
     ``cell`` (a (3, 3) lattice in BOHR) switches to the periodic Γ-BvK TD:
     the excitation energies are physical but intensities use the VELOCITY
     gauge only (``oscillator_strengths_velocity``) — the length-gauge
     transition dipoles / ``oscillator_strengths`` are zero because the
-    position operator is ill-defined under PBC, and ``gradient_state`` /
-    ``efield`` are rejected for cells.
+    position operator is ill-defined under PBC, and ``efield`` is rejected for
+    cells. ``kpoints=(n1, n2, n3)`` gives the states of the Born-von Karman
+    supercell. Its gradient and Hessian then cover all supercell atoms, the
+    primitive cell's repeated with the ``a1`` translation slowest.
+
+    ``nn_model`` (a GXNN checkpoint path) takes the excitations of the NN-xTB
+    functional. ``gradient_state`` and ``hessian_state`` are refused with it.
+
+    ``time_odd_exchange=True`` keeps the whole electron-hole attraction: the
+    exchange then acts on the antisymmetric part of the transition density
+    too, and TDA no longer holds one half of the attraction. TDA and RPA,
+    closed and open shells. ``gradient_state`` and ``hessian_state``
+    are refused with it. The energies have not been compared with reference
+    data and are likely wrong; every call warns so.
+
+    ``diffuse=True`` adds diffuse functions to the space of the excited
+    electron, without two-electron integrals and with the ground state of
+    g-xTB. Isolated closed-shell molecules of H, C, N and O in the gas phase;
+    energies and length-gauge strengths of singlets and triplets, TDA and RPA.
+    ``memory_limit_mib`` bounds its matrices. ``excitation_shifts`` is a dict
+    with any of the lists 'particle', 'hole', 'singlet' and 'triplet' (one
+    number per parent shell) and 'added' (one per added shell), in hartree: it
+    moves the levels and the interaction of the excitations and leaves the
+    ground state as it is. ``gradient_state`` works too, except with
+    ``excitation_shifts`` or ``nn_model`` and for a degenerate state.
+    ``hessian_state`` is refused. These results are likely wrong, with ``nn_model`` too;
+    every call warns so. See docs/diffuse-response.md.
 
     Returns
     -------
@@ -862,6 +931,14 @@ def excitations(
                              'frequencies_cm' (3N,), 'projected_cm',
                              'converged', 'max_residual'}
                              in Hartree/Bohr**2 and cm^-1
+
+    With ``diffuse=True`` 'oscillator_strengths_velocity' and
+    'excited_hessian' are None, the channel 'added' marks a 'dominant'
+    entry whose 'to' counts the added orbitals, and these keys come on top:
+    'added_fraction' (n,), the part of the excitation in the added functions;
+    'parent_shells' and 'added_shells', (atom, angular momentum) in the order
+    of the shifts; 'shift_derivatives', a dict of (n, shells) ndarrays with the
+    derivatives of the energies; 'added_functions' and 'dropped_functions'.
     """
     n_states = _positive_index(n_states, "n_states")
     if gradient_state is not None:
@@ -894,10 +971,28 @@ def excitations(
         scf_density_tol=None if scf_density_tol is None else float(scf_density_tol),
         scf_residual_tol=None if scf_residual_tol is None else float(scf_residual_tol),
         mixer=None if mixer is None else str(mixer),
+        keep_degenerate_state=bool(keep_degenerate_state),
+        saddle_check=saddle_check,
+        descend_saddle=bool(descend_saddle),
         etemp=etemp,
         solvent=None if solvent is None else str(solvent),
         solvent_params=(
             None if solvent_params is None else str(solvent_params)
+        ),
+        cpcmx=None if cpcmx is None else str(cpcmx),
+        cpcmx_mode=None if cpcmx_mode is None else str(cpcmx_mode),
+        kpoints=None if kpoints is None else [int(n) for n in kpoints],
+        nn_model=None if nn_model is None else str(nn_model),
+        time_odd_exchange=bool(time_odd_exchange),
+        diffuse=bool(diffuse),
+        memory_limit_mib=None if memory_limit_mib is None else int(memory_limit_mib),
+        excitation_shifts=(
+            None
+            if excitation_shifts is None
+            else {
+                str(name): [float(value) for value in values]
+                for name, values in dict(excitation_shifts).items()
+            }
         ),
     )
     excited_gradient = result["excited_gradient"]
@@ -910,6 +1005,36 @@ def excitations(
             "total_gradient": np.asarray(excited_gradient["total_gradient"], dtype=float),
             "z_residual": float(excited_gradient["z_residual"]),
         }
+    if diffuse:
+        return _with_report({
+            "energies": np.asarray(result["energies"], dtype=float),
+            "energies_ev": np.asarray(result["energies_ev"], dtype=float),
+            "oscillator_strengths": np.asarray(result["oscillator_strengths"], dtype=float),
+            "oscillator_strengths_velocity": None,
+            "transition_dipoles": np.asarray(result["transition_dipoles"], dtype=float),
+            "dominant": [
+                [dict(entry) for entry in state_entries] for state_entries in result["dominant"]
+            ],
+            "method": result["method"],
+            "spin": result["spin"],
+            "unrestricted": False,
+            "time_odd_exchange": bool(result["time_odd_exchange"]),
+            "n_occupied": int(result["n_occupied"]),
+            "n_virtual": int(result["n_virtual"]),
+            "n_occupied_beta": None,
+            "n_virtual_beta": None,
+            "excited_gradient": excited_gradient,
+            "excited_hessian": None,
+            "added_fraction": np.asarray(result["added_fraction"], dtype=float),
+            "added_functions": int(result["added_functions"]),
+            "dropped_functions": int(result["dropped_functions"]),
+            "parent_shells": [tuple(shell) for shell in result["parent_shells"]],
+            "added_shells": [tuple(shell) for shell in result["added_shells"]],
+            "shift_derivatives": {
+                name: np.asarray(values, dtype=float)
+                for name, values in result["shift_derivatives"].items()
+            },
+        }, result)
     excited_hessian = result["excited_hessian"]
     if excited_hessian is not None:
         excited_hessian = {
@@ -936,6 +1061,7 @@ def excitations(
         "method": result["method"],
         "spin": result["spin"],
         "unrestricted": bool(result["unrestricted"]),
+        "time_odd_exchange": bool(result["time_odd_exchange"]),
         "n_occupied": int(result["n_occupied"]),
         "n_virtual": int(result["n_virtual"]),
         "n_occupied_beta": result["n_occupied_beta"],
@@ -954,6 +1080,20 @@ def gks(numbers, positions, **kwargs):
     With etemp in kelvin, the derivatives are of the fixed-number electronic
     free energy. Set spin_weights=True to project the determinant or the
     fixed-number Fermi sector onto total-spin multiplets.
+
+    stress=True adds the analytic stress of a cell in Hartree/bohr^3. A
+    molecule reports its dipole moment, and its Hessian brings
+    frequencies_cm, ir_intensities (km/mol), polarizability (bohr^3) and the
+    atomic polar tensors apt (3N, 3). The Hessian of a cell brings
+    frequencies_cm. masses (amu) act on the modes only.
+
+    follow_instabilities=True diagonalizes the second variation of the
+    converged spinor and follows a negative direction to a lower stationary
+    point. The result then has lowest_curvature and instabilities_followed.
+    solvent selects ALPB and cpcmx / cpcmx_mode selects CPCM-X. With the
+    post-SCF mode the dipole moment comes with the gradient, and the restoring
+    part of the Hessian is the analytic Hessian of the self-consistent model
+    differentiated in the strength of the free energy.
     """
     return _feature_call("gks", numbers, positions, **kwargs)
 
@@ -970,37 +1110,53 @@ def gks_orbital_magnetization(numbers, positions, cell, **kwargs):
 
 
 def roks(numbers, positions, **kwargs):
-    """The ROKS reference of an open-shell molecule and its ANALYTIC nuclear
-    gradient (theory sections 31.2, 31.2a, 31.9; MRSF the ROKS reference and its gradient).
+    """The ROKS reference of an open-shell molecule or cell and its ANALYTIC
+    nuclear derivatives (theory sections 31.2, 31.2a, 31.2b, 31.9, 31.10).
 
     positions in BOHR; energies in HARTREE; gradient in Hartree/Bohr.
     ``uhf`` is the number of unpaired electrons (>= 1; default 2, the
-    triplet). ``etemp`` selects the restricted Mermin functional (the energy
-    is then the free energy). The gas phase, ALPB and NN shifts carry the
-    gradient; CPCM-X is a typed refusal for it, and a periodic cell is not on
-    this entry point. Keywords: charge, uhf, params, tolerance (the orbital
-    gradient threshold, default 1e-9), the scf_* / mixer / etemp overrides,
-    solvent / solvent_params, and hessian (True adds the ANALYTIC ROKS
-    Hessian, theory section 31.10: molecules, integer occupations, gas phase).
+    triplet) of the molecule or of the primitive cell. ``etemp`` selects the
+    restricted Mermin functional (the energy is then the free energy).
+    Keywords: charge, uhf, params, tolerance (the orbital gradient threshold,
+    default 1e-9), the scf_* / mixer / etemp overrides, and
+
+    * hessian: True adds the ANALYTIC Hessian and the harmonic frequencies,
+      and for a molecule the IR intensities, the static polarizability and
+      the atomic polar tensors. masses (amu) act on the modes only;
+    * efield, solvent / solvent_params (ALPB), cpcmx / cpcmx_mode (CPCM-X):
+      molecules only. In the post-SCF mode the restoring part of the Hessian
+      is the analytic one of the self-consistent model differentiated in the
+      strength of the free energy;
+    * cell (bohr rows), pbc, kpoints: a reference on the full Gamma-centered
+      mesh, normalized per primitive cell. stress=True adds the analytic
+      stress, and the Hessian is that of cell-periodic displacements;
+    * nn_model: a checkpoint. The gradient follows its parameter shifts. The
+      Hessian, the stress and cells are refused with it.
 
     Returns a dict with 'energy' (total), 'energy_electronic',
-    'uhf_energy_electronic', 'gradient' (N, 3), 'n_closed', 'n_open',
-    'cycles', 'converged', 'gradient_max', 'multiplier_asymmetry', and
-    'hessian' (None, or {'hessian' (3N, 3N) Eh/bohr^2 as computed, 'frozen',
-    'asymmetry', 'max_residual'}).
+    'uhf_energy_electronic', 'uhf_converged', 'entropy_term',
+    'gradient' (N, 3), 'n_closed', 'n_open', 'cycles', 'converged',
+    'max_residual', 'warnings', 'gradient_max', 'multiplier_asymmetry',
+    and 'hessian' (None, or {'hessian' (3N, 3N) Eh/bohr^2 as computed,
+    'frozen' (None for a cell), 'asymmetry', 'max_residual'}). A molecule
+    adds 'dipole'; a Hessian adds 'frequencies_cm' and for a molecule
+    'ir_intensities', 'polarizability' and 'apt'; a cell adds 'kpoint_grid',
+    'bvk_replicas', 'translation_residual', 'energy_normalization' and
+    'stress' when requested; a model adds 'nn_gradient_correction_max'.
     """
     result = _feature_call("roks", numbers, positions, **kwargs)
     result["gradient"] = _as_array(result["gradient"])
     hessian = result.get("hessian")
     if hessian is not None:
         hessian["hessian"] = _as_array(hessian["hessian"])
-        hessian["frozen"] = _as_array(hessian["frozen"])
+        if hessian["frozen"] is not None:
+            hessian["frozen"] = _as_array(hessian["frozen"])
     return result
 
 
 def mrsf(numbers, positions, **kwargs):
     """MRSF-TDA (mixed-reference spin-flip TDA) from the M_s = 1 ROKS triplet
-    (theory section 31; MRSF-TDA, MRSF transition dipoles, the MRSF gradient, the ROKS/MRSF Hessians). Molecules only.
+    (theory section 31; MRSF-TDA, MRSF transition dipoles, the MRSF gradient, the ROKS/MRSF Hessians).
 
     ``uhf=0`` (the default) takes a SINGLET input -- a closed-shell molecule,
     or an open-shell singlet -- and runs it on the ROKS TRIPLET of the same
@@ -1017,7 +1173,9 @@ def mrsf(numbers, positions, **kwargs):
     "ci", the union-space CI coupling), gradient_state (None, or "S<k>" /
     "T<k>", 0-based within the channel: S0 is the lowest singlet),
     hessian_state (None, or a state label: its analytic Hessian, theory
-    section 31.10) and tolerance (the Davidson residual).
+    section 31.10), tolerance (the Davidson residual), the scf_* / mixer
+    overrides, efield, solvent / solvent_params (ALPB), cpcmx / cpcmx_mode
+    (CPCM-X), and cell with pbc for the states of a cell at Gamma.
 
     Returns a dict with 'channel', 'root', 'omega' / 'omega_ev' /
     'energy_electronic' / 'spin_squared' /
@@ -1032,9 +1190,9 @@ def mrsf(numbers, positions, **kwargs):
     'excitation_hessian', 'gradient' (N, 3), 'asymmetry', 'gap',
     'amplitude_residual', 'omega_gradient_mismatch',
     'reference_route_mismatch', 'kernel_frame_mismatch', 'warnings'}).
-    Cells, divide and conquer, etemp > 0 and quintets are typed refusals; the
-    gradient and the Hessian also refuse solvation and NN shifts, and the
-    Hessian a root within 1e-6 Eh of another root of its channel.
+    A k mesh (use a supercell), divide and conquer, etemp > 0, NN shifts and
+    quintets are typed refusals. The Hessian also refuses a root within
+    1e-6 Eh of another root of its channel.
     """
     result = _feature_call("mrsf", numbers, positions, **kwargs)
     for key in (
@@ -1153,23 +1311,35 @@ def td_ecd(
     scf_density_tol=None,
     scf_residual_tol=None,
     mixer=None,
+    keep_degenerate_state=False,
+    saddle_check=None,
+    descend_saddle=False,
     etemp=None,
     solvent=None,
     solvent_params=None,
+    cpcmx=None,
+    cpcmx_mode=None,
+    nn_model=None,
+    time_odd_exchange=False,
 ):
     """ECD rotatory strengths of the TD excited states, in BOTH gauges.
 
     ``R = Im(<0|mu|n>.<n|m|0>)`` with ``mu = -r`` and ``m = -L/2c``, referred
     to ONE global gauge origin (``origin``, in BOHR, default the coordinate
-    origin). Positions are in BOHR. MOLECULAR ONLY: a periodic input is a
-    typed refusal (PBC orbital magnetization), because the length-gauge position operator is
-    ``i d/dk`` under PBC.
+    origin). Positions are in BOHR. Molecules only: a crystal has no such
+    origin. ``td_ecd_giao`` with ``cell`` and ``kpoints`` serves it.
 
     ``rotatory_velocity*`` is INDEPENDENT of ``origin``; ``rotatory_length*``
     is not, and shifts by ``+(1/2c) d.(e x w)`` for a shift ``e``. The
     ``gauge_ratio`` column (velocity/length) is a BASIS diagnostic --
     the two gauges agree only in a complete basis -- and is
     ``[experimental]``, never a gate.
+
+    ``nn_model`` (a GXNN checkpoint path) takes the states of the NN-xTB
+    functional.
+
+    ``time_odd_exchange=True`` takes the states of :func:`excitations` with
+    the same option.
 
     Returns
     -------
@@ -1207,11 +1377,18 @@ def td_ecd(
         scf_density_tol=None if scf_density_tol is None else float(scf_density_tol),
         scf_residual_tol=None if scf_residual_tol is None else float(scf_residual_tol),
         mixer=None if mixer is None else str(mixer),
+        keep_degenerate_state=bool(keep_degenerate_state),
+        saddle_check=saddle_check,
+        descend_saddle=bool(descend_saddle),
         etemp=etemp,
         solvent=None if solvent is None else str(solvent),
         solvent_params=(
             None if solvent_params is None else str(solvent_params)
         ),
+        cpcmx=None if cpcmx is None else str(cpcmx),
+        cpcmx_mode=None if cpcmx_mode is None else str(cpcmx_mode),
+        nn_model=None if nn_model is None else str(nn_model),
+        time_odd_exchange=bool(time_odd_exchange),
     )
     out = {
         "omega": np.asarray(result["omega"], dtype=np.float64),
@@ -1234,6 +1411,7 @@ def td_ecd(
         "method": result["method"],
         "spin": result["spin"],
         "unrestricted": bool(result["unrestricted"]),
+        "time_odd_exchange": bool(result["time_odd_exchange"]),
         "excitation_space_dim": int(result["excitation_space_dim"]),
         "manifold_complete": bool(result["manifold_complete"]),
         "sum_rotatory_length": float(result["sum_rotatory_length"]),
@@ -1255,6 +1433,9 @@ def polarizability(
     scf_density_tol=None,
     scf_residual_tol=None,
     mixer=None,
+    keep_degenerate_state=False,
+    saddle_check=None,
+    descend_saddle=False,
     etemp=None,
     solvent=None,
     solvent_params=None,
@@ -1267,6 +1448,10 @@ def polarizability(
     magnetic_field=None,
     cpcmx=None,
     cpcmx_mode=None,
+    nn_model=None,
+    *,
+    diffuse=False,
+    memory_limit_mib=None,
 ):
     """Static dipole polarizability via CPHF/UCPHF linear response.
 
@@ -1277,6 +1462,16 @@ def polarizability(
     atomic units selects the complex finite-field SCF reference.
     Static post-SCF CPCM-X includes the restoring response for real collinear
     references with integer or thermal occupations.
+
+    ``diffuse=True`` takes the response from added diffuse functions, without
+    two-electron integrals, on the unchanged g-xTB ground state (isolated
+    closed-shell molecules of H, C, N and O in the gas phase). The result then
+    also has 'added_functions' and 'dropped_functions'. ``memory_limit_mib``
+    bounds its matrices; the default is the memory that the system reports as
+    available. See docs/diffuse-response.md.
+
+    ``nn_model`` (a GXNN checkpoint path) takes the response of the NN-xTB
+    functional.
 
     The six ``response_*`` keywords are the design §2.2 solver controls -- cap
     (500), CG stop ``tolerance`` (1e-10), ``accept_residual`` (1e-6, the
@@ -1310,6 +1505,9 @@ def polarizability(
         scf_density_tol=None if scf_density_tol is None else float(scf_density_tol),
         scf_residual_tol=None if scf_residual_tol is None else float(scf_residual_tol),
         mixer=None if mixer is None else str(mixer),
+        keep_degenerate_state=bool(keep_degenerate_state),
+        saddle_check=saddle_check,
+        descend_saddle=bool(descend_saddle),
         etemp=etemp,
         solvent=None if solvent is None else str(solvent),
         solvent_params=(
@@ -1317,6 +1515,8 @@ def polarizability(
         ),
         cpcmx=None if cpcmx is None else str(cpcmx),
         cpcmx_mode=None if cpcmx_mode is None else str(cpcmx_mode),
+        diffuse=bool(diffuse),
+        memory_limit_mib=None if memory_limit_mib is None else int(memory_limit_mib),
         response_max_iterations=(
             None if response_max_iterations is None else int(response_max_iterations)
         ),
@@ -1339,14 +1539,16 @@ def polarizability(
             if response_preconditioner_floor is None
             else float(response_preconditioner_floor)
         ),
+        nn_model=None if nn_model is None else str(nn_model),
     )
-    return _with_report(
-        {
-            "tensor": np.asarray(result["tensor"], dtype=float),
-            "isotropic": float(result["isotropic"]),
-        },
-        result,
-    )
+    out = {
+        "tensor": np.asarray(result["tensor"], dtype=float),
+        "isotropic": float(result["isotropic"]),
+    }
+    if diffuse:
+        out["added_functions"] = result["added_functions"]
+        out["dropped_functions"] = result["dropped_functions"]
+    return _with_report(out, result)
 
 
 def frequencies(
@@ -1363,6 +1565,9 @@ def frequencies(
     scf_density_tol=None,
     scf_residual_tol=None,
     mixer=None,
+    keep_degenerate_state=False,
+    saddle_check=None,
+    descend_saddle=False,
     etemp=None,
     solvent=None,
     solvent_params=None,
@@ -1371,6 +1576,7 @@ def frequencies(
     cell=None,
     pbc=None,
     masses=None,
+    nn_model=None,
 ):
     """Harmonic vibrational frequencies in cm^-1 (mass-weighted diagonalization
     of the Hessian; ``method`` selects 'numerical' or 'analytic' exactly as in
@@ -1397,6 +1603,7 @@ def frequencies(
         cell=None if cell is None else np.ascontiguousarray(cell, dtype=np.float64),
         pbc=pbc,
         masses=masses,
+        nn_model=nn_model,
         charge=int(charge),
         uhf=int(uhf),
         params=parameter_argument(params),
@@ -1408,6 +1615,9 @@ def frequencies(
         scf_density_tol=None if scf_density_tol is None else float(scf_density_tol),
         scf_residual_tol=None if scf_residual_tol is None else float(scf_residual_tol),
         mixer=None if mixer is None else str(mixer),
+        keep_degenerate_state=bool(keep_degenerate_state),
+        saddle_check=saddle_check,
+        descend_saddle=bool(descend_saddle),
         etemp=etemp,
         cpcmx=cpcmx,
         cpcmx_mode=cpcmx_mode,
@@ -1436,17 +1646,25 @@ def vibrational_spectra(
     scf_density_tol=None,
     scf_residual_tol=None,
     mixer=None,
+    keep_degenerate_state=False,
+    saddle_check=None,
+    descend_saddle=False,
     etemp=None,
     solvent=None,
     solvent_params=None,
     masses=None,
     *,
+    nn_model=None,
     response_max_iterations=None,
     response_tolerance=None,
     response_accept_residual=None,
     response_divergence_factor=None,
     response_min_denominator=None,
     response_preconditioner_floor=None,
+    cpcmx=None,
+    cpcmx_mode=None,
+    diffuse=False,
+    memory_limit_mib=None,
 ):
     """Harmonic normal modes with IR intensities and/or Raman activities.
 
@@ -1463,6 +1681,17 @@ def vibrational_spectra(
     Integer-occupation gas-phase open shells use 3N+3 coupled solves.
     When the geometry-difference route applies, ``step_bohr`` sets its
     displacement and ``warnings`` records the reason.
+
+    ``diffuse=True`` takes dalpha/dR from a response with added diffuse
+    functions, without two-electron integrals; the modes and the IR
+    intensities do not change. It needs ``raman=True`` and an isolated
+    closed-shell molecule of H, C, N and O in the gas phase.
+    ``memory_limit_mib`` bounds its matrices. See docs/diffuse-response.md.
+
+    ``nn_model`` (a GXNN checkpoint path) puts everything on the NN-xTB
+    energy: its analytic Hessian, and dmu/dR and dalpha/dR as differences over
+    geometries displaced by ``step_bohr``, the parameter shifts predicted again
+    at each. Closed shell, gas phase, no field.
 
     Returns
     -------
@@ -1503,6 +1732,7 @@ def vibrational_spectra(
         numbers,
         positions,
         masses=masses,
+        nn_model=None if nn_model is None else str(nn_model),
         charge=int(charge),
         uhf=int(uhf),
         params=parameter_argument(params),
@@ -1523,11 +1753,18 @@ def vibrational_spectra(
         scf_density_tol=None if scf_density_tol is None else float(scf_density_tol),
         scf_residual_tol=None if scf_residual_tol is None else float(scf_residual_tol),
         mixer=None if mixer is None else str(mixer),
+        keep_degenerate_state=bool(keep_degenerate_state),
+        saddle_check=saddle_check,
+        descend_saddle=bool(descend_saddle),
         etemp=etemp,
         solvent=None if solvent is None else str(solvent),
         solvent_params=(
             None if solvent_params is None else str(solvent_params)
         ),
+        cpcmx=None if cpcmx is None else str(cpcmx),
+        cpcmx_mode=None if cpcmx_mode is None else str(cpcmx_mode),
+        diffuse=bool(diffuse),
+        memory_limit_mib=None if memory_limit_mib is None else int(memory_limit_mib),
     )
     return _with_report(
         {
@@ -1579,13 +1816,16 @@ def hyperpolarizability(numbers, positions, **kwargs):
     The undamped static post-SCF CPCM-X route uses analytic Taylor derivatives
     of the restoring free energy for real collinear references with integer
     or thermal occupations.
-    Finite frequencies and damping require a time-dependent restoring model.
+    A finite frequency or damping selects the derivative of the time-averaged
+    restoring free energy.
     ``field_step`` is still validated and 'route' is still reported, because
     both are part of the contract. Keywords: charge, uhf, params, field_step,
     efield, nn_model, the scf_* / mixer / etemp overrides, solvent /
     solvent_params and cpcmx / cpcmx_mode. ``nn_model`` is EXACT here: beta is a pure field
     derivative and the NN parameter shifts do not depend on the field, so
-    d(shift)/dF = 0.
+    d(shift)/dF = 0. ``time_odd_exchange=True`` adds the time-odd exchange
+    kernel (A-B) = Delta + K^- (undamped, zero electronic temperature, off by
+    default); the static process then uses the dynamic driver.
 
     Returns a dict with 'tensor' (3, 3, 3), 'max_abs', 'vector_z',
     'permutation_asymmetry' (beta is exactly index-symmetric, so this IS the
@@ -1632,10 +1872,14 @@ def second_hyperpolarizability(numbers, positions, **kwargs):
     The undamped static post-SCF CPCM-X route adds analytic Taylor derivatives
     of the restoring free energy for real collinear references, including
     thermal occupations at fixed spin particle numbers.
-    Finite frequencies and damping require a time-dependent restoring model.
+    A finite frequency or damping selects the derivative of the time-averaged
+    restoring free energy.
 
     Keywords: charge, uhf, params, process, omega, damping, efield, the scf_*
-    / mixer / etemp overrides, solvent / solvent_params and cpcmx / cpcmx_mode.
+    / mixer / etemp overrides, solvent / solvent_params, cpcmx / cpcmx_mode
+    and time_odd_exchange (adds the time-odd exchange kernel
+    (A-B) = Delta + K^-; undamped, zero electronic temperature, off by
+    default).
 
     Returns a dict with 'tensor' (3, 3, 3, 3), 'process', 'label' (the
     standard notation with the numbers in it), 'input_frequencies',
@@ -1709,8 +1953,8 @@ def optimize_periodic(numbers, positions, cell, **kwargs):
     reference is in neither the force nor the stress.
 
     Keywords: charge, uhf, params, relax_cell, max_force, max_stress,
-    max_iterations, initial_step, cell_factor, strain_step, pbc and the scf_*
-    overrides. Returns 'positions' and 'cell' in BOHR, 'gradient', 'stress',
+    max_iterations, initial_step, cell_factor, strain_step, pbc, nn_model (relax
+    on the NN-xTB energy of that checkpoint) and the scf_* overrides. Returns 'positions' and 'cell' in BOHR, 'gradient', 'stress',
     'energy', 'converged', 'iterations', 'max_force', 'max_stress',
     'relax_cell' and the per-iteration 'history'.
 
@@ -2338,7 +2582,7 @@ def gruneisen(numbers, positions, cell, **kwargs):
     Keywords: replication, bulk_modulus_gpa (adds the QHA linear thermal
     expansion table), charge, uhf, params and the scf_* overrides. Modes the
     eigenvector tracker cannot follow come back with ``gruneisen=None`` and a
-    'skip_reason' rather than a fabricated number.
+    'skip_reason' rather than a made-up number.
     """
     return _feature_call("gruneisen", numbers, positions, cell, **kwargs)
 
@@ -2478,7 +2722,7 @@ def electronic_structure(numbers, positions, **kwargs):
     """exposing existing quantities: the electronic-structure quantities a run holds (items 11-22).
 
     Keywords: charge, uhf, params, efield, the scf_* overrides, mixer, etemp,
-    solvent, solvent_params. Molecular. Matrices are (nao, nao) in the internal
+    solvent, solvent_params, cpcmx, cpcmx_mode. Molecular. Matrices are (nao, nao) in the internal
     AO basis; 'orbital_energies', 'occupations' and 'fermi_level' are dicts
     keyed 'restricted' or 'alpha'/'beta'. 'identities' are MEASURED residuals
     (Tr(PS)-N, the population sums) and 'converged' is False when any misses.
@@ -2586,7 +2830,10 @@ def hyperfine(numbers, positions, **kwargs):
 
 
 def magnetizability(numbers, positions, **kwargs):
-    """Static magnetizability chi = -d2E/dB2 (a.u.), molecular.
+    """Static magnetizability chi = -d2E/dB2 (a.u.).
+
+    ``cell`` (3x3, bohr) and ``kpoints`` select a periodic insulator, whose
+    response is reported per primitive cell.
 
     The imaginary CPSCF on the pair-midpoint London Hamiltonian with the
     declared ``T^mag`` extension -- the same Hamiltonian ``magnetic_field``
@@ -2611,6 +2858,20 @@ def magnetizability(numbers, positions, **kwargs):
     return _feature_call("magnetizability", numbers, positions, **kwargs)
 
 
+def magnetizability_gradient(numbers, positions, **kwargs):
+    """Analytic nuclear derivative dchi/dR of ``magnetizability`` (a.u./bohr).
+
+    Takes the keywords of ``magnetizability``. ``cell`` (3x3, bohr) and
+    ``kpoints`` select a periodic insulator: the value is per primitive cell,
+    and an atom moves together with its lattice images.
+
+    Returns 'derivative' (N,3,3,3) with atom and axis first, 'isotropic'
+    (N,3), 'translation_residual', 'stationarity_residual', 'solve_count',
+    'model', 'reference', 'route', 'converged', 'max_residual', 'warnings'.
+    """
+    return _feature_call("magnetizability_gradient", numbers, positions, **kwargs)
+
+
 def hypermagnetizability(numbers, positions, **kwargs):
     """Analytic pure magnetic X(B,B,B,B) = -d^4E/dB^4.
 
@@ -2623,9 +2884,10 @@ def hypermagnetizability(numbers, positions, **kwargs):
     differences are used to compute the result. Distinct from the mixed
     Cotton-Mouton eta(B,B,F,F).
 
-    Molecular restricted or collinear open shell (``uhf``); spin-Zeeman is
-    excluded. ``tmag=False`` selects phase inheritance only. Fractional
-    occupations and periodic cells are refused. Absolute magnetic accuracy
+    Restricted or collinear open shell (``uhf``); spin-Zeeman is excluded.
+    ``cell`` (3x3, bohr) and ``kpoints`` select a periodic insulator, reported
+    per primitive cell. ``tmag=False`` selects phase inheritance only.
+    Fractional occupations are refused. Absolute magnetic accuracy
     remains experimental for the g-xTB Hamiltonian.
     """
     return _feature_call("hypermagnetizability", numbers, positions, **kwargs)
@@ -2924,12 +3186,18 @@ def magnetic_anisotropy(numbers, positions, axes, **kwargs):
 
 
 def td_ecd_giao(numbers, positions, **kwargs):
-    """Molecular London length-gauge ECD for spin-conserving RPA.
+    """London length-gauge ECD for spin-conserving RPA or TDA.
 
-    The field-free molecular gas-phase reference uses integer occupations.
+    The field-free gas-phase reference uses integer occupations.
     The even and odd response kernels and the London basis connection enter
     the RPA solve. Rotatory strengths are in atomic units and in
     10^-40 esu^2 cm^2. Coordinates are in bohr.
+
+    ``cell`` (3x3, bohr) and ``kpoints`` select the vertical excitations of a
+    periodic insulator, reported per primitive cell as orientational
+    averages. ``rotatory_derivative`` is the coefficient of the negative
+    energy derivative of the line shape, for degenerate levels that a wave
+    vector splits. It is zero in a molecule.
     """
     return _feature_call("td_ecd_giao", numbers, positions, **kwargs)
 
@@ -2967,7 +3235,10 @@ def magnon(numbers, positions, **kwargs):
 
 
 def mcd(numbers, positions, **kwargs):
-    """Isotropic Faraday coefficients of a spin-conserving molecular response.
+    """Isotropic Faraday coefficients of a spin-conserving response.
+
+    ``cell`` (3x3, bohr) and ``kpoints`` select the vertical excitations of a
+    periodic insulator, reported per primitive cell.
 
     Choose ``method="tda"`` (default) or ``method="rpa"``.
     Positions are in bohr. Each entry in ``states`` gives ``omega`` in
@@ -3046,10 +3317,9 @@ def response_derivatives(numbers, positions, **kwargs):
     ``--response-save``), nn_model, charge, uhf, params, efield and the scf_*
     overrides.
 
-    'dp_dr' is None -- WITHHELD, with the reason in 'messages' -- under an NN
-    model (the d(shift)/dR chain is not in this pipeline, so it would disagree
-    with the consistent forces) and for open shells (the UCPHF geometry
-    response export is deferred).
+    'dp_dr' is None -- WITHHELD, with the reason in 'messages' -- for open
+    shells (the UCPHF geometry response export is deferred). With nn_model it
+    carries the derivative of the network's shifts.
     """
     result = _feature_call("response_derivatives", numbers, positions, **kwargs)
     for key in ("polarizability", "dp_dfield", "u_restricted", "u_alpha", "u_beta",
@@ -3176,6 +3446,10 @@ def nmr_shieldings(numbers, positions, **kwargs):
     'anisotropy_ppm' and the three (gauge-dependent) pieces 'diamagnetic_ppm',
     'giao_cross_ppm', 'paramagnetic_ppm'.
 
+    ``cell`` (3x3, bohr) and ``kpoints`` select a bulk insulator. The response
+    to a uniform field then gives the nuclei of one primitive cell, without
+    the gauge-dependent pieces.
+
     [experimental]: gated by identities (the interchange route, translation
     invariance, the one-centre closed form, a finite-B oracle); no core shells,
     so heavy nuclei miss their core shielding.
@@ -3192,14 +3466,18 @@ def stability(numbers, positions, **kwargs):
     opt-in follow-into-the-basin mechanism.
 
     Report-only by default: internal-real, external-spin and
-    external-complex channels on a restricted reference,
-    unrestricted-internal on UHF. ``follow_unstable=True`` descends every
+    external-complex channels on a restricted reference;
+    unrestricted-internal, external-complex and external-generalized (spin
+    flip, UHF to GHF) on UHF. ``follow_unstable=True`` descends every
     unstable INTERNAL channel (internal-real on RHF, unrestricted-internal on
     UHF; rotated guess + re-converged SCF, energy drop enforced) up to
     ``max_descents`` (default 3) with ``step_angle`` (default 0.3 rad) and
     reports the trajectory. The reference class is never switched: an
-    external instability (external-spin, external-complex) is reported in
-    the warnings and not followed; the broken-symmetry UHF is an explicit
+    external instability is reported in the warnings and not followed unless
+    ``follow_external=True``, which includes ``follow_unstable`` and then
+    minimizes the complex noncollinear spinor energy from the lowest external
+    eigenvector. That solution is returned as 'generalized', beside the
+    collinear reference the rest of the result describes. The broken-symmetry UHF is an explicit
     choice (``single_point(..., unrestricted=True, stabilize=True)`` or the
     CLI's ``--unrestricted --stab-follow``). Molecular and Gamma-point cells
     (``cell=``). The descent is REPORTED here, not
@@ -3209,12 +3487,16 @@ def stability(numbers, positions, **kwargs):
 
     Returns a dict: 'stable', 'unrestricted', 'stabilized', 'channels'
     (list of {'channel', 'lowest', 'verdict', 'resolution', 'dominant',
-    'converged', 'max_residual', 'warnings'}), 'descents' (list of
-    {'channel', 'eigenvalue', 'theta', 'energy_before', 'energy_after'}),
-    plus the design §2.2 report 'converged' / 'max_residual' / 'warnings'.
+    'rotation_residual', 'converged', 'max_residual', 'warnings'}), 'descents'
+    (list of {'channel', 'eigenvalue', 'theta', 'energy_before',
+    'energy_after'}), 'generalized' (None, or {'channel', 'eigenvalue',
+    'theta', 'energy_before', 'energy_after', 'spin_squared',
+    'atomic_moments', 'imaginary_density_max_abs', 'orbital_energies',
+    'cycles', 'converged'}), plus the design §2.2 report 'converged' / 'max_residual' / 'warnings'.
 
     Keywords: the SCF keywords plus ``follow_unstable``, ``max_descents``,
-    ``step_angle``, ``tolerance`` (Davidson residual threshold).
+    ``step_angle``, ``tolerance`` (Davidson residual threshold),
+    ``follow_external``.
 
     ``kpoints=(n1, n2, n3)`` (0.4.1): the property on that Gamma-centred k grid,
     computed as the n1 x n2 x n3 Born-von-Karman supercell at Gamma (the folding
@@ -3222,6 +3504,65 @@ def stability(numbers, positions, **kwargs):
     in the result say what ran.
     """
     return _feature_call("stability", numbers, positions, **kwargs)
+
+
+def lanczos_spectrum(numbers, positions, omegas, **kwargs):
+    """Coupled dipole response of a molecule at every frequency from one
+    Lanczos space, atomic units.
+
+    ``omegas`` (Eh) are evaluated at ``omega + i width`` (``width`` in Eh,
+    default 0.01). The recursion starts from the three dipole operators and
+    applies the coupled response operator once per vector, up to ``vectors``
+    (default 600) or until the relative residual of every frequency is below
+    ``tolerance`` (default 1e-6). It needs no sum over unoccupied states and
+    no solve per frequency.
+
+    Keys: 'omegas', 'width', 'tensor' and 'tensor_imaginary' (n, 3, 3, bohr^3),
+    'cross_section' (n, orientational average, bohr^2), 'residuals' (n),
+    'poles' (m, Eh) and 'weights' (m, 3) with alpha(z) = sum_k w_k w_k^T /
+    (poles_k^2 - z^2), 'static_polarizability', 'oscillator_strength_sum' (3, 3,
+    exact for the basis; not the number of electrons), 'vectors', 'dimension',
+    'converged', 'max_residual', 'warnings'. Keywords: ``time_odd_exchange``,
+    charge, uhf, params, efield, solvent, solvent_params, nn_model and the
+    scf_* overrides. Molecules only.
+    """
+    result = _feature_call(
+        "lanczos_spectrum", numbers, positions, omegas=[float(w) for w in omegas], **kwargs
+    )
+    for key in (
+        "omegas", "tensor", "tensor_imaginary", "cross_section", "residuals", "poles",
+        "weights", "static_polarizability", "oscillator_strength_sum",
+    ):
+        result[key] = _as_array(result[key])
+    return result
+
+
+def quantum_metric(numbers, positions, cell, replication, **kwargs):
+    """Quantum metric of the occupied bands of an insulator, atomic units.
+
+    g_ab(k) = Re sum_{occupied v, empty c} Omega^a_cv(k)* Omega^b_cv(k) with the
+    position matrix elements of the periodic field response, averaged over the
+    k grid ``replication``. Its zone average is the spread of the electrons and
+    fixes int_0^inf Re sigma_ab(w)/w dw = pi g_ab / V of independent particles
+    (Souza, Wilkens and Martin 2000).
+
+    Keys: 'metric' (3, 3, summed over the electrons of the cell), 'covariant'
+    (without the atomic dipoles), 'spread' (metric per electron) in bohr^2,
+    'conductivity_moment' (3, 3), 'k_points' (fractional), 'k_metric',
+    'k_curvature', 'k_gap', 'conductivity' (n, 3, 3) at the frequencies
+    ``omegas`` with the half width ``width`` (Eh), 'electrons', 'volume',
+    'direct_gap', 'operator_hermiticity', 'messages', 'warnings'. Keywords:
+    charge, uhf, params, nn_model and the scf_* overrides. Bulk cells only.
+    """
+    result = _feature_call(
+        "quantum_metric", numbers, positions, cell, replication=list(replication), **kwargs
+    )
+    for key in (
+        "metric", "covariant", "spread", "conductivity_moment", "k_points", "k_metric",
+        "k_curvature", "k_gap", "omegas", "conductivity",
+    ):
+        result[key] = _as_array(result[key])
+    return result
 
 
 def dynamic_polarizability(numbers, positions, omegas, **kwargs):
@@ -3233,8 +3574,11 @@ def dynamic_polarizability(numbers, positions, omegas, **kwargs):
     lowest pole by at least ``near_resonance_window`` (default 0.01 Eh).
     Optional positive ``damping`` gives the retarded response at omega+i*damping,
     including at zero real frequency. It uses the same reference ensemble.
-    Post-SCF CPCM-X supports undamped zero frequency for real collinear
-    references with integer or thermal occupations.
+    Post-SCF CPCM-X includes the restoring free energy at every frequency and
+    width for real collinear references.
+    ``time_odd_exchange=True`` adds the time-odd exchange kernel
+    (A-B) = Delta + K^- (undamped, zero electronic temperature, off by
+    default).
 
     Each entry contains ``tensor`` (3×3, real), ``regime``, ``omega`` and the
     lowest excitation in Eh and eV. With a positive width it also contains
@@ -3420,6 +3764,38 @@ def analytic_quartic_force_constants(numbers, positions, quadruples, **kwargs):
     return result
 
 
+def analytic_mixed_derivatives(numbers, positions, tuples, **kwargs):
+    """Mixed analytic third or fourth derivatives over pattern, strain and
+    field slots (v0.6.0), on a molecule (``cell=None``) or a periodic cell.
+
+    ``tuples`` is text: tuples separated by ``;``, slots by ``,``. A slot is
+    ``c<i>`` (Cartesian coordinate 3*atom + axis), ``p<i>`` (row i of
+    ``patterns``; use c or p, not both), ``e<v>`` (engineering Voigt strain,
+    v in 0..6 = xx yy zz yz xz xy, the ``elastic_constants`` convention) or
+    ``f<a>`` (unit electric field along axis a). Three slots per tuple give
+    third derivatives, four give fourth; one order per call. Values are Eh
+    per unit of each slot variable, assembled in the slot order given and not
+    symmetrized.
+
+    On an unrestricted (open-shell) cell up to two strain slots per tuple are
+    carried, and a warning names the strains whose values have not been
+    compared with finite differences; field slots on a cell are refused, as is
+    anything else the engines refuse, by name.
+
+    Keys: 'tuples', 'values' (n,), 'leg_solves', 'pair_solves',
+    'max_residual', 'provenance', 'converged', 'messages', 'warnings'.
+    """
+    result = _feature_call(
+        "analytic_mixed_derivatives",
+        numbers,
+        positions,
+        tuples=str(tuples),
+        **kwargs,
+    )
+    result["values"] = _as_array(result["values"])
+    return result
+
+
 def analytic_quartic_force_constants_tensor(numbers, positions, **kwargs):
     """The FULL MOLECULAR analytic quartic tensor Phi_abcd (Eh/bohr**4, 2n+2).
 
@@ -3554,7 +3930,8 @@ def anharmonic_intensities(numbers, positions, **kwargs):
 
 
 def optimize_excited_state(numbers, positions, **kwargs):
-    """Excited-state geometry optimization. Molecular.
+    """Excited-state geometry optimization of a molecule, or of the atoms of
+    a fixed ``cell`` ((3, 3) in bohr).
 
     The root is selected by the normalized overlap of spin-resolved AO
     transition densities across geometries. The gradient is evaluated for
@@ -3565,7 +3942,9 @@ def optimize_excited_state(numbers, positions, **kwargs):
     Keywords: state (1-based), charge, uhf, params, n_states, td_method,
     td_triplet, td_tolerance, tracking_threshold, refuse_on_lost_tracking,
     ground_state_minimum, max_iterations, gradient_tolerance, the scf_*
-    overrides and solvent / solvent_params.
+    overrides, solvent / solvent_params, cell and kpoints. kpoints=(n1, n2, n3)
+    relaxes all atoms of the Born-von Karman supercell, which 'positions' and
+    'gradient' then list with the a1 translation slowest.
 
     The adiabatic excitation energy requires the ground-state minimum energy
     in Hartree and convergence of the excited optimization and its electronic
@@ -3642,7 +4021,7 @@ def analytic_quartic_force_constants_block(numbers, positions, coordinates, **kw
 #
 # Applied HERE, ONCE, over `__all__` -- not at the ~45 `return` statements
 # above. A wrapper added later is covered the moment its name joins `__all__`,
-# so this cannot rot the way a per-return-site convention does, and the
+# so this cannot go out of date the way a per-return-site convention does, and the
 # conversion is the LAST thing that happens to a result, after every wrapper
 # has finished mutating its dict in place.
 #

@@ -30,6 +30,9 @@
 //! | `charge.first_onsite` | `None` | the switch `S(q_A)` is not polynomial: its FOURTH derivative `S⁗` enters |
 //! | `dispersion.d4_scf` | `None` | the D4 `ζ(q)` reference weight is not polynomial: `W⁗ = G·ζ⁗` enters |
 //!
+//! The density head of an NN model ([`crate::nn::density`]) is no shell-charge
+//! channel and comes from a Jet of its atomic potentials.
+//!
 //! and the PROVEN zeros, by the degree argument alone (no code path, no
 //! silent omission):
 //!
@@ -114,6 +117,7 @@ use crate::formula::{D4ElementReferenceTable, first_order_switch};
 use crate::integrals::{GeneratedSccPotential, GeneratedScfOptions};
 use crate::jet::Jet1x4;
 use crate::matrix::Matrix;
+use crate::response::third_derivative::SpinDensities;
 use crate::scf::{
     add_shell_population_potential_to_ao, add_shell_potential_to_ao, mulliken_atomic_charges,
     mulliken_shell_charges,
@@ -320,6 +324,55 @@ pub(crate) fn charge_d3v_trilinear(
 /// A shape mismatch between the three directions, or a Jet read-out outside
 /// the truncation.
 pub(crate) fn restricted_h_trilinear(
+    state: &ElectronicState,
+    potential: &GeneratedSccPotential,
+    options: &GeneratedScfOptions,
+    x_sym: &Matrix,
+    y_sym: &Matrix,
+    z_sym: &Matrix,
+) -> Result<Matrix> {
+    let mut h = charge_h_trilinear(state, potential, options, x_sym, y_sym, z_sym)?;
+    super::third_derivative::add_density_head_response(
+        state,
+        potential,
+        &[x_sym, y_sym, z_sym],
+        &mut h,
+    )?;
+    Ok(h)
+}
+
+/// `h_σ[X,Y,Z]` of an open shell, `[α, β]`. g-xTB itself has only charge terms
+/// at this order, the same for both spins; the density head of an NN model
+/// also reads the spin densities.
+///
+/// # Errors
+/// As [`restricted_h_trilinear`].
+pub(crate) fn unrestricted_h_trilinear(
+    state: &ElectronicState,
+    potential: &GeneratedSccPotential,
+    options: &GeneratedScfOptions,
+    base: SpinDensities<'_>,
+    directions: [SpinDensities<'_>; 3],
+) -> Result<[Matrix; 2]> {
+    let [x, y, z] = [
+        directions[0].total()?,
+        directions[1].total()?,
+        directions[2].total()?,
+    ];
+    let mut alpha = charge_h_trilinear(state, potential, options, &x, &y, &z)?;
+    let mut beta = alpha.clone();
+    super::third_derivative::add_density_head_spin_response(
+        potential,
+        base,
+        &directions,
+        &mut alpha,
+        &mut beta,
+    )?;
+    Ok([alpha, beta])
+}
+
+/// The terms of `h` that read shell charges, on total densities.
+fn charge_h_trilinear(
     state: &ElectronicState,
     potential: &GeneratedSccPotential,
     options: &GeneratedScfOptions,
@@ -758,25 +811,22 @@ mod tests {
              expected the O(eps^2) window [2, 8])"
         );
         // (ii) An INDEPENDENT statement about the other end:
-        // the TAIL must be FLAT — the round-off signature. The previous
-        // `first_worst / best >= 4` was implied by (i) whenever the first
-        // ratio cleared 4, since `best <= r2 = r1 / first_ratio`; nothing in
-        // (i) constrains r3/r4, so this one cannot be derived from it. If the
-        // tail were still improving geometrically the sweep had not reached
-        // its floor and `best` would be an artefact of where it stopped; if it
-        // were degrading by more than 2x the difference has gone unstable.
+        // the TAIL must have reached round-off. If it were still improving
+        // geometrically, `best` would be an artefact of where the sweep
+        // stopped. How two values of rounding noise compare says nothing, so
+        // the noise itself is bounded instead of their ratio from below.
         let tail_ratio = ratios.last().copied().unwrap_or(0.0);
         eprintln!(
             "analytic γ h vs dg/dP: first ratio {first_ratio:.2} (O(eps^2) window), tail ratio \
              {tail_ratio:.2} (round-off floor), residual {first_worst:.3e} -> {best:.3e}"
         );
         assert!(
-            (0.5..=2.0).contains(&tail_ratio),
+            tail_ratio <= 2.0,
             "the sweep never reached its round-off floor: the last halving ratio is \
-             {tail_ratio:.2}, outside the flat window [0.5, 2] (measured 0.89). Either the \
-             difference is still truncation-limited at eps = 5e-4 — so `best` says where \
-             the sweep stopped, not what it converged to — or it has gone unstable"
+             {tail_ratio:.2}, so `best` says where the sweep stopped, not what it converged to"
         );
+        let last = previous.expect("four steps");
+        assert!(last <= 1.0e-8, "the difference has gone unstable: {last:.3e} (measured 1.4e-9)");
     }
 
     /// Options with every fourth-order channel off except `channel`

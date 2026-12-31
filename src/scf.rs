@@ -56,6 +56,13 @@ pub struct ScfOptions {
     /// A non-zero value makes the variational quantity the Mermin FREE energy
     /// `A = E − T·S_el`; see [`crate::calculator::EnergyBreakdown::free_energy`].
     pub electronic_kt: Option<f64>,
+    /// Check a converged variational spinor (GKS) reference for instabilities
+    /// against all complex spinor rotations, and follow each to a lower
+    /// stationary point. Off by default: the reference is then the stationary
+    /// point the starting density leads to, which keeps the collinear limit.
+    /// Read by the GKS drivers only; `response::stability` serves the collinear
+    /// references.
+    pub follow_spinor_instabilities: bool,
     /// Divide-and-conquer: replace the SCF's global diagonalization with
     /// per-subsystem eigenproblems sharing one chemical potential.
     ///
@@ -94,6 +101,7 @@ impl Default for ScfOptions {
             verbose: false,
             mixer: None,
             electronic_kt: None,
+            follow_spinor_instabilities: false,
             dc: None,
         }
     }
@@ -1351,7 +1359,7 @@ pub fn fermi_occupations(emo: &[f64], nel: f64, kt: f64) -> Vec<f64> {
 /// - the HOMO–LUMO midpoint for `kt <= 0` (the aufbau convention, and exactly
 ///   the seed the Newton iteration would start from);
 /// - `NaN` when there are no electrons or no orbitals, because there is then no
-///   Fermi level to report and a plausible-looking `0.0` would be a lie.
+///   Fermi level to report and a plausible-looking `0.0` would be incorrect.
 pub fn fermi_occupations_with_level(emo: &[f64], nel: f64, kt: f64) -> (Vec<f64>, f64) {
     let filling = fermi_filling_detail(emo, nel, kt);
     (filling.occupations, filling.level)
@@ -1440,6 +1448,11 @@ pub(crate) fn fermi_filling_detail(emo: &[f64], nel: f64, kt: f64) -> FermiFilli
     let mut evaluation_level = e_fermi;
     let thr = f64::EPSILON.sqrt();
     let sqrttiny = f64::MIN_POSITIVE.sqrt();
+    // Inside `thr` the loop goes on to the rounding of the sum: a count off by
+    // `d` carries `mu * d` into the energy and the free energy, which are
+    // variational only at the exact count.
+    let rounding = 4.0 * f64::EPSILON * occt;
+    let mut accepted = f64::INFINITY;
     for _ in 0..200 {
         let mut total_number = 0.0;
         let mut total_dfermi = 0.0;
@@ -1461,8 +1474,12 @@ pub(crate) fn fermi_filling_detail(emo: &[f64], nel: f64, kt: f64) -> FermiFilli
             0.0
         };
         e_fermi += change;
-        if (occt - total_number).abs() <= thr {
+        let miss = (occt - total_number).abs();
+        if miss <= rounding || (miss <= thr && miss > 0.5 * accepted) {
             break;
+        }
+        if miss <= thr {
+            accepted = miss;
         }
     }
     FermiFilling {
@@ -2331,6 +2348,37 @@ mod tests {
             }
         }
         rotation
+    }
+
+    /// The energy carries `mu` times whatever the count misses, so the count
+    /// is held to the rounding of its sum: over unequal degeneracies on the
+    /// two sides of the gap, narrow and wide gaps, and temperatures at which
+    /// the carriers number from 1e-20 to a sizeable part of the electrons.
+    #[test]
+    fn fermi_occupations_conserve_the_count_to_the_rounding_of_its_sum() {
+        for (below, above) in [(1usize, 1usize), (1, 6), (5, 1), (3, 4), (40, 90)] {
+            for gap in [0.0, 1e-3, 0.05, 0.4] {
+                for kt in [1e-4, 1e-3, 1e-2, 0.038, 0.1] {
+                    let mut levels: Vec<f64> = (0..below)
+                        .map(|k| -0.3 - 0.011 * (below - 1 - k) as f64)
+                        .collect();
+                    levels.extend((0..above).map(|k| -0.3 + gap + 0.007 * k as f64));
+                    let filling = fermi_filling_detail(&levels, below as f64, kt);
+                    let miss = filling.occupations.iter().sum::<f64>() - below as f64;
+                    let sum_rounding = f64::EPSILON * (below * (below + above)) as f64;
+                    assert!(
+                        miss.abs() <= 4.0 * sum_rounding,
+                        "{below} below, {above} above, gap {gap}, kT {kt}: {miss:e}"
+                    );
+                    let moved =
+                        filling.level - filling.evaluation_origin - filling.evaluation_level;
+                    let carriers: f64 = filling.occupations.iter().map(|f| f * (1.0 - f)).sum();
+                    if carriers > 1e-6 {
+                        assert!(moved.abs() < 1e-8 * kt, "{moved:e}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

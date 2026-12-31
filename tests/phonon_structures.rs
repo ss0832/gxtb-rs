@@ -250,7 +250,7 @@ fn nacl_gamma_degeneracy_depends_on_the_shape_of_the_bvk_torus() {
 ///   and the reason degeneracy gates are restricted to symmetric tori;
 /// - if they DISAGREE, something in the periodic assembly treats the first
 ///   lattice vector differently from the second, which is a defect no sampling
-///   argument can excuse.
+///   argument explains.
 ///
 /// Neither reading is assumed: the test asserts the identity and lets the
 /// result decide.
@@ -486,7 +486,7 @@ fn distorted_rocksalt_keeps_the_identities_without_the_symmetry() {
 
 /// Structure 2: cubic like rocksalt, but `F-43m` has NO inversion centre.
 ///
-/// The pairing with rocksalt is the point. Rocksalt kills the `Z*` charge-flow
+/// The pairing with rocksalt is the point. Rocksalt removes the `Z*` charge-flow
 /// term by symmetry; zincblende does not, so running the same identity battery
 /// on both separates "the term is correct" from "the term is never exercised".
 /// The `Γ` optic branch is still `T₂` and therefore still threefold, so the
@@ -572,7 +572,7 @@ fn zincblende_zns_complex_wavevector_identities() {
 /// The other reason fluorite is in the list is negative: `Σ_κ Z*_κ = 0` is
 /// satisfied by the nominal ionic charges `(+2, −1, −1)` alone, so it would
 /// pass for an implementation with NO electronic response. The falsifier that
-/// actually bites is in `fluorite_born_charges_are_not_the_response_free_answer`.
+/// actually matters is in `fluorite_born_charges_are_not_the_response_free_answer`.
 #[test]
 #[ignore = "runtime: one [1,1,1] CaF2 analytic supercell Hessian (3 atoms); measured 773 s \
             (Windows release, contended) and 1697 s on WSL at machine load ~85 on 16 cores"]
@@ -1091,7 +1091,7 @@ fn rocksalt_lo_to_splitting_is_direction_independent_in_a_cubic_crystal() {
 /// The charge-flow part of `Z_model`: `raw − q_κ·I`, worst entry over all
 /// atoms. `phonon::nac` builds `Z_model` as a static Mulliken part `q_κ·I`
 /// plus a charge-FLOW part, so subtracting the static part isolates exactly
-/// the term the ideal rocksalt cell is supposed to kill by symmetry.
+/// the term the ideal rocksalt cell is supposed to remove by symmetry.
 fn charge_flow_magnitude(model: &gxtb_rs::phonon::nac::ModelBornCharges) -> f64 {
     let mut worst = 0.0f64;
     for (atom, tensor) in model.raw_tensors.iter().enumerate() {
@@ -1191,12 +1191,12 @@ fn rocksalt_charge_flow_vanishes_on_the_inversion_centre_and_survives_the_distor
          is vacuous"
     );
 
-    // REPORTED, not gated: whether the ideal cell really kills the term.
+    // REPORTED, not gated: whether the ideal cell really removes the term.
     let ratio = ideal_flow / distorted_flow.max(1.0e-30);
     eprintln!(
         "QUALITATIVE rocksalt inversion centre: charge flow {ideal_flow:.3e} e (ideal) vs \
          {distorted_flow:.3e} e (distorted), ratio {ratio:.3e}. The recorded expectation \
-         is that inversion symmetry kills the ideal-cell term: expectation {} (REPORTED — \
+         is that inversion symmetry removes the ideal-cell term: expectation {} (REPORTED — \
          a large ideal-cell value would be a finding about the symmetry argument, not a \
          defect in the code, and the identity gates are what say the code is sound)",
         if ratio < 1.0e-2 { "MET" } else { "NOT MET" }

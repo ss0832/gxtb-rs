@@ -29,8 +29,7 @@ use gxtb_rs::dfpt::hall::{OccupiedManifold, chern_number};
 use gxtb_rs::error::GxtbError;
 use gxtb_rs::magnetic::commensurate::{
     CommensurateFlux, FLUX_QUANTUM_AU, MagneticBands, MagneticCell, MagneticManifold,
-    MagneticSupercell, field_from_flux, general_three_dimensional_field, magnetic_bands,
-    nearest_admissible, periodic_magnetic_scf, quantize_flux,
+    MagneticSupercell, field_from_flux, magnetic_bands, nearest_admissible, quantize_flux,
 };
 use gxtb_rs::magnetic::synthetic_tb::{
     PeierlsLattice, band_energies, checkerboard_lattice, cluster_density, flux_triangle,
@@ -873,58 +872,6 @@ fn the_magnetic_manifold_refuses_an_empty_or_full_occupation() {
 // ---------------------------------------------------------------------------
 // What does NOT land, reached and named
 // ---------------------------------------------------------------------------
-
-/// A self-consistent finite-`B` periodic SCF is a TYPED deferral naming its
-/// own stage and its blocker, not a silently non-self-consistent answer
-/// dressed up as one.
-#[test]
-fn a_self_consistent_finite_field_periodic_scf_is_refused_by_name() {
-    let error = periodic_magnetic_scf().expect_err("it must refuse");
-    match error {
-        GxtbError::NotImplemented { feature, stage } => {
-            eprintln!(
-                "the self-consistent periodic magnetic SCF deferral: {feature} (stage {stage})"
-            );
-            assert_eq!(
-                stage,
-                "the self-consistent periodic magnetic SCF (design §8.8 follow-on)"
-            );
-            assert!(
-                feature.contains("ZERO-FIELD"),
-                "the deferral must say what the shipped bands ARE: {feature}"
-            );
-            assert!(
-                feature.contains("the primitive-cell Fock"),
-                "the deferral must name its blocker: {feature}"
-            );
-        }
-        other => panic!("expected a typed deferral, got {other}"),
-    }
-}
-
-/// A general three-dimensional `B` is the general three-dimensional magnetic field scope boundary the design notes
-/// §8.8 draws, named rather than approximated by a projection.
-#[test]
-fn a_general_three_dimensional_field_is_refused_by_name() {
-    let error =
-        general_three_dimensional_field([1.0e-3, 2.0e-3, 3.0e-3]).expect_err("it must refuse");
-    match error {
-        GxtbError::NotImplemented { feature, stage } => {
-            eprintln!(
-                "a general three-dimensional magnetic field deferral: {feature} (stage {stage})"
-            );
-            assert_eq!(
-                stage,
-                "a general three-dimensional magnetic field (design §8.8 scope)"
-            );
-            assert!(
-                feature.contains("two independent plaquettes") || feature.contains("q1 x q2"),
-                "the deferral must say WHAT a general 3D field needs: {feature}"
-            );
-        }
-        other => panic!("expected a typed deferral, got {other}"),
-    }
-}
 
 /// A converged finite ELECTRIC field under PBC — design §8.9's a finite electric field under PBC —
 /// is a typed deferral at the SCF entry point a caller reaches, with the

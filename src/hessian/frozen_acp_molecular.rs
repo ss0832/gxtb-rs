@@ -754,6 +754,11 @@ pub(crate) fn acp_molecular_frozen_density_hessian(
     // scope); the explicit drop closes the section.
     let acp_scope = crate::profiler::profile_scope("hessian.frozen.acp");
     let view = parameters.gxtb_with_shifts(options.nn_shift_view());
+    if let Some(hessian) =
+        super::acp_second::acp_hessian(context, &view, molecule, options, density)?
+    {
+        return Ok(hessian);
+    }
     // The shared raw-overlap Hessian context (shells, drivers, image set)
     // built once by the frozen assembler — never rebuilt here. It carries
     // the same (molecule, options) the local build used, plus the

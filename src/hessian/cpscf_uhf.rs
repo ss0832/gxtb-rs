@@ -124,6 +124,15 @@ pub(crate) fn unrestricted_spin_g_focks(
         alpha_fock.add_assign(&spin_alpha_fock)?;
         beta_fock.add_assign(&spin_beta_fock)?;
     }
+    if potential.density_head.is_some() {
+        let magnetization = potential.shell_magnetization(alpha_density, beta_density)?;
+        if let Some((_, alpha, beta)) =
+            potential.density_head_spin_fock(&variables.shell_charges, &magnetization)?
+        {
+            alpha_fock.add_assign(&alpha)?;
+            beta_fock.add_assign(&beta)?;
+        }
+    }
     alpha_fock.symmetrize();
     beta_fock.symmetrize();
     Ok((alpha_fock, beta_fock))
@@ -407,6 +416,37 @@ fn ucphf_exchange_and_spin_channels(
         )?;
         alpha.add_assign(&spin)?;
         beta.add_scaled_assign(&spin, -1.0)?;
+    }
+
+    // (4) the NN density correction: `common` carries `∂v/∂q · δq`; the
+    // charge-spin and spin-spin blocks are added here.
+    if potential.density_head.is_some() {
+        let total = |a: &Matrix, b: &Matrix, sign: f64| -> Result<Matrix> {
+            let mut sum = a.clone();
+            sum.add_scaled_assign(b, sign)?;
+            Ok(sum)
+        };
+        let base_total = total(base_alpha, base_beta, 1.0)?;
+        let base_spin = total(base_alpha, base_beta, -1.0)?;
+        let delta_spin = total(delta_alpha, delta_beta, -1.0)?;
+        let action = |charge: Option<&Matrix>, spin: Option<&Matrix>| {
+            super::cpscf_kernel_misc::density_head_kernel(
+                potential,
+                &base_total,
+                Some(&base_spin),
+                charge,
+                spin,
+            )
+        };
+        if let (Some((from_spin, spin)), Some((_, from_charge))) =
+            (action(None, Some(&delta_spin))?, action(Some(delta_total), None)?)
+        {
+            for (fock, sign) in [(&mut alpha, 1.0), (&mut beta, -1.0)] {
+                fock.add_assign(&from_spin)?;
+                fock.add_scaled_assign(&spin, sign)?;
+                fock.add_scaled_assign(&from_charge, sign)?;
+            }
+        }
     }
 
     alpha.symmetrize();

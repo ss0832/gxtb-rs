@@ -9,6 +9,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from _ase_native import in_atomic_units
 
 from gxtb_rs import gxtb_native, gxtb_rs as raw
 
@@ -42,14 +43,16 @@ def test_open_shell_optical_activity_raw_native_and_ase():
             NUMBERS, positions, OMEGAS, origin=ORIGIN, **OPTIONS,
         )
         ase_result = GxTB(**OPTIONS).get_optical_activity(atoms, omegas=OMEGAS, origin=ORIGIN)
+    ase_result = in_atomic_units(ase_result, expected)
     for label, result in (("native", native), ("ASE", ase_result)):
         worst = 0.0
         for entry, reference, omega in zip(result, expected, OMEGAS, strict=True):
-            assert entry["omega"] == reference["omega"] == omega
+            assert reference["omega"] == omega
+            assert entry["omega"] == pytest.approx(omega, rel=1e-14)
             assert entry["converged"] is reference["converged"] is True
             assert entry["lowest_excitation"] == pytest.approx(reference["lowest_excitation"])
             assert any("collinear UHF" in line for line in entry["warnings"])
-            np.testing.assert_array_equal(entry["origin"], ORIGIN)
+            np.testing.assert_allclose(entry["origin"], ORIGIN, rtol=1e-14)
             for key, shape in TENSORS.items():
                 actual = np.asarray(entry[key])
                 assert actual.shape == shape
@@ -108,6 +111,7 @@ def test_open_shell_roa_native_and_ase():
         expected = raw.roa(NUMBERS, positions, 0.012, origin=ORIGIN, **OPTIONS)
         native = gxtb_native.roa(NUMBERS, positions, 0.012, origin=ORIGIN, **OPTIONS)
         wrapped = GxTB(**OPTIONS).get_roa(atoms, omega=0.012, origin=ORIGIN)
+    wrapped = in_atomic_units(wrapped, expected)
     tensors = {
         "alpha": (3, 3),
         "g_prime": (3, 3),
@@ -118,12 +122,13 @@ def test_open_shell_roa_native_and_ase():
     }
     for label, result in (("native", native), ("ASE", wrapped)):
         worst = 0.0
-        assert result["omega"] == expected["omega"] == 0.012
+        assert expected["omega"] == 0.012
+        assert result["omega"] == pytest.approx(0.012, rel=1e-14)
         assert result["converged"] is expected["converged"] is True
         assert result["hessian_converged"] is expected["hessian_converged"] is True
         assert result["lowest_excitation"] == pytest.approx(expected["lowest_excitation"])
         assert any("collinear UHF" in line for line in result["warnings"])
-        np.testing.assert_array_equal(result["origin"], ORIGIN)
+        np.testing.assert_allclose(result["origin"], ORIGIN, rtol=1e-14)
         for key, shape in tensors.items():
             observed = np.asarray(result[key])
             assert observed.shape == shape

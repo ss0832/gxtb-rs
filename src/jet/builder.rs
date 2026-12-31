@@ -383,6 +383,11 @@ pub struct ParameterSeeds<J> {
     /// `response::strain_frozen`. `E_spin` is linear in the coupling, so the
     /// seed is exact at every Jet order.
     pub atom_spin_scale: Option<Vec<J>>,
+    /// The sum of the atomic energy increments' moves (`increment`): an energy
+    /// offset, read by the frozen functional alone.
+    pub energy_offset: Option<J>,
+    /// How the features of an NN model's density head move with the structure.
+    pub(crate) density_moves: Option<crate::nn::density::DensityMoves<J>>,
 }
 
 impl<J> Default for ParameterSeeds<J> {
@@ -399,6 +404,8 @@ impl<J> Default for ParameterSeeds<J> {
             atom_aes_dipole_scale: None,
             atom_hubbard_scale: None,
             atom_spin_scale: None,
+            energy_offset: None,
+            density_moves: None,
         }
     }
 }
@@ -2925,19 +2932,7 @@ struct ParamDescriptorTables {
     cn_h0: Vec<f64>,
 }
 
-/// Never hold a OnceLock initialization guard across nested Rayon work.
-/// A worker waiting for nested jobs can execute another caller of this cache,
-/// which would wait for the initialization suspended on that same worker.
-/// Build outside the guard; racing callers may build duplicate values, but
-/// all return the single published value. Publication itself runs no Rayon work.
-fn initialize_parallel_cache<T>(cache: &std::sync::OnceLock<T>, build: impl FnOnce() -> T) -> &T {
-    if let Some(value) = cache.get() {
-        return value;
-    }
-    let value = build();
-    let _ = cache.set(value);
-    cache.get().expect("parallel cache has been published")
-}
+use crate::threads::initialize_parallel_cache;
 
 impl CartesianOverlapSeed {
     /// Build the shells and drivers for `molecule` (molecular or periodic).
@@ -3202,6 +3197,11 @@ impl CartesianOverlapSeed {
                 dirs.order()
             )));
         }
+        // Parameters that follow the geometry have no descriptor tables; the
+        // value chains of Route A carry them, and carry every order.
+        if self.follows_geometry(dirs) {
+            return self.seed_route_a(dirs);
+        }
         let nat = self.positions.len();
         let ndof = 3 * nat;
         let lattice_rows = self.cell.as_ref().map(|cell| *cell.vectors());
@@ -3231,7 +3231,7 @@ impl CartesianOverlapSeed {
                             // uppercase head with an optional `-SUFFIX`
                             // (the open-shell frozen-kernel engine, the surface-wiring backlog), and `error.rs`'s stage audit
                             // enforces exactly that shape so a free-form
-                            // "later" cannot masquerade as a roadmap stage.
+                            // "later" cannot read as a roadmap stage.
                             stage: "the periodic Jet seed (design §1.3 (the periodic and strain Jet seeds), the periodic Jet builder)".to_string(),
                         });
                     }
@@ -3591,9 +3591,7 @@ impl CartesianOverlapSeed {
     ///
     /// # Errors
     /// `dirs.len() != D`, `dirs.order() > ORDER`; the logistic basis-CN form;
-    /// a probe override or the iterated basis; a DESCRIPTOR parameter class
-    /// (`eeqbc_chi`, `cn_covalent_radius`) on a cell, which the table seed
-    /// refuses for the same reason (the parameter-direction Jet seed); a parameter class the seed
+    /// a probe override or the iterated basis; a parameter class the seed
     /// cannot place (the mechanism-A classes have no matrix-element
     /// dependence); a direction whose tangent is refused (magnetic, spin).
     pub fn seed_route_a<const D: usize, const ORDER: usize, const N: usize>(
@@ -3705,6 +3703,25 @@ impl CartesianOverlapSeed {
                 .position(|shell| shell.atom_index == atom && shell.shell0 == shell0)
         };
         let mut parameter_directions = extra.to_vec();
+        if let Some(path) = self.nn_path() {
+            let mut offset = Jet::<D, ORDER, N>::constant(0.0);
+            let mut offset_moves = false;
+            for (slot, increment) in path.increments::<D, ORDER, N>(dirs.dirs())? {
+                if slot.class == crate::nn::path::PARAM_INCREMENT {
+                    offset += increment;
+                    offset_moves = true;
+                    continue;
+                }
+                let entry = crate::nn::class(slot.class)?;
+                if crate::nn::adjoint_jet::slot_is_seeded(self, shells, entry, slot.slot, nat) {
+                    parameter_directions.push((slot.class, slot.slot, increment));
+                }
+            }
+            if offset_moves {
+                parameters.energy_offset = Some(offset);
+            }
+            parameters.density_moves = path.density_moves::<D, ORDER, N>(dirs.dirs())?;
+        }
         for (d, direction) in dirs.dirs().iter().enumerate() {
             if let Direction::Param { class, index } = direction {
                 parameter_directions.push((*class, *index, variables[d]));
@@ -3715,22 +3732,6 @@ impl CartesianOverlapSeed {
                 return Err(GxtbError::InvalidInput(
                     "parameter Taylor increments must have zero base value".into(),
                 ));
-            }
-            // The two DESCRIPTOR classes on a cell stay refused exactly where
-            // the table seed refuses them (the parameter-direction Jet seed): their periodic driver
-            // tables are not built, and Route A must not be the back door that
-            // hands back a periodic parameter derivative the rest of the
-            // engine cannot reproduce or check.
-            if self.cell.is_some()
-                && (*class == seed::PARAM_EEQBC_CHI || *class == seed::PARAM_CN_COVALENT_RADIUS)
-            {
-                return Err(Refused::NotImplemented {
-                    feature: format!(
-                        "the {class} parameter direction on a periodic cell (its image-summed \
-                         descriptor tables are not built)"
-                    ),
-                    stage: "the parameter-direction Jet seed (design §1.3)".to_string(),
-                });
             }
             match *class {
                 seed::PARAM_CN_COVALENT_RADIUS => {
@@ -4330,6 +4331,17 @@ impl CartesianOverlapSeed {
             .any(|spec| spec.atom_index == atom)
     }
 
+    /// How the installed shifts move with the structure, when they follow it.
+    fn nn_path(&self) -> Option<&std::sync::Arc<crate::nn::NnPath>> {
+        self.nn_shifts.as_ref().and_then(|shifts| shifts.path())
+    }
+
+    /// Whether some direction of `dirs` moves parameters along with the
+    /// structure.
+    fn follows_geometry(&self, dirs: &JetDirections) -> bool {
+        self.nn_path().is_some() && dirs.moves_geometry()
+    }
+
     /// The NN shift view of the options the seed was built with.
     fn shift_view(&self) -> crate::nn::ShiftView<'_> {
         match self.nn_shifts.as_deref() {
@@ -4543,7 +4555,8 @@ impl StrainDrivers {
     /// The production first-order strain tables on a cell — the SAME
     /// foundations `calculator::periodic_stress` builds, in the same form,
     /// so a strain seed and the virial cannot disagree about which CN /
-    /// charge response is meant.
+    /// charge response is meant. Radii and electronegativities are those of
+    /// the state, with the shifts of an installed NN model.
     fn build(
         parameters: &ParameterStore,
         molecule: &Molecule,
@@ -4555,16 +4568,17 @@ impl StrainDrivers {
             periodic_coordination_strain_derivatives,
         };
         use crate::integrals::{
-            QVSZP_BASIS_CN_PERIODIC_CUTOFF, eeqbc2025_basis_input,
+            QVSZP_BASIS_CN_PERIODIC_CUTOFF, eeqbc2025_basis_input_with_shifts,
             qvszp_mctc_erf_coordination_count, qvszp_mctc_erf_coordination_radial_derivative,
         };
-        let view = parameters.gxtb();
+        let shifts = options.nn_shift_view();
+        let view = parameters.gxtb_with_shifts(shifts);
         let nat = molecule.len();
         let mut rcov_gxtb = Vec::with_capacity(nat);
         let mut rcov_qvszp = Vec::with_capacity(nat);
-        for atom in molecule.atoms() {
+        for (index, atom) in molecule.atoms().iter().enumerate() {
             let z = atom.atomic_number;
-            rcov_gxtb.push(view.cn_rcov(z)?);
+            rcov_gxtb.push(view.cn_rcov_for_atom(z, index)?);
             rcov_qvszp.push(view.qvszp_cov_radius(z)?);
         }
         let cn_h0 = periodic_coordination_strain_derivatives(
@@ -4597,7 +4611,7 @@ impl StrainDrivers {
         } else {
             None
         };
-        let basis_input = eeqbc2025_basis_input(parameters, molecule)?;
+        let basis_input = eeqbc2025_basis_input_with_shifts(parameters, molecule, shifts)?;
         let q = crate::formula::eeqbc2025_charge_strain_derivatives_periodic(&basis_input)?;
         Ok(Self {
             q,

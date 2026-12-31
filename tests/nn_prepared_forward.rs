@@ -18,6 +18,7 @@ fn small_model(channels: usize, bias: f64) -> NnModel {
         radial_depth: 1,
         readout_hidden: 3,
         global_heads: false,
+        density_head: false,
         ..Architecture::lite()
     };
     let mut model = NnModel::with_species(architecture, &[1, 8], 757).unwrap();

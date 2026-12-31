@@ -12,10 +12,12 @@
 //! molecular form factorizes in a way the fold breaks.
 
 pub(crate) mod accumulator;
+pub(crate) mod aes_second;
 pub(crate) mod band_second;
 pub(crate) mod charge_second;
 pub(crate) mod frozen_pair;
 pub(crate) mod frozen_row;
+pub(crate) mod h0_second;
 #[cfg(test)]
 mod open_shell;
 #[cfg(test)]
@@ -348,7 +350,7 @@ mod coverage_probe {
     /// every other sector); with `F_R` then uniform, the frozen sweep could
     /// attribute the rest unambiguously — ACP 7.1e-2, AES 1.0e-2, H0-anisotropy
     /// 3.6e-4, and exchange ALREADY CORRECT at 6.5e-6, which saved periodizing
-    /// a sector that never needed it. Totals were misleading at every
+    /// a sector that never needed it. Totals did not show the error at every
     /// intermediate step (the D4 episode below); only per-term measurement said
     /// which piece was actually wrong.
     #[test]
@@ -419,7 +421,7 @@ mod coverage_probe {
         // RICHARDSON reference: central differences are O(h²), so
         // (4·H(h/2) − H(h))/3 cancels the leading truncation and leaves O(h⁴).
         // `numerical_hessian` forces `include_derivative_buffers` internally
-        // (it differentiates the ANALYTIC GRADIENT and is useless without
+        // (it differentiates the ANALYTIC GRADIENT and needs
         // them) — a caller that passed `false` here once produced a reference
         // whose max element was 28% off, and the whole periodic picture looked
         // broken until a NO-CELL control reproduced the same "error". See
@@ -848,7 +850,7 @@ mod fock_geometry_supercell_ladder {
                         entries.push(((fd - an).abs(), row, column, fd, an));
                     }
                 }
-                // total_cmp: no NaN panic, and poisoned (NaN) deltas
+                // total_cmp: no NaN panic, and NaN deltas
                 // sort FIRST in this descending order, topping the dump.
                 entries.sort_by(|x, y| y.0.total_cmp(&x.0));
                 for (delta, row, column, fd, an) in entries.iter().take(6) {

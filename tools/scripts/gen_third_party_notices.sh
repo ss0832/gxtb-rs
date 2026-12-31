@@ -13,5 +13,5 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 # bundled file actually carries a licence's permission grant, and a regression
 # there is silent -- it produces a notices file that looks complete. `set -e`
 # stops before regenerating anything if these fail.
-python3 "$root/scripts/gen_third_party_notices.py" --self-test
-python3 "$root/scripts/gen_third_party_notices.py" "$root" "$root/THIRD_PARTY_NOTICES.md"
+python3 "$root/tools/scripts/gen_third_party_notices.py" --self-test
+python3 "$root/tools/scripts/gen_third_party_notices.py" "$root" "$root/THIRD_PARTY_NOTICES.md"

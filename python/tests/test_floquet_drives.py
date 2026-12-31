@@ -11,6 +11,7 @@ from typing import Any
 
 import numpy as np
 import pytest
+from _ase_native import in_atomic_units
 from ase import Atoms
 from gxtb_rs import floquet_dynamics, floquet_multitone, floquet_spectrum
 from gxtb_rs.gxtb_ase import Bohr, GxTB
@@ -107,8 +108,9 @@ def test_pulse_with_dc_and_incommensurate_tones() -> None:
     result_ase = GxTB(**SCF).get_floquet_dynamics(
         omega, fields, directions, steps=512, atoms=atoms, **opts
     )
+    converted = in_atomic_units(result_ase, result)
     for key in ("orbital_populations", "dipoles", "harmonics", "virtual_population"):
-        np.testing.assert_allclose(result_ase[key], result[key], atol=2e-11, rtol=0)
+        np.testing.assert_allclose(converted[key], result[key], atol=2e-11, rtol=0)
 
 
 def test_stationary_multicolor_and_sampling_rejections() -> None:
@@ -143,6 +145,7 @@ def test_stationary_multicolor_and_sampling_rejections() -> None:
         atoms=atoms,
         **opts,
     )
+    d = in_atomic_units(d, c)
     np.testing.assert_allclose(c["harmonics"], d["harmonics"], atol=2e-12, rtol=0)
     with pytest.raises(ValueError, match="incommensurate"):
         floquet_multitone(

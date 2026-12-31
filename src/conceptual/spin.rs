@@ -546,6 +546,7 @@ pub fn spin_conceptual_report(
     options: &GeneratedScfOptions,
     route: SpinConceptualRouteRequest,
 ) -> Result<SpinConceptualReport> {
+    let options = &crate::nn::path::fitted(options, molecule)?;
     match route {
         SpinConceptualRouteRequest::FiniteDifference => {
             spin_finite_difference_descriptors(calculator, molecule, options)
@@ -1452,7 +1453,7 @@ pub fn spin_frozen_orbital_descriptors(
         charge_spin_coupling: Some(eta_ns),
         // The frozen-orbital H is DIAGONAL, so the two builds of (18.8) are
         // the same expression and there is nothing independent to compare;
-        // reporting a second number here would fake a Maxwell check.
+        // reporting a second number here would not be a Maxwell check.
         charge_spin_coupling_transpose: None,
         independent_particle_hardness: None,
         independent_particle_spin_hardness: None,

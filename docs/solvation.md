@@ -9,7 +9,7 @@ from**.
 | ALPB | `--alpb SOLVENT` | Born electrostatics + CDS + hydrogen bonding | energy, analytic gradient, analytic Hessian |
 | CPCM (the electrostatic core alone, finite ε) | `--cpcmx eps:VALUE`, or `--cpcmx SOLVENT --cpcmx-mode electrostatic` | apparent surface charges on a SWIG Gaussian cavity | energy, analytic gradient, analytic Hessian |
 | **CPCM-X, self-consistent** (the default of `--cpcmx SOLVENT`) | `--cpcmx SOLVENT [--cpcmx-mode scf]` | conductor-limit core + the COSMO-RS restoring free energy **inside the SCF** + SMD/CDS + ring, standard-state, thermostatic and shift terms | energy, analytic gradient and Hessian, analytic molecular β and γ |
-| **CPCM-X, post-SCF** (the reference method) | `--cpcmx SOLVENT --cpcmx-mode post-scf` | the conductor SCF, then the same non-electrostatic half on the converged charges, with the electronic charge response carried through the derivatives | energy, analytic molecular gradient and Hessian, and analytic static α, β and γ for real collinear references with integer or thermal occupations. |
+| **CPCM-X, post-SCF** (the reference method) | `--cpcmx SOLVENT --cpcmx-mode post-scf` | the conductor SCF, then the same non-electrostatic half on the converged charges, with the electronic charge response carried through the derivatives | energy, analytic gradient and Hessian, dipole moment, IR and Raman tensors, static and frequency-dependent α, β and γ, magnetizability, nuclear shielding, excited-state surfaces; closed and collinear open shells at integer or thermal occupation, and the Hessians of spinor, ROKS and MRSF references |
 
 Molecular only. A periodic cell is a typed refusal on every one of them: the
 Born radii, the SASA and the cavity are cluster constructions.
@@ -31,7 +31,9 @@ the 3N nuclear legs plus one extra first-order solve (`U^λ`), with the frozen
 objects of the tuple `(R, R, λ)` read off the cubic-force-constant density-Jet
 functional (`solvation::cpcmx_post`, `PerturbationKind::ShellPotential`). The
 pairwise second-order route (`3N(3N+1)/2` pair solves) is kept as the cross
-gate of that route and as the open-shell route. Both are analytic.
+gate of that route. Both are analytic. The dipole moment `−dE/dF` carries the
+charge response to the field in the same way, so it is not the moment of the
+conductor density.
 
 `--cpcmx-mode scf` — the default — is a **variational variant that the
 reference does not have**: `∂G_res/∂q` is added to the SCF charge potential,
@@ -241,7 +243,7 @@ visible.
 | ALPB | yes | analytic | analytic |
 | CPCM-X SMD/CDS | yes | analytic (Jet through the smooth SASA) | analytic |
 | CPCM-X restoring free energy | yes | analytic (Jet through the cavity, the conductor solve and the σ-averaging; `charge_space` for `∂/∂q`) | analytic |
-| CPCM-X post-SCF charge response | — | `dq/dR` from first-order CPSCF at the actual occupations | relaxed pair response, including derivatives of the Fermi occupations at positive electronic temperature |
+| CPCM-X post-SCF charge response | — | `dq/dR` from first-order CPSCF at the actual occupations | one adjoint solve for all coordinate pairs, including derivatives of the Fermi occupations at positive electronic temperature |
 
 The restoring term is differentiable in closed form because the
 self-consistent segment potential `μ_S` is a property of the **solvent** alone
@@ -269,9 +271,32 @@ charge Taylor series. The second, third and fourth field derivatives give
 the restoring contributions to α, β and γ at fixed geometry, including a
 DC bias. Real collinear references with integer or thermal occupations
 support this route. Open-shell calculations differentiate the two coupled conductor
-spin densities before adding their charge coefficients. A finite frequency
-or nonzero damping requires a time-dependent prescription for the additive
-restoring free energy. [CPCM-X](https://doi.org/10.1021/acs.jpca.3c04382) · [COSMO-RS](https://doi.org/10.1021/j100007a062) · [Dykstra and Jasien](https://doi.org/10.1016/0009-2614(84)85607-9).
+spin densities before adding their charge coefficients. Under a finite
+frequency or a line width the restoring part is the derivative of the
+time-averaged free energy over the driven conductor density. A thermal
+ensemble keeps its occupations under those fields, as in the conductor's own
+collisionless response. Spinor, ROKS and MRSF references, magnetic fields and
+the Raman and polar tensors of thermal and open-shell references take the
+slope of the self-consistent model in the strength of the
+restoring free energy ([theory](theory.md), §21.6). [CPCM-X](https://doi.org/10.1021/acs.jpca.3c04382) · [COSMO-RS](https://doi.org/10.1021/j100007a062) · [Dykstra and Jasien](https://doi.org/10.1016/0009-2614(84)85607-9).
+
+The magnetizability and the nuclear shielding take the same slope, since the
+charges answer a magnetic field in second order. An excited-state surface is
+the total energy of the reference plus the excitation energy. The excitation
+energies themselves, the orbitals, the spin properties, the g tensor, the
+spin–spin couplings and the optical activity describe the conductor density.
+Python warns about it, and the command line prints a line that starts with
+`MODEL [CPCM-X post-SCF] evaluated on the conductor density` and names the
+options. The VCD combines the dipole derivative of the total energy with the
+axial tensor of the conductor wave function.
+
+The cavity equations `A(R) σ = −f B(R) q` are solved in the nuclear variables
+alone. A joint derivative also seeds fields and density responses, but these
+enter through the charges, and `σ` is linear in them: with
+`q = Σ_m y^m q_m(R)` each coefficient has its own right-hand side of the same
+equations. The operator then carries the Taylor coefficients of at most four
+nuclear variables. The surface charges and potentials equal those of the solve
+in all variables coefficient by coefficient.
 
 An energy-only calculation evaluates the restoring, surface and constant
 terms at the converged conductor charges. It returns the Mermin free
@@ -469,3 +494,7 @@ the provenance constraint exists to prevent.
 
 `tests/cpcmx_restoring.rs` carries the integration gates; the module unit tests
 carry the rest.
+
+`tests/solvation-requirements.md` lists each requirement of the solvent
+derivatives with the tests that check it, and the input conditions that change
+the route or refuse the request.

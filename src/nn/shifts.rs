@@ -31,22 +31,63 @@
 //! fixtures check exactly that.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use crate::error::{GxtbError, Result};
 
 use super::bound::{apply, apply_derivative};
+use super::density::DensityFunctional;
 use super::registry::{Layout, NnParameterClass, class, implemented_classes};
 
 /// Raw network outputs for every class, for one molecule.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default)]
 pub struct NnParameterShifts {
     /// `class id → raw outputs`, laid out per the class's [`Layout`].
     values: BTreeMap<String, Vec<f64>>,
     atom_count: usize,
     shells_per_atom: usize,
+    /// The correction that reads the charges and spins of the SCF, for models
+    /// with a density head.
+    density: Option<Arc<DensityFunctional>>,
+    /// How the values move with the structure; `None` for shifts that stay
+    /// what they are ([`Self::following`]).
+    path: Option<Arc<super::path::NnPath>>,
+}
+
+/// Equality of the values: the parameter point, not how it moves.
+impl PartialEq for NnParameterShifts {
+    fn eq(&self, other: &Self) -> bool {
+        self.values == other.values
+            && self.atom_count == other.atom_count
+            && self.shells_per_atom == other.shells_per_atom
+            && self.density == other.density
+    }
 }
 
 impl NnParameterShifts {
+    /// The density head at this geometry, or `None` for a model without one.
+    pub fn density(&self) -> Option<&Arc<DensityFunctional>> {
+        self.density.as_ref()
+    }
+
+    /// Install (or remove) the density head's functional.
+    ///
+    /// # Errors
+    /// A functional of another number of atoms.
+    pub fn set_density(&mut self, density: Option<Arc<DensityFunctional>>) -> Result<()> {
+        if let Some(density) = &density
+            && density.len() != self.atom_count
+        {
+            return Err(GxtbError::DimensionMismatch {
+                context: "the density head".into(),
+                expected: format!("{} atoms", self.atom_count),
+                actual: format!("{} atoms", density.len()),
+            });
+        }
+        self.density = density;
+        Ok(())
+    }
+
     /// An all-zero shift set, sized for `atom_count` atoms.
     ///
     /// Zero raw outputs give zero shifts exactly (`tanh(0) = 0`), so this is the
@@ -63,6 +104,37 @@ impl NnParameterShifts {
             values,
             atom_count,
             shells_per_atom,
+            density: None,
+            path: None,
+        }
+    }
+
+    /// The shifts `model` predicts for `molecule`, tied to it: with these on
+    /// the SCF options, the energy is the NN-xTB energy as a function of the
+    /// structure, and its derivatives carry the network's own
+    /// ([`super::path`]). Shifts without that tie are constants.
+    ///
+    /// # Errors
+    /// Whatever the network refuses.
+    pub fn following(
+        model: Arc<super::NnModel>,
+        molecule: &crate::molecule::Molecule,
+    ) -> Result<Self> {
+        let mut shifts = model.predict(molecule)?;
+        shifts.path = Some(Arc::new(super::path::NnPath::new(model, molecule)?));
+        Ok(shifts)
+    }
+
+    /// How the shifts move with the structure, when they do.
+    pub fn path(&self) -> Option<&Arc<super::path::NnPath>> {
+        self.path.as_ref()
+    }
+
+    /// The same values as constants.
+    pub fn held_fixed(&self) -> Self {
+        Self {
+            path: None,
+            ..self.clone()
         }
     }
 

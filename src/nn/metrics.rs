@@ -8,7 +8,7 @@
 //! by a plain mean absolute deviation: a subset whose reactions are hundreds of
 //! kcal/mol (atomisation energies) would drown out one whose reactions are
 //! tenths of a kcal/mol (conformer energies), and a model could look good on
-//! the average while being useless on everything small. GMTKN55's WTMAD-2
+//! the average while being inaccurate on everything small. GMTKN55's WTMAD-2
 //! answers that by weighting each subset's MAD by how large its reactions are:
 //!
 //! ```text

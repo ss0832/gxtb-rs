@@ -18,17 +18,17 @@ Usage:
 input: [--params PATH] [--charge INT] [--multiplicity INT|--uhf INT] [--unrestricted] [--set-param NAME[IDX]=VALUE]... [--scale-term NAME=FACTOR]... [--angstrom|--bohr] [--pbc T|F T|F T|F] [--kpoints N1 N2 N3]
 scf: [--scf-verbose] [--static-state] [--scf-max-cycles N] [--scf-energy-tol X] [--scf-density-tol X] [--scf-residual-tol X] [--mixer hybrid|legacy|cdiis|adiis|gdm|soscf|adiis-cdiis-soscf|adiis-gdm] [--etemp KELVIN] [--alpb SOLVENT|--cpcmx SOLVENT|eps:VALUE [--cpcmx-mode scf|post-scf|electrostatic]]
 opt: [--opt [--opt-output PATH] [--opt-traj PATH]] [--opt-max-iterations N] [--stress] [--cell-opt [--cell-opt-fmax X] [--cell-opt-smax X]]
-ground-state response: [--hessian|--hessian-analytic|--hessian-numerical] [--hessian-save PATH] [--multipole-rank N] [--polarizability] [--ir] [--raman] [--vcd [--vcd-spectrum PATH]] [--ecd-spectrum PATH] [--ir-spectrum PATH] [--raman-spectrum PATH] [--vib-broadening CM] [--vib-step X] [--apt-save PATH] [--dalphadr-save PATH] [--alpha-omega W1[,W2,...] [--alpha-damping G]] [--gamma [--gamma-process static|thg|kerr|dc-kerr] [--gamma-omega W] [--gamma-damping G]] [--beta [--beta-process static|shg|eope|or|sfg|dfg] [--beta-omega W[,W2]] [--beta-damping G]] [--hyper-raman]
-high-order derivatives: [--cubic-fc N1 N2 N3 --cubic-fc-save PATH [--cubic-fc-route analytic|hessian-differences [--cubic-fc-step X]]] [--quartic-fc N1 N2 N3 --quartic-fc-save PATH [--quartic-fc-route analytic|hessian-differences [--quartic-fc-step X]]]
-excited states: [--td N [--td-full] [--td-triplet] [--td-tol X] [--td-state K] [--td-hessian K] [--td-ecd] [--td-spectrum PATH] [--td-broadening EV]] [--opt-excited K] [--roks [--roks-hessian]] [--mrsf N [--mrsf-state S<k>|T<k>] [--mrsf-kernel covariant|exchange] [--mrsf-coupling mrsf|ci] [--mrsf-hessian S<k>|T<k>]]
-noncollinear spin (molecular or periodic): [--gks | --gks-gradient | --gks-hessian] [--gks-spin X,Y,Z,ANGLE_DEGREES for each atom] [--gks-spin-weights]
+ground-state response: [--hessian|--hessian-analytic|--hessian-numerical] [--hessian-save PATH] [--multipole-rank N] [--polarizability] [--ir] [--raman] [--diffuse [--diffuse-memory-limit MIB]] [--vcd [--vcd-spectrum PATH]] [--ecd-spectrum PATH] [--ir-spectrum PATH] [--raman-spectrum PATH] [--vib-broadening CM] [--vib-step X] [--apt-save PATH] [--dalphadr-save PATH] [--alpha-omega W1[,W2,...] [--alpha-damping G]] [--lanczos-spectrum PATH [--lanczos-range FROM TO STEP] [--lanczos-width G] [--lanczos-vectors N] [--lanczos-tolerance X]] [--time-odd-exchange] [--gamma [--gamma-process static|thg|kerr|dc-kerr] [--gamma-omega W] [--gamma-damping G]] [--beta [--beta-process static|shg|eope|or|sfg|dfg] [--beta-omega W[,W2]] [--beta-damping G]] [--hyper-raman]
+high-order derivatives: [--mixed-derivatives SLOTS] [--cubic-fc N1 N2 N3 --cubic-fc-save PATH [--cubic-fc-route analytic|hessian-differences [--cubic-fc-step X]]] [--quartic-fc N1 N2 N3 --quartic-fc-save PATH [--quartic-fc-route analytic|hessian-differences [--quartic-fc-step X]]]
+excited states: [--td N [--td-full] [--td-triplet] [--td-tol X] [--time-odd-exchange] [--diffuse [--excitation-shifts PATH] [--shift-derivatives-save PATH]] [--td-state K] [--td-hessian K] [--td-ecd] [--td-spectrum PATH] [--td-broadening EV]] [--opt-excited K] [--roks [--roks-hessian] [--roks-stress]] [--mrsf N [--mrsf-state S<k>|T<k>] [--mrsf-kernel covariant|exchange] [--mrsf-coupling mrsf|ci] [--mrsf-hessian S<k>|T<k>]]
+noncollinear spin (molecular or periodic): [--gks | --gks-gradient | --gks-hessian] [--gks-spin X,Y,Z,ANGLE_DEGREES for each atom] [--gks-spin-weights] [--gks-stress] [--gks-follow-instabilities]
   [--etemp K] [--gks-soc --soc-zeta PATH | --gks-soc --soc-model unscreened-hydrogenic]
-periodic response: [--elastic [--elastic-fd] [--elastic-relax-ions] [--elastic-strain-step X]] [--toec [--toec-route analytic|stress-differences] [--toec-save PATH]] [--foec [--foec-route analytic|stress-differences] [--foec-save PATH]] [--toec-step X] [--phonons N1 N2 N3 [--phonons-save PATH] [--phonons-vectors-save PATH] [--phonons-band PATH [--phonons-band-points N] [--phonons-band-save PATH] [--nac report|replace:FILE|approx-mulliken] [--nac-epsilon X]]] [--gruneisen N1 N2 N3 [--gruneisen-bulk-modulus B_GPA]] [--phonon-thermo N1 N2 N3 [--phonon-thermo-exclude-imaginary]] [--elastic-moduli] [--crystal-ir N1 N2 N3 --crystal-ir-epsilon X --crystal-ir-damping X [--crystal-ir-save PATH] [--crystal-ir-points N] [--crystal-ir-stop X] [--crystal-ir-born model|dfpt]] [--elph N1 N2 N3 --elph-smearing X --elph-phonon-smearing X --elph-mu-star X [--elph-q-mesh N1 N2 N3] [--elph-smearing-ladder S1,..,Sn] [--elph-points N] [--elph-acoustic-cutoff X] [--elph-save PATH]] [--electrostriction N1 N2 N3 [--electrostriction-route strain-differences|analytic] [--electrostriction-step X] [--electrostriction-columns xx,yy,zz,yz,xz,xy] [--electrostriction-rotation-probe yz|xz|xy]] [--piezo-higher N1 N2 N3 [--piezo-higher-route strain-differences|analytic] [--piezo-higher-inner-step X] [--piezo-higher-outer-step X] [--piezo-higher-columns xx,yy,zz,yz,xz,xy] [--piezo-higher-directions xx,yy,zz,yz,xz,xy] [--piezo-higher-relax-ions]] [--qha N1 N2 N3 [--qha-scales S1,..,S5] [--qha-temperatures T1,..,Tn] [--qha-form birch-murnaghan|vinet]] [--christoffel [--christoffel-fd] [--christoffel-grid N] [--christoffel-direction X,Y,Z] [--christoffel-strain E1,..,E6]] [--eos] [--static-dielectric N1 N2 N3 --static-dielectric-epsilon X] [--dielectric-tensor N1 N2 N3 [--dielectric-tensor-save PATH]] [--periodic-beta N1 N2 N3] [--periodic-raman N1 N2 N3 [--periodic-raman-modes]] [--dielectric-q N1 N2 N3 --dielectric-q-point Q1,Q2,Q3] [--born-charges N1 N2 N3 [--born-charges-source model|dfpt] [--born-charges-save PATH]] [--berry-polarization N1 N2 N3 [--berry-polarization-save PATH]] [--piezo N1 N2 N3 [--piezo-step X] [--piezo-columns xx,yy,zz,yz,xz,xy] [--piezo-relax-ions] [--piezo-strain-charge] [--piezo-save PATH]] [--quantum-hall N1 N2 N3 (--quantum-hall-flux P/Q | --quantum-hall-field B) [--quantum-hall-spin alpha|beta] [--quantum-hall-plane A B] [--quantum-hall-max-q Q] [--quantum-hall-mesh M] [--quantum-hall-save PATH]] [--effective-mass N1 N2 N3 [--effective-mass-k K1,K2,K3] [--effective-mass-tolerance T] [--effective-mass-spin alpha|beta] [--effective-mass-save PATH]] [--wannier-flow N1 N2 N3 [--wannier-flow-axes A B] [--wannier-flow-loop L] [--wannier-flow-points P] [--wannier-flow-offset O] [--wannier-flow-spin alpha|beta] [--wannier-flow-save PATH]] [--transport N1 N2 N3 --transport-temperature T1[,T2,...] [--transport-mesh M] [--transport-doping D | --transport-mu MU] [--transport-save PATH]] [--berry-dipole N1 N2 N3 --berry-dipole-temperature T [--berry-dipole-mesh M] [--berry-dipole-doping D | --berry-dipole-mu MU] [--berry-dipole-unshifted]]
-magnetic/spin: [--hyperfine] [--magnetizability] [--hypermagnetizability] [--cotton-mouton [--cotton-mouton-temperature T]] [--mcd] [--td-ecd-giao] [--magnon] [--spin-orbit (--soc-zeta PATH | --soc-model NAME)] [--g-tensor] [--magnetoelectric] [--moke W1[,W2,...]] [--spinor-alpha W1[,W2,...]] [--heisenberg A:B [--heisenberg-unpaired NA,NB]] [--optical-activity W1[,W2,...] [--optical-activity-origin X,Y,Z]] [--roa W] [--spin-spiral F1,F2,F3 --spiral-factors N1 N2 N3 [--spiral-cone DEG] [--dmi]] [--anisotropy AXES] [--spin-susceptibility] [--pauli-susceptibility] [--spin-couplings] [--nmr-shielding] [--j-couplings] [--stab] [--stab-follow [--stab-max-descents N]] [--nmr-shielding [--nmr-spectrum PATH] [--nmr-broadening PPM] [--nmr-reference EL=SIGMA_PPM]...]
+periodic response: [--elastic [--elastic-fd] [--elastic-relax-ions] [--elastic-strain-step X]] [--toec [--toec-route analytic|stress-differences] [--toec-save PATH]] [--foec [--foec-route analytic|stress-differences] [--foec-save PATH]] [--toec-step X] [--phonons N1 N2 N3 [--phonons-save PATH] [--phonons-vectors-save PATH] [--phonons-band PATH [--phonons-band-points N] [--phonons-band-save PATH] [--nac report|replace:FILE|approx-mulliken] [--nac-epsilon X]]] [--gruneisen N1 N2 N3 [--gruneisen-bulk-modulus B_GPA]] [--phonon-thermo N1 N2 N3 [--phonon-thermo-exclude-imaginary]] [--elastic-moduli] [--crystal-ir N1 N2 N3 --crystal-ir-epsilon X --crystal-ir-damping X [--crystal-ir-save PATH] [--crystal-ir-points N] [--crystal-ir-stop X] [--crystal-ir-born model|dfpt]] [--elph N1 N2 N3 --elph-smearing X --elph-phonon-smearing X --elph-mu-star X [--elph-q-mesh N1 N2 N3] [--elph-smearing-ladder S1,..,Sn] [--elph-points N] [--elph-acoustic-cutoff X] [--elph-save PATH]] [--electrostriction N1 N2 N3 [--electrostriction-route strain-differences|analytic] [--electrostriction-step X] [--electrostriction-columns xx,yy,zz,yz,xz,xy] [--electrostriction-rotation-probe yz|xz|xy]] [--piezo-higher N1 N2 N3 [--piezo-higher-route strain-differences|analytic] [--piezo-higher-inner-step X] [--piezo-higher-outer-step X] [--piezo-higher-columns xx,yy,zz,yz,xz,xy] [--piezo-higher-directions xx,yy,zz,yz,xz,xy] [--piezo-higher-relax-ions]] [--qha N1 N2 N3 [--qha-scales S1,..,S5] [--qha-temperatures T1,..,Tn] [--qha-form birch-murnaghan|vinet]] [--christoffel [--christoffel-fd] [--christoffel-grid N] [--christoffel-direction X,Y,Z] [--christoffel-strain E1,..,E6]] [--eos] [--static-dielectric N1 N2 N3 --static-dielectric-epsilon X] [--dielectric-tensor N1 N2 N3 [--dielectric-tensor-save PATH]] [--quantum-metric N1 N2 N3 [--quantum-metric-save PATH]] [--periodic-beta N1 N2 N3] [--periodic-raman N1 N2 N3 [--periodic-raman-modes]] [--dielectric-q N1 N2 N3 --dielectric-q-point Q1,Q2,Q3] [--born-charges N1 N2 N3 [--born-charges-source model|dfpt] [--born-charges-save PATH]] [--berry-polarization N1 N2 N3 [--berry-polarization-save PATH]] [--piezo N1 N2 N3 [--piezo-step X] [--piezo-columns xx,yy,zz,yz,xz,xy] [--piezo-relax-ions] [--piezo-strain-charge] [--piezo-save PATH]] [--quantum-hall N1 N2 N3 (--quantum-hall-flux P/Q | --quantum-hall-field B) [--quantum-hall-spin alpha|beta] [--quantum-hall-plane A B] [--quantum-hall-max-q Q] [--quantum-hall-mesh M] [--quantum-hall-save PATH]] [--effective-mass N1 N2 N3 [--effective-mass-k K1,K2,K3] [--effective-mass-tolerance T] [--effective-mass-spin alpha|beta] [--effective-mass-save PATH]] [--wannier-flow N1 N2 N3 [--wannier-flow-axes A B] [--wannier-flow-loop L] [--wannier-flow-points P] [--wannier-flow-offset O] [--wannier-flow-spin alpha|beta] [--wannier-flow-save PATH]] [--transport N1 N2 N3 --transport-temperature T1[,T2,...] [--transport-mesh M] [--transport-doping D | --transport-mu MU] [--transport-save PATH]] [--berry-dipole N1 N2 N3 --berry-dipole-temperature T [--berry-dipole-mesh M] [--berry-dipole-doping D | --berry-dipole-mu MU] [--berry-dipole-unshifted]]
+magnetic/spin: [--hyperfine] [--magnetizability] [--magnetizability-gradient] [--hypermagnetizability] [--cotton-mouton [--cotton-mouton-temperature T]] [--mcd] [--td-ecd-giao] [--magnon] [--spin-orbit (--soc-zeta PATH | --soc-model NAME)] [--g-tensor] [--magnetoelectric] [--moke W1[,W2,...]] [--spinor-alpha W1[,W2,...]] [--heisenberg A:B [--heisenberg-unpaired NA,NB]] [--optical-activity W1[,W2,...] [--optical-activity-origin X,Y,Z]] [--roa W] [--spin-spiral F1,F2,F3 --spiral-factors N1 N2 N3 [--spiral-cone DEG] [--dmi]] [--anisotropy AXES] [--spin-susceptibility] [--pauli-susceptibility] [--spin-couplings] [--nmr-shielding] [--j-couplings] [--keep-degenerate-state] [--saddle-check transition-metals|all|off] [--descend-saddle] [--stab] [--stab-follow | --stab-follow-external [--stab-max-descents N]] [--nmr-shielding [--nmr-spectrum PATH] [--nmr-broadening PPM] [--nmr-reference EL=SIGMA_PPM]...]
 vibronic / anharmonic intensities: [--anharm-intensities [--anharm-intensities-raman] [--anharm-intensities-mu3]] [--fc-spectrum PATH [--fc-max-quanta N] [--fc-max-total N] [--fc-broadening CM]] [--vibronic-absorption PATH]
 periodic optical drive: [--floquet OMEGA,FIELD] [--floquet-polarization X,Y,Z] [--floquet-cutoff M] [--floquet-harmonics N] [--floquet-phase RAD] [--floquet-ramp-steps N]
 near-edge absorption: [--nexafs [--nexafs-absorber N] [--nexafs-element C|N|O] [--nexafs-polarization X,Y,Z] [--nexafs-range MIN,MAX] [--nexafs-width EV] [--nexafs-step EV] [--nexafs-cell N1 N2 N3] [--nexafs-save FILE]]
-x-ray absorption: [--xanes (always refuses: no core basis)] [--exafs --exafs-absorber N --exafs-s02 X --exafs-mfp ANGSTROM --exafs-scattering FILE [--exafs-save PATH] [--exafs-rpath X] [--exafs-krange KMIN,KMAX,KSTEP] [--exafs-kweight N] [--exafs-window X] [--exafs-temperature K] [--exafs-sigma2 S1,S2,...]]
+x-ray absorption: [--xanes (always refuses: no core basis)] [--exafs --exafs-absorber N --exafs-s02 X --exafs-mfp ANGSTROM --exafs-scattering FILE [--exafs-save PATH] [--exafs-rpath X] [--exafs-krange KMIN,KMAX,KSTEP] [--exafs-kweight N] [--exafs-window X] [--exafs-temperature K] [--exafs-sigma2 S1,S2,... | --exafs-qgrid N1 N2 N3]]
 output: [--orbitals] [--orbitals-save PATH] [--molden PATH] [--response-save PREFIX]
 Defaults:
   --angstrom
@@ -61,25 +61,40 @@ Defaults:
   --td-triplet       triplet excitations (closed-shell reference only; the
                       plural alias --td-triplets is also accepted)
   --td-tol X         Davidson residual threshold (default 1e-6)
+  --time-odd-exchange
+                     with --td: keep the whole electron-hole attraction. The
+                     default lets the exchange act on the symmetric part of
+                     the transition density alone, so TDA holds one half of
+                     the attraction. TDA and RPA, closed and open shells,
+                     excitation energies and strengths. These are likely
+                     wrong (not compared with reference data); each run
+                     warns. Off by default.
    --td-state K       also compute the ANALYTIC excited-state gradient of state K
-                      (1-based; singlet TDA/RPA only)
+                      (1-based): singlets, triplets and open shells, TDA and
+                      RPA, of a molecule or a cell
    --td-hessian K     also compute the ANALYTIC excited-state Hessian d2E/dR2 of
-                      state K (1-based; singlet TDA/RPA lowest root, molecular
-                      only; triplet / higher roots / open shell / periodic cells
-                      are typed stage-named refusals) with its Eckart-projected
-                      excited-state frequencies [experimental]
+                      state K (1-based) with its projected excited-state
+                      frequencies, for every isolated root of the same
+                      references [experimental]. In a cell both take the
+                      excitations at the Gamma point; with --kpoints those of
+                      the supercell, and the arrays list all its atoms
   --roks             the ROKS (restricted open-shell) reference of an open-shell
-                     input (high-spin; restricted Mermin at --etemp) and, on a
-                     molecule, its ANALYTIC nuclear gradient; a closed shell
-                     needs --unrestricted. CPCM-X is refused for the gradient.
-                     With --opt the optimizer runs on the ROKS surface
-                     (RO-g-xTB; NN models are refused there)
-  --roks-hessian     also the ANALYTIC ROKS Hessian with its projected
-                     harmonic frequencies (molecules, integer occupations,
-                     gas phase)
+                     input (high-spin; restricted Mermin at --etemp) and its
+                     ANALYTIC nuclear gradient; a closed shell needs
+                     --unrestricted. Molecules (also in --efield, ALPB, CPCM-X)
+                     and cells, with --kpoints on the full mesh and per
+                     primitive cell. With --opt the optimizer runs on the ROKS
+                     surface (RO-g-xTB), with --nn on the NN-consistent one
+  --roks-hessian     also the ANALYTIC ROKS Hessian with its projected harmonic
+                     frequencies; for a molecule also the dipole moment, the
+                     static polarizability, the polar tensors and IR intensities
+  --roks-stress      also the ANALYTIC ROKS stress of a cell
   --gks              molecular or periodic noncollinear spinor g-xTB energy
   --gks-gradient     GKS energy and analytic Cartesian gradient at fixed lattice
   --gks-hessian      GKS energy, gradient, and analytic Cartesian Hessian at fixed lattice
+  --gks-stress       analytic stress of a periodic GKS state
+  --gks-follow-instabilities  after convergence, follow each instability against
+                     complex spinor rotations to a lower stationary point
   --gks-orbital-magnetization  projected orbital magnetization of a periodic spinor insulator
   --gks-orbital-mu EH  in-gap chemical potential for orbital magnetization (default: midpoint)
   --gks-spin X,Y,Z,A assign one initial axis-angle spin rotation per atom
@@ -92,17 +107,18 @@ Defaults:
                      the antisymmetric exchange [experimental]. The input is a
                      SINGLET (closed shell, the default: its ground state is
                      S0) or the triplet (--multiplicity 3); odd electron
-                     counts (doublets, quartets) are outside MRSF. Molecules,
+                     counts (doublets, quartets) are outside MRSF. Molecules
+                     (also in --efield, ALPB, CPCM-X) and cells at Gamma, on
                      the integer triplet reference
   --mrsf-state L     also the ANALYTIC gradient of MRSF state L = S<k> or T<k>
-                     (0-based within the channel; S0 = the lowest singlet);
-                     solvation and NN shifts are refused for it
+                     (0-based within the channel; S0 = the lowest singlet), in
+                     the same environments; an NN model is refused for it
   --mrsf-kernel K    covariant (default; exact Goldstone identity) or exchange
   --mrsf-coupling C  mrsf (default; the published MRSF) or ci (union-space CI)
   --mrsf-hessian L   also the ANALYTIC Hessian of MRSF state L (theory
-                     §31.10) with its projected harmonic frequencies; gas
-                     phase; refused within 1e-6 Eh of another root of its
-                     channel
+                     §31.10) with its projected harmonic frequencies; refused
+                     with an NN model and within 1e-6 Eh of another root of
+                     its channel
   --td-ecd           ECD rotatory strengths R_n of every TD state, BOTH gauges
                      (requires --td N; molecular only). R in 10^-40 esu^2 cm^2
                      about a single global gauge origin at (0, 0, 0) bohr;
@@ -119,13 +135,33 @@ Defaults:
                      The Hessian is analytic by default (--hessian-numerical selects FD)
   --raman            Raman activities (A^4/amu) + depolarization ratios:
                      analytic dalpha/dR includes --efield and the isothermal
-                     occupation response at positive --etemp. Closed shells
-                     (gas phase or --alpb) and thermal gas-phase open shells
-                     use 9 solves. Integer-occupation open shells in the gas
-                     phase use 3N+3 coupled UCPHF solves. --cpcmx or a solvated
-                     open shell use displaced polarizabilities with the
-                     reason printed. --nn is refused
-                     on both routes
+                     occupation response at positive --etemp. Closed shells and
+                     thermal references use 9 solves, open shells at integer
+                     occupation 3N+3. --alpb and both --cpcmx modes are
+                     included. A reference without an analytic route (iterated
+                     q-vSZP basis charges, with --hessian-numerical) uses
+                     displaced polarizabilities with the reason printed.
+                     Under --nn both derivatives follow the network
+  --diffuse          take --polarizability, --raman and --td from a response with
+                     added diffuse functions (no two-electron integrals; the
+                     ground state, the frequencies and --ir do not change).
+                     Isolated closed-shell molecules of H, C, N and O in the
+                     gas phase [experimental]. With --td: energies and
+                     strengths of singlets and triplets, TDA and RPA. These
+                     are likely wrong (the parameters were fitted to static
+                     polarizabilities); each run warns. --td-state takes it too,
+                     without --excitation-shifts and --nn
+  --diffuse-memory-limit MIB
+                     largest memory for the matrices of --diffuse (default:
+                     the memory that the system reports as available)
+  --excitation-shifts PATH
+                     with --td N --diffuse: add numbers per shell (Eh) to the
+                     levels of the particle and the hole and to the
+                     interaction, from a TOML file with any of the lists
+                     particle, hole, added, singlet and triplet
+  --shift-derivatives-save PATH
+                     with --td N --diffuse: write the derivatives of the
+                     energies with respect to these numbers (TOML)
   --vib-step X       displacement (bohr) for dalpha/dR on the fallback route
                      only (default 5e-3; the analytic route has no step)
   --ir-spectrum PATH / --raman-spectrum PATH
@@ -146,9 +182,9 @@ Defaults:
                      derivative (design §7 (strain response)) -- one SCF, one frozen-functional
                      Jet pass and 6 strain CPHF solves, no finite difference
                      in the value; it also prints the measured interchange
-                     asymmetry |C_IJ - C_JI|. Closed shell, gas phase, cold
-                     EEQ-BC basis, no external field: any other configuration
-                     (open shell, --efield, --alpb/--cpcmx, --etemp) prints
+                     asymmetry |C_IJ - C_JI|. Closed or open shell, gas phase,
+                     cold EEQ-BC basis, no external field: any other
+                     configuration (--efield, --alpb/--cpcmx, --etemp) prints
                      the reason and falls back to the FD route below
   --elastic-response-iterations N   maximum analytic strain-response solver iterations
   --elastic-fd       take the finite-difference CROSS GATE explicitly: central
@@ -174,8 +210,7 @@ Defaults:
                      q. Exact ON the grid; between grid points use
                      --phonons-band (the Gonze-Lee dipole-dipole split --
                      naive interpolation is refused because it silently
-                     distorts polar branches near Γ). Closed-shell periodic
-                     input only
+                     distorts polar branches near Γ). Periodic input only
   --phonons-save PATH
                      write the per-q frequency table (loadtxt-able text)
   --phonons-vectors-save PATH
@@ -273,7 +308,7 @@ Defaults:
                      −e/0/+e), eigenvector-overlap mode tracking across
                      degenerate/crossing branches (refuses when ambiguous,
                      plan the mode tracking); acoustic/imaginary modes skipped with the
-                     reason printed. Closed-shell periodic input only
+                     reason printed. Periodic input only
   --gruneisen-bulk-modulus B
                      bulk modulus in GPa: adds the QHA linear thermal
                      expansion α(T) table (1/K; Einstein c_v per mode)
@@ -288,7 +323,7 @@ Defaults:
                      (measured −43.9 cm⁻¹ on H2 [2,1,1]), so any cut wide
                      enough to catch them also swallows a real soft mode. An
                      IMAGINARY mode is REFUSED: an unstable structure has no
-                     harmonic free energy. Closed-shell periodic input only
+                     harmonic free energy. Periodic input only
   --phonon-thermo-exclude-imaginary
                      exclude imaginary modes from the sums instead of
                      refusing, naming every one of them in a WARNING. The
@@ -541,6 +576,21 @@ Defaults:
                      between the two forms as the error bar, not either fit's
                      residual; warns when the fitted V0 falls outside the
                      sampled window
+  --mixed-derivatives SLOTS
+                     mixed ANALYTIC third or fourth derivatives over pattern,
+                     strain and field slots, molecular or periodic (Gamma),
+                     closed or open shell. SLOTS: tuples separated by ';',
+                     slots by ','; c<i> = Cartesian coordinate 3*atom+axis,
+                     e<v> = engineering Voigt strain (v = 0..5: xx yy zz yz
+                     xz xy, the --elastic convention), f<a> = unit field
+                     along axis a. Three slots give third derivatives, four
+                     give fourth; one order per call, e.g.
+                     c0,c3,e0;c3,c3,e1 (quoted in the shell). Values in Eh per unit of each slot,
+                     in the slot order given (not symmetrized). An open-shell
+                     cell carries up to two strain slots per tuple; a warning
+                     names the strains whose values have not been compared
+                     with finite differences. Anything the engines do not
+                     carry is refused by name
   --quartic-fc N1 N2 N3
                      periodic FOURTH-order force constants Φ⁽⁴⁾ — the material
                      a four-phonon transport solver consumes. Default:
@@ -599,6 +649,15 @@ Defaults:
                      tensor — nothing here feeds it there. Closed-shell 3D bulk
   --dielectric-tensor-save PATH
                      write ε∞ and α^cell as loadtxt-able text (6 rows x 3)
+  --quantum-metric N1 N2 N3
+                     the quantum metric of the occupied bands on the k grid of
+                     that torus, the spread of the electrons that it fixes,
+                     and the Berry curvature at each k point. 3D bulk
+                     insulators, closed or collinear open shell
+  --quantum-metric-save PATH
+                     write the conductivity of the transitions between the
+                     bands and both sides of the sum rule
+                     int Re sigma/w dw = (pi/V) metric
   --dielectric-q N1 N2 N3
                      the longitudinal test-charge dielectric function at finite q.
                      Its inverse is 1 + (4π/|q|²) χ(q), where χ(q) is the induced
@@ -909,7 +968,8 @@ Defaults:
                      through the imaginary CPSCF on the pair-midpoint London
                      Hamiltonian with the declared T^mag extension - the same
                      Hamiltonian --bfield converges (design §8.2 (the imaginary response and magnetizability)).
-                     Molecular; closed shell, or a collinear open shell
+                     A periodic insulator gives chi per primitive cell on
+                     the --kpoints mesh. Closed shell, or a collinear open shell
                      (--uhf), where the imaginary CPSCF is solved per spin
                      and the spin-Zeeman block is excluded (a permanent
                      moment, not a susceptibility). [experimental]: g-xTB is
@@ -918,13 +978,22 @@ Defaults:
                      translation, symmetry, the one-centre closed form, the
                      finite-B complex-SCF oracle) while absolute accuracy is
                      not claimed
+  --magnetizability-gradient
+                     analytic nuclear derivative dchi/dR (a.u. per bohr) of
+                     the --magnetizability tensor, one row per Cartesian
+                     coordinate. Molecules, and periodic insulators per
+                     primitive cell on the --kpoints mesh, where an atom
+                     moves with its lattice images; closed or collinear open
+                     shell with integer occupations
   --hypermagnetizability
                      pure magnetic X(B,B,B,B) = -d^4E/dB^4, all 81 components
                      in Gaussian magnetic atomic units. Analytic stationary
                      Taylor energy with imaginary first-order and real
                      second-order CPSCF; directional reconstruction and
-                     convergence reported. Molecular, restricted or collinear
-                     unrestricted integer occupations; spin-Zeeman excluded.
+                     convergence reported. Restricted or collinear
+                     unrestricted integer occupations of a molecule, or of a
+                     periodic insulator per primitive cell on the --kpoints
+                     mesh; spin-Zeeman excluded.
                      Uses the pair-midpoint London Hamiltonian plus T^mag.
                      Absolute magnetic accuracy remains experimental
   --vcd             analytic harmonic VCD sticks: production APT and orbital
@@ -967,21 +1036,25 @@ Defaults:
                      SAME state, in cm^3 G^-2 mol^-1 beside the a.u. bracket.
                      No default temperature: the Langevin term IS the
                      temperature dependence
-  --mcd              isotropic Faraday A/B/C coefficients for molecular
+  --mcd              isotropic Faraday A/B/C coefficients for
                      spin-conserving TD with the pair-midpoint London
-                     phase. Select full RPA with --td-full. Returns
+                     phase. A crystal gives its vertical excitations per
+                     primitive cell on the --kpoints mesh. Select full RPA with --td-full. Returns
                      complete excited bands through --td N (default 5).
                      A is absent for an isolated excitation. The orbital model
                      holds spin populations fixed. Field in Gaussian a.u.
-  --td-ecd-giao      pair-midpoint London length-gauge ECD for field-free,
-                     molecular spin-conserving RPA with integer occupations.
+  --td-ecd-giao      pair-midpoint London length-gauge ECD for field-free
+                     spin-conserving RPA with integer occupations.
                      Restricted and collinear open-shell references are supported.
+                     A crystal gives its vertical excitations per primitive
+                     cell on the --kpoints mesh.
                      Reports excitation energies, transition moments, rotatory
                      strengths and the RPA residual. Use --td N to select the
                      state count (default 5).
   --td-ecd-giao-full-phase
                      London length-gauge ECD with operator-valued magnetic
                      derivatives of the molecular Gaussian integrals.
+  --td-ecd-giao-tda  the same strengths from the Tamm-Dancoff excitations.
   --magnon           the transverse (spin-flip) susceptibility chi+-(q = 0)
                      of a molecular reference (design §9.3 magnon DFPT, The molecular magnon step/the shell-resolved magnon step): the response of the shell magnetization m+ to a
                      transverse shell field, shell x shell and atom-resolved,
@@ -1207,11 +1280,11 @@ Defaults:
                      Molecular, kT = 0
   --nmr-shielding    Orbital NMR shielding tensors sigma (ppm) per nucleus.
                      Analytic PSO, pair-midpoint DSO and GIAO cross terms on
-                     the London Hamiltonian with T^mag. Molecular, restricted
+                     the London Hamiltonian with T^mag. Restricted
                      or collinear UHF, at zero electronic temperature. UHF
-                     uses fixed spin populations. [experimental] The model
-                     lacks core shells. A periodic cell is a typed
-                     converse-NMR deferral (design §8.5)
+                     uses fixed spin populations. A bulk insulator gives the
+                     nuclei of one primitive cell on the --kpoints mesh.
+                     [experimental] The model lacks core shells
   --j-couplings      the FULL indirect spin-spin coupling J (design §9.2, Nuclear-moment perturbations and J coupling) per ordered pair, with the FOUR CHANNELS REPORTED
                      SEPARATELY as well as the total: FC and SD (triplet
                      responses), PSO (the imaginary/anti-Hermitian response,
@@ -1233,12 +1306,35 @@ Defaults:
                      Zero frequency reproduces the isothermal --polarizability.
                      At finite electronic temperature the positive-frequency
                      response retains the converged fractional occupations.
-                     Post-SCF CPCM-X accepts an undamped zero frequency for
-                     a real collinear reference, including thermal occupations.
+                     With post-SCF CPCM-X the restoring part is the
+                     quasi-energy derivative on the driven conductor density.
+  --lanczos-spectrum PATH
+                     the coupled polarizability tensor and the absorption
+                     cross section over a whole range of frequencies from ONE
+                     Krylov space, written as a table; prints the poles with
+                     their strengths. Molecules, closed and open shells
+  --lanczos-range FROM TO STEP
+                     its frequencies in Hartree (default 0 1.5 0.005)
+  --lanczos-width G  its half width in Hartree (default 0.01)
+  --lanczos-vectors N / --lanczos-tolerance X
+                     stop at N vectors (default 600) or once the relative
+                     residual of every frequency is below X (default 1e-6)
   --alpha-damping G  positive retarded width G in Hartree for --alpha-omega.
                      Reports real and imaginary tensors in atomic units.
                      The reference ensemble remains fixed, including at
                      zero real frequency.
+  --time-odd-exchange
+                     include the time-odd exchange kernel in --alpha-omega,
+                     --beta and --gamma: (A-B) = Delta + K^-, the response of
+                     the complex g-xTB Hamiltonian that the full_complex
+                     Floquet solver uses. Off by default. Closed and
+                     collinear open shells of a gapped molecular reference
+                     at zero electronic temperature, undamped; damping,
+                     smeared occupations, iterated basis charges and
+                     post-SCF CPCM-X are refused with the reason. The
+                     lowest paired root moves down, so the resonance windows
+                     narrow. --beta static then runs the dynamic driver at
+                     the static arguments.
   --gamma            EXPERIMENTAL: the second hyperpolarizability gamma, from
                      the analytic 2n+2 assembly (no finite differences). Every
                      leg enters through its SIGNED response U(+-w) and every
@@ -1252,10 +1348,10 @@ Defaults:
                      shell (per spin, open-shell dynamic response, theory 24.11). MOLECULAR
                      ONLY, for the same position-operator reason
                      --polarizability and --beta are.
-                     With post-SCF CPCM-X, real collinear states have a
-                     static analytic restoring response, including thermal
-                     occupations at fixed spin particle numbers.
-                     A frequency or damping requires its time model.
+                     With post-SCF CPCM-X, real collinear states include
+                     the restoring free energy: its static derivatives
+                     without a frequency or width, and its quasi-energy
+                     derivative with one.
   --gamma-process P  which set of arguments: static (the default,
                      gamma(0; 0, 0, 0)), thg (gamma(-3w; w, w, w)), kerr (the
                      optical Kerr effect gamma(-w; w, w, -w)) or dc-kerr (the
@@ -1276,10 +1372,36 @@ Defaults:
                      eigenvalues even when a signed frequency sum is zero.
                      An undamped static request follows thermal equilibrium
                      at fixed electron count in each spin channel.
+  --keep-degenerate-state
+                     keep an open-shell state that filled one component of a
+                     degenerate shell where the SCF stopped. By default such a
+                     state (the pi shell of a nearly linear radical; CH3O,
+                     C5H5, CH4+, ... that break a discrete symmetry of their
+                     geometry) is converged tightly and put on the lowest of
+                     its symmetry-equivalent orientations, so the energy,
+                     forces, Hessian and responses do not depend on where the
+                     SCF started. For some f-block molecules (NdCl3, PmCl3,
+                     DyCl3, FmCl3, ...) this settling reaches a lower state
+                     than the reference g-xTB program does; this flag keeps
+                     the SCF's own state, which is the reference program's
+  --saddle-check transition-metals|all|off
+                     which molecules are checked for an SCF state that is a
+                     saddle of the energy in the orbital rotations (by the
+                     lowest eigenvalue of the electronic Hessian): molecules
+                     with a d- or f-block element (default), every
+                     molecule, or none. A saddle is
+                     reported with a RESULT LIKELY WRONG warning on the energy
+                     and every derivative; the state is kept, as the reference
+                     g-xTB program leaves it. Periodic Gamma cells are always
+                     checked
+  --descend-saddle   follow a molecule's saddle down its lowest mode to a
+                     minimum. The result is then no longer the reference
+                     program's state
   --stab             wavefunction stability analysis (design §17 STAB): the
                      lowest electronic-Hessian eigenvalues per channel
                      (internal-real / external-spin / external-complex on a
-                     restricted reference; unrestricted-internal on UHF),
+                     restricted reference; unrestricted-internal /
+                     external-complex / external-generalized on UHF),
                      each with its verdict (STABLE / UNSTABLE / INDEFINITE),
                      dominant excitation and design §2.2 provenance.
                      Report-only; the SCF path is untouched. Molecular and
@@ -1293,10 +1415,16 @@ Defaults:
                      other property, which are then all computed on the
                      stabilized reference. The reference class is never
                      switched: an external instability (RHF -> UHF triplet,
-                     complex) is reported with a WARNING, not followed; to
-                     go to the broken-symmetry UHF, add --unrestricted
-                     yourself (its internal channel then carries it).
-                     Opt-in: without it nothing re-converges
+                     complex, noncollinear) is reported with a WARNING, not
+                     followed; to go to the broken-symmetry UHF, add
+                     --unrestricted yourself (its internal channel then
+                     carries it). Opt-in: without it nothing re-converges
+  --stab-follow-external
+                     --stab-follow, then follow the lowest external
+                     instability of the final reference into the complex
+                     noncollinear spinor SCF. Prints its energy, <S²> and
+                     atomic spin vectors beside the collinear reference,
+                     which every other property still uses
   --stab-max-descents N
                      the cap on --stab-follow's descents (default 3; each is
                      followed by one stability analysis); reaching it while
@@ -1309,7 +1437,7 @@ Defaults:
                       write the first-order response as loadtxt-able text with
                       self-describing headers: PREFIX.uf.txt (U^F amplitudes,
                       both spins where unrestricted), PREFIX.dpdf.txt (dP/dF),
-                      PREFIX.dpdr.txt (dP/dR; closed shell, not under --nn)
+                      PREFIX.dpdr.txt (dP/dR; closed shell)
    --multipole-gradient N
                       analytic dM^(N)/dR of the molecular moment about the
                       CENTRE OF MASS, with the translational sum-rule residual
@@ -1397,11 +1525,14 @@ Defaults:
                      fourth charge derivatives of the restoring free energy.
                      post-scf: the reference method -- conductor SCF, then the
                      non-electrostatic half on the converged charges, with the
-                     electronic charge response (dq/dR, d2q/dR2) carried
-                     through the analytic gradient and Hessian (3N first-order
-                     and 3N(3N+1)/2 second-order response solves).
-                     Beta and gamma require the electric derivatives of the
-                     additive restoration on the conductor density.
+                     electronic charge response carried through the analytic
+                     gradient and Hessian (3N first-order response solves and
+                     one more for the restoring potential). The dipole moment,
+                     IR and Raman intensities, the hyperpolarizabilities,
+                     --magnetizability and --nmr-shielding are derivatives of
+                     the same total energy. Options that describe the density
+                     of the conductor SCF (excitations, orbitals, spin
+                     properties, optical activity) are named in the output.
                      electrostatic: the CPCM core alone at the solvent's
                      dielectric constant, without restoration or CDS.
                      Requires --cpcmx; eps:VALUE admits electrostatic only.
@@ -1430,8 +1561,8 @@ Defaults:
                      occupied closed shell or a collinear open shell.
                      For a real collinear reference, static post-SCF CPCM-X
                      uses analytic Taylor derivatives of restoring free energy,
-                     including thermal occupations. A frequency or damping requires its
-                     time model. The result prints the route and permutation
+                     including thermal occupations; a frequency or width
+                     selects its quasi-energy derivative. The result prints the route and permutation
                      asymmetry.
   --beta-step X      field step in atomic units for the field-difference route,
                      which the library keeps as the analytic route's cross gate.
@@ -1593,7 +1724,9 @@ Defaults:
                      excitation energy requires both converged optimizations.
                      Writes
                      <input>.opt-excited.xyz and, with --opt-traj, a separate
-                     .excited.xyz trajectory. Molecular only (periodic excited states).
+                     .excited.xyz trajectory. In a
+                     cell the atoms relax at fixed lattice, with --kpoints
+                     those of the supercell.
   --fc-spectrum PATH Franck-Condon vibronic band of the state --opt-excited
                      located: the Duschinsky rotation J and displacement K
                      between the two OPTIMIZED geometries (Eckart-aligned,
@@ -1625,6 +1758,7 @@ Defaults:
   --vibronic-grid MIN MAX STEP Gaussian absorption cross section in cm^2/molecule on a cm^-1 grid
                                --fc-max-quanta, --fc-max-total and --fc-broadening select final states and width
   --floquet OMEGA,FIELD    fixed molecular Hamiltonian in a monochromatic field (atomic units)
+                           (restricted singlet, or one frozen problem per spin channel for --uhf)
   --floquet-polarization X,Y,Z   linear polarization direction (default 0,0,1)
   --floquet-cutoff M       photon sectors -M through +M (default 4)
   --floquet-harmonics N    highest electronic dipole harmonic (default 3)
@@ -1642,6 +1776,8 @@ Defaults:
   --extended-tda-hessian K          analytic Cartesian Hessian of augmented TDA root K (1-based)
   --extended-rpa-hessian K          analytic Cartesian Hessian of augmented full RPA root K (1-based)
   --ionic-spin-orbit-excitations N  atomic Fr, Ra+ and Lr16+ spin-orbit gaps and strengths
+  --ionic-two-component-excitations N  molecular two-component attachment levels and lines with
+                     Fr, Ra or Lr spin-orbit cores (doublet parent, closed-shell ion)
   --ionic-mcd-curie N  Faraday C for N atomic spin-orbit multiplets of Fr, Ra+ or Lr16+
   --ionic-mcd-temperature K  ground-multiplet population temperature (default 300 K)
   --molecular-mcd-curie N  weak-field population contribution of N complete CI bands
@@ -1661,6 +1797,8 @@ Defaults:
   --ionic-max-l L    largest added angular momentum, 0 through 2 (default 1)
   --ionic-multiplicity M  spin multiplicity of the ion after removal of one electron
   --ionic-metric-cutoff T  relative overlap rank threshold (default 1e-9)
+  --ionic-memory-limit MIB  largest memory for the dense arrays of the ionic and extended
+                     models (default: the memory that the system reports as available)
   --nexafs           calculate site-resolved C, N and O K-edge absorption
   --nexafs-absorber N  select one primitive atom (1-based; default all C/N/O sites)
   --nexafs-element C|N|O  select all absorbers of this element
@@ -1714,6 +1852,11 @@ Defaults:
                      the connection a standalone EXAFS code cannot make. It
                      is never defaulted to zero: sigma^2 = 0 is the physical
                      claim of a rigid lattice at T = 0.
+  --exafs-qgrid N1 N2 N3
+                     the commensurate phonon q grid of a PERIODIC cell, whose
+                     sigma^2 is a sum over the Brillouin zone (one analytic
+                     Hessian of the N1 x N2 x N3 supercell). A periodic cell
+                     takes this flag or --exafs-sigma2; converge sigma^2 in it.
   --anharm-route analytic|mode-differenced
                      which route --anharm takes. analytic (the default) uses
                      route (a) wherever it applies and falls back to route (b)
@@ -1743,23 +1886,20 @@ Neural-network parameters (EXPERIMENTAL; NN-xTB, Nat. Commun. 17:7302 (2026)):
                      from each atom's environment, so two carbons in different
                      groups no longer share a hardness. The functional form is
                      unchanged; only where the numbers come from changes.
-                     Molecular only. WITHOUT a checkpoint nothing changes, and
-                     an untrained checkpoint is bit-identical to no checkpoint.
-                     Single-point and --opt forces are CONSISTENT with the NN
-                     energy: the (dE/dp)(dp/dR) chain is assembled from the
-                     full-SCF parameter adjoint and the network's position VJP,
-                     at 2 x (shift slots) extra SCF solves per force. Refused
-                     with --hessian-analytic, --hessian-numerical, --ir,
-                     --raman, --molden, --dc and --anharm (those pipelines do
-                     not carry the NN force chain yet, and the --molden basis
-                     rebuild does not thread the shifts; refusing is honest,
-                     each refusal names its reason); refused on
-                     periodic input (the neighbour graph has no lattice
-                     images). This flag is INFERENCE; producing a checkpoint is
-                     the separate `gxtb-rs-train` binary (built with the
-                     `train` cargo feature), documented in docs/nn-xtb.md.
+                     WITHOUT a checkpoint nothing changes, and an untrained
+                     checkpoint is bit-identical to no checkpoint.
+                     The forces, --opt, --stress, --cell-opt, --hessian, --ir
+                     and --raman differentiate the NN energy itself: the shifts
+                     follow the atoms and the cell, for closed and open shells.
+                     So do --anharm, --phonons, --elastic, --eos, --toec,
+                     --cubic-fc, --born-charges, --piezo and their relatives.
+                     Refused: --molden, --dc, --td-state, --td-hessian, MRSF,
+                     --magnetizability-gradient, --roa, --vibronic-absorption,
+                     and --ir / --raman of a cell (--crystal-ir runs).
+                     This flag is INFERENCE; `gxtb-rs-train` produces
+                     checkpoints (docs/nn-xtb.md).
 
-Divide-and-conquer (EXPERIMENTAL; DC-g-xTB, ChemRxiv 10.26434/chemrxiv.15007156):
+Divide-and-conquer (EXPERIMENTAL; DC-g-xTB, ChemRxiv 10.26434/chemrxiv.15007156/v1):
   --dc               solve the SCF on overlapping subsystems sharing ONE chemical
                      potential, instead of diagonalizing the whole molecule. The
                      reported energy is the ELECTRONIC Mermin free energy
@@ -1831,18 +1971,23 @@ machine-precision gates only, see src/periodic/THEORY.md):
                      historical bulk, bit for bit.
                      WHAT IS APPROXIMATE AND GATED: the electrostatics stays on
                      the 3D Ewald sum over the vacuum-padded cell, i.e. the
-                     energy of an infinite STACK of copies. After the SCF the
-                     run evaluates (a) the tin-foil depolarization term
-                     2*pi*M_perp^2/V the 3D sum lacks relative to the isolated
-                     system (nonzero for a slab/chain with a dipole along its
-                     vacuum direction; decays only as 1/L_vac) and (b) a
-                     rigorous bound on the remaining replica interaction
-                     (exponential in the vacuum for slabs, 1/L_vac^4 for
-                     chains), prints both, and REFUSES the run when either
-                     exceeds 1e-6 Eh per cell: (a) as not-implemented (the
-                     Yeh-Berkowitz correction / a 2D-1D Ewald sum, roadmap
-                     The Ewald structure-factor route), (b) as invalid input naming the vacuum that would
-                     do. A charged slab/chain is refused before the SCF (the
+                     energy of an infinite STACK of copies. For a slab the sum
+                     contains the slab dipole term (Yeh-Berkowitz), which
+                     removes the uniform field between the copies in the
+                     energy, the orbital energies and every derivative: a
+                     polar slab is computed like any other, and orbital
+                     energies are measured from the middle of the two vacuum
+                     levels. After the SCF the run evaluates (a) that term
+                     (for a chain the estimate 2*pi*M_perp^2/V, which is NOT
+                     in the energy), (b) a rigorous bound on the remaining
+                     replica interaction (exponential in the vacuum for slabs,
+                     1/L_vac^4 for chains) and, for a slab, (c) the step of
+                     the electrostatic potential from one side to the other,
+                     prints them, and REFUSES the run when the bound exceeds
+                     1e-6 Eh per cell (invalid input naming the vacuum that
+                     would do) or when a chain has a dipole across it (not
+                     implemented; roadmap the Ewald structure-factor route).
+                     A charged slab/chain is refused before the SCF (the
                      neutralizing background would fill the vacuum).
                      --stress on a slab/chain is the affine-strain derivative
                      (1/V) dE/deps of the computed energy, all nine components,
@@ -1862,8 +2007,10 @@ machine-precision gates only, see src/periodic/THEORY.md):
                      and 1D, not an approximation the vacuum converges
                      (roadmap the Ewald structure-factor route).
   --kpoints N1 N2 N3 Γ-centered k-grid via the BvK supercell engine (energies and
-                     forces are per SUPERCELL = N1*N2*N3 primitive cells;
-                     closed shell only)
+                     forces are per SUPERCELL = N1*N2*N3 primitive cells).
+                     With --uhf N the unpaired electrons are per primitive
+                     cell, parallel in all cells, and each spin channel has its
+                     own Fermi level
   --kpoints-symmetry fold the k grid onto its time-reversal irreducible set
                      (H(-k) = H(k)*, so k and -k contribute identically to the
                      real-space density). Saves about half the eigensolves on a
@@ -1884,7 +2031,8 @@ machine-precision gates only, see src/periodic/THEORY.md):
   --bands-points N   points per path segment (default 41)
   --bands-save PATH  write the band structure as a text table
   --dos              density of states, Gaussian-broadened over the SCF k grid
-                     (states/Eh per primitive cell). Requires --kpoints.
+                     (states/Eh per primitive cell). Requires --kpoints. An
+                     open shell reports alpha, then beta, as does --bands
   --dos-broadening X Gaussian sigma in eV (default 0.1)
   --dos-points N     energy grid points (default 2001)
   --dos-save PATH    write the density of states as a text table
@@ -1929,9 +2077,9 @@ machine-precision gates only, see src/periodic/THEORY.md):
 
 Every public entry point, in alphabetical order. Molecular inputs use atomic units (positions in bohr, energies in Hartree, gradients in Hartree/bohr); spectrum axes and widths use the units declared by their functions (ppm, eV or cm^-1). The signature is the extension's typed stub (`python/gxtb_rs/gxtb_rs.pyi`; `= ...` marks a keyword with a library default), or the actual wrapper when it accepts a result dict instead of raw arrays. The returned keys are the stub's `TypedDict`, and the text is the wrapper's docstring. For worked examples see [interfaces.md](interfaces.md#python-api-native-atomic-units); for MRSF-g-xTB and RO-g-xTB see [excited-states-and-magnetism.md](excited-states-and-magnetism.md#mrsf-g-xtb-and-ro-g-xtb).
 
-136 entry points:
+141 entry points:
 
-[`analytic_cubic_force_constants`](#py-analytic-cubic-force-constants) [`analytic_cubic_force_constants_along`](#py-analytic-cubic-force-constants-along) [`analytic_cubic_force_constants_block`](#py-analytic-cubic-force-constants-block) [`analytic_quartic_force_constants`](#py-analytic-quartic-force-constants) [`analytic_quartic_force_constants_block`](#py-analytic-quartic-force-constants-block) [`analytic_quartic_force_constants_tensor`](#py-analytic-quartic-force-constants-tensor) [`anharmonic`](#py-anharmonic) [`anharmonic_intensities`](#py-anharmonic-intensities) [`bands`](#py-bands) [`berry_curvature_dipole`](#py-berry-curvature-dipole) [`berry_polarization`](#py-berry-polarization) [`boltzmann_transport`](#py-boltzmann-transport) [`born_charges`](#py-born-charges) [`broken_symmetry_exchange`](#py-broken-symmetry-exchange) [`christoffel_velocities`](#py-christoffel-velocities) [`conceptual_dft`](#py-conceptual-dft) [`converse_nmr_shieldings`](#py-converse-nmr-shieldings) [`cotton_mouton`](#py-cotton-mouton) [`crystal_ir`](#py-crystal-ir) [`cubic_force_constants`](#py-cubic-force-constants) [`cubic_force_constants_along`](#py-cubic-force-constants-along) [`dc_stress`](#py-dc-stress) [`dielectric_at_q`](#py-dielectric-at-q) [`dielectric_tensor`](#py-dielectric-tensor) [`divide_conquer`](#py-divide-conquer) [`dmi`](#py-dmi) [`dos`](#py-dos) [`dynamic_polarizability`](#py-dynamic-polarizability) [`ecd_spectrum`](#py-ecd-spectrum) [`effective_mass`](#py-effective-mass) [`elastic_constants`](#py-elastic-constants) [`elastic_moduli`](#py-elastic-moduli) [`electron_phonon`](#py-electron-phonon) [`electronic_structure`](#py-electronic-structure) [`electrostriction`](#py-electrostriction) [`equation_of_state`](#py-equation-of-state) [`exafs`](#py-exafs) [`excitations`](#py-excitations) [`extended_energy_gradient`](#py-extended-energy-gradient) [`extended_energy_hessian`](#py-extended-energy-hessian) [`extended_excitations`](#py-extended-excitations) [`fermi_contact_couplings`](#py-fermi-contact-couplings) [`floquet_branch_overlap`](#py-floquet-branch-overlap) [`floquet_dynamics`](#py-floquet-dynamics) [`floquet_geometry`](#py-floquet-geometry) [`floquet_hessian`](#py-floquet-hessian) [`floquet_multitone`](#py-floquet-multitone) [`floquet_nonlinear`](#py-floquet-nonlinear) [`floquet_path`](#py-floquet-path) [`floquet_scc`](#py-floquet-scc) [`floquet_spectrum`](#py-floquet-spectrum) [`floquet_surface`](#py-floquet-surface) [`fourth_order_elastic_constants`](#py-fourth-order-elastic-constants) [`franck_condon`](#py-franck-condon) [`frequencies`](#py-frequencies) [`frequencies_report`](#py-frequencies-report) [`frontier_gap_gradient`](#py-frontier-gap-gradient) [`g_tensor`](#py-g-tensor) [`gks`](#py-gks) [`gks_orbital_magnetization`](#py-gks-orbital-magnetization) [`gruneisen`](#py-gruneisen) [`hall_conductivity`](#py-hall-conductivity) [`hessian`](#py-hessian) [`hessian_report`](#py-hessian-report) [`hyper_raman`](#py-hyper-raman) [`hyperfine`](#py-hyperfine) [`hypermagnetizability`](#py-hypermagnetizability) [`hyperpolarizability`](#py-hyperpolarizability) [`ionic_attachment_excitations`](#py-ionic-attachment-excitations) [`ionic_energy_gradient`](#py-ionic-energy-gradient) [`ionic_energy_hessian`](#py-ionic-energy-hessian) [`ionic_mcd_curie`](#py-ionic-mcd-curie) [`ionic_parent_excitations`](#py-ionic-parent-excitations) [`ionic_spin_orbit_excitations`](#py-ionic-spin-orbit-excitations) [`ionic_virtual_orbitals`](#py-ionic-virtual-orbitals) [`magnetic_anisotropy`](#py-magnetic-anisotropy) [`magnetic_field`](#py-magnetic-field) [`magnetic_field_gradient`](#py-magnetic-field-gradient) [`magnetizability`](#py-magnetizability) [`magneto_optical`](#py-magneto-optical) [`magnetoelectric`](#py-magnetoelectric) [`magnon`](#py-magnon) [`mcd`](#py-mcd) [`molecular_mcd_curie`](#py-molecular-mcd-curie) [`molecular_multipole`](#py-molecular-multipole) [`mrsf`](#py-mrsf) [`multipole_gradient`](#py-multipole-gradient) [`nexafs`](#py-nexafs) [`nmr_shieldings`](#py-nmr-shieldings) [`nmr_spectrum`](#py-nmr-spectrum) [`optical_activity`](#py-optical-activity) [`optimize_excited_state`](#py-optimize-excited-state) [`optimize_floquet`](#py-optimize-floquet) [`optimize_periodic`](#py-optimize-periodic) [`orbital_energy_gradients`](#py-orbital-energy-gradients) [`pauli_susceptibility`](#py-pauli-susceptibility) [`periodic_dc`](#py-periodic-dc) [`periodic_hyperpolarizability`](#py-periodic-hyperpolarizability) [`periodic_magnetic_gamma_scf`](#py-periodic-magnetic-gamma-scf) [`periodic_raman`](#py-periodic-raman) [`periodic_single_point`](#py-periodic-single-point) [`phonon_band`](#py-phonon-band) [`phonon_thermodynamics`](#py-phonon-thermodynamics) [`phonons`](#py-phonons) [`piezo_higher`](#py-piezo-higher) [`piezoelectric_tensor`](#py-piezoelectric-tensor) [`polarizability`](#py-polarizability) [`projected_direct_nmr_shieldings`](#py-projected-direct-nmr-shieldings) [`quantum_hall`](#py-quantum-hall) [`quartic_force_constants`](#py-quartic-force-constants) [`quartic_force_constants_along`](#py-quartic-force-constants-along) [`quasi_harmonic`](#py-quasi-harmonic) [`response_derivatives`](#py-response-derivatives) [`response_diagnostic`](#py-response-diagnostic) [`roa`](#py-roa) [`roks`](#py-roks) [`save_orbitals`](#py-save-orbitals) [`second_hyperpolarizability`](#py-second-hyperpolarizability) [`single_point`](#py-single-point) [`spin_conceptual_dft`](#py-spin-conceptual-dft) [`spin_orbit`](#py-spin-orbit) [`spin_spin_couplings`](#py-spin-spin-couplings) [`spin_spiral`](#py-spin-spiral) [`spin_susceptibility`](#py-spin-susceptibility) [`spinor_dynamic_polarizability`](#py-spinor-dynamic-polarizability) [`stability`](#py-stability) [`static_dielectric`](#py-static-dielectric) [`td_ecd`](#py-td-ecd) [`td_ecd_giao`](#py-td-ecd-giao) [`third_order_elastic_constants`](#py-third-order-elastic-constants) [`vcd`](#py-vcd) [`vibrational_spectra`](#py-vibrational-spectra) [`vibronic_absorption`](#py-vibronic-absorption) [`wannier_flow`](#py-wannier-flow) [`write_molden`](#py-write-molden) [`xanes`](#py-xanes)
+[`analytic_cubic_force_constants`](#py-analytic-cubic-force-constants) [`analytic_cubic_force_constants_along`](#py-analytic-cubic-force-constants-along) [`analytic_cubic_force_constants_block`](#py-analytic-cubic-force-constants-block) [`analytic_mixed_derivatives`](#py-analytic-mixed-derivatives) [`analytic_quartic_force_constants`](#py-analytic-quartic-force-constants) [`analytic_quartic_force_constants_block`](#py-analytic-quartic-force-constants-block) [`analytic_quartic_force_constants_tensor`](#py-analytic-quartic-force-constants-tensor) [`anharmonic`](#py-anharmonic) [`anharmonic_intensities`](#py-anharmonic-intensities) [`bands`](#py-bands) [`berry_curvature_dipole`](#py-berry-curvature-dipole) [`berry_polarization`](#py-berry-polarization) [`boltzmann_transport`](#py-boltzmann-transport) [`born_charges`](#py-born-charges) [`broken_symmetry_exchange`](#py-broken-symmetry-exchange) [`christoffel_velocities`](#py-christoffel-velocities) [`conceptual_dft`](#py-conceptual-dft) [`converse_nmr_shieldings`](#py-converse-nmr-shieldings) [`cotton_mouton`](#py-cotton-mouton) [`crystal_ir`](#py-crystal-ir) [`cubic_force_constants`](#py-cubic-force-constants) [`cubic_force_constants_along`](#py-cubic-force-constants-along) [`dc_stress`](#py-dc-stress) [`dielectric_at_q`](#py-dielectric-at-q) [`dielectric_tensor`](#py-dielectric-tensor) [`divide_conquer`](#py-divide-conquer) [`dmi`](#py-dmi) [`dos`](#py-dos) [`dynamic_polarizability`](#py-dynamic-polarizability) [`ecd_spectrum`](#py-ecd-spectrum) [`effective_mass`](#py-effective-mass) [`elastic_constants`](#py-elastic-constants) [`elastic_moduli`](#py-elastic-moduli) [`electron_phonon`](#py-electron-phonon) [`electronic_structure`](#py-electronic-structure) [`electrostriction`](#py-electrostriction) [`equation_of_state`](#py-equation-of-state) [`exafs`](#py-exafs) [`excitations`](#py-excitations) [`extended_energy_gradient`](#py-extended-energy-gradient) [`extended_energy_hessian`](#py-extended-energy-hessian) [`extended_excitations`](#py-extended-excitations) [`fermi_contact_couplings`](#py-fermi-contact-couplings) [`floquet_branch_overlap`](#py-floquet-branch-overlap) [`floquet_dynamics`](#py-floquet-dynamics) [`floquet_geometry`](#py-floquet-geometry) [`floquet_hessian`](#py-floquet-hessian) [`floquet_multitone`](#py-floquet-multitone) [`floquet_nonlinear`](#py-floquet-nonlinear) [`floquet_path`](#py-floquet-path) [`floquet_scc`](#py-floquet-scc) [`floquet_spectrum`](#py-floquet-spectrum) [`floquet_surface`](#py-floquet-surface) [`fourth_order_elastic_constants`](#py-fourth-order-elastic-constants) [`franck_condon`](#py-franck-condon) [`frequencies`](#py-frequencies) [`frequencies_report`](#py-frequencies-report) [`frontier_gap_gradient`](#py-frontier-gap-gradient) [`g_tensor`](#py-g-tensor) [`gks`](#py-gks) [`gks_orbital_magnetization`](#py-gks-orbital-magnetization) [`gruneisen`](#py-gruneisen) [`hall_conductivity`](#py-hall-conductivity) [`hessian`](#py-hessian) [`hessian_report`](#py-hessian-report) [`hyper_raman`](#py-hyper-raman) [`hyperfine`](#py-hyperfine) [`hypermagnetizability`](#py-hypermagnetizability) [`hyperpolarizability`](#py-hyperpolarizability) [`ionic_attachment_excitations`](#py-ionic-attachment-excitations) [`ionic_energy_gradient`](#py-ionic-energy-gradient) [`ionic_energy_hessian`](#py-ionic-energy-hessian) [`ionic_mcd_curie`](#py-ionic-mcd-curie) [`ionic_parent_excitations`](#py-ionic-parent-excitations) [`ionic_spin_orbit_excitations`](#py-ionic-spin-orbit-excitations) [`ionic_two_component_excitations`](#py-ionic-two-component-excitations) [`ionic_virtual_orbitals`](#py-ionic-virtual-orbitals) [`lanczos_spectrum`](#py-lanczos-spectrum) [`magnetic_anisotropy`](#py-magnetic-anisotropy) [`magnetic_field`](#py-magnetic-field) [`magnetic_field_gradient`](#py-magnetic-field-gradient) [`magnetizability`](#py-magnetizability) [`magnetizability_gradient`](#py-magnetizability-gradient) [`magneto_optical`](#py-magneto-optical) [`magnetoelectric`](#py-magnetoelectric) [`magnon`](#py-magnon) [`mcd`](#py-mcd) [`molecular_mcd_curie`](#py-molecular-mcd-curie) [`molecular_multipole`](#py-molecular-multipole) [`mrsf`](#py-mrsf) [`multipole_gradient`](#py-multipole-gradient) [`nexafs`](#py-nexafs) [`nmr_shieldings`](#py-nmr-shieldings) [`nmr_spectrum`](#py-nmr-spectrum) [`optical_activity`](#py-optical-activity) [`optimize_excited_state`](#py-optimize-excited-state) [`optimize_floquet`](#py-optimize-floquet) [`optimize_periodic`](#py-optimize-periodic) [`orbital_energy_gradients`](#py-orbital-energy-gradients) [`pauli_susceptibility`](#py-pauli-susceptibility) [`periodic_dc`](#py-periodic-dc) [`periodic_hyperpolarizability`](#py-periodic-hyperpolarizability) [`periodic_magnetic_gamma_scf`](#py-periodic-magnetic-gamma-scf) [`periodic_raman`](#py-periodic-raman) [`periodic_single_point`](#py-periodic-single-point) [`phonon_band`](#py-phonon-band) [`phonon_thermodynamics`](#py-phonon-thermodynamics) [`phonons`](#py-phonons) [`piezo_higher`](#py-piezo-higher) [`piezoelectric_tensor`](#py-piezoelectric-tensor) [`polarizability`](#py-polarizability) [`projected_direct_nmr_shieldings`](#py-projected-direct-nmr-shieldings) [`quantum_hall`](#py-quantum-hall) [`quantum_metric`](#py-quantum-metric) [`quartic_force_constants`](#py-quartic-force-constants) [`quartic_force_constants_along`](#py-quartic-force-constants-along) [`quasi_harmonic`](#py-quasi-harmonic) [`response_derivatives`](#py-response-derivatives) [`response_diagnostic`](#py-response-diagnostic) [`roa`](#py-roa) [`roks`](#py-roks) [`save_orbitals`](#py-save-orbitals) [`second_hyperpolarizability`](#py-second-hyperpolarizability) [`single_point`](#py-single-point) [`spin_conceptual_dft`](#py-spin-conceptual-dft) [`spin_orbit`](#py-spin-orbit) [`spin_spin_couplings`](#py-spin-spin-couplings) [`spin_spiral`](#py-spin-spiral) [`spin_susceptibility`](#py-spin-susceptibility) [`spinor_dynamic_polarizability`](#py-spinor-dynamic-polarizability) [`stability`](#py-stability) [`static_dielectric`](#py-static-dielectric) [`td_ecd`](#py-td-ecd) [`td_ecd_giao`](#py-td-ecd-giao) [`third_order_elastic_constants`](#py-third-order-elastic-constants) [`vcd`](#py-vcd) [`vibrational_spectra`](#py-vibrational-spectra) [`vibronic_absorption`](#py-vibronic-absorption) [`wannier_flow`](#py-wannier-flow) [`write_molden`](#py-write-molden) [`xanes`](#py-xanes)
 
 <a id="py-analytic-cubic-force-constants"></a>
 
@@ -1962,6 +2110,10 @@ analytic_cubic_force_constants(
     solvent_params: str | None=...,
     cpcmx: str | None=...,
     cpcmx_mode: str | None=...,
+    nn_model: str | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> AnalyticCubicForceConstantsResult
 ```
 
@@ -2041,6 +2193,10 @@ analytic_cubic_force_constants_along(
     solvent_params: str | None=...,
     cpcmx: str | None=...,
     cpcmx_mode: str | None=...,
+    nn_model: str | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> AnalyticCubicForceConstantsAlongResult
 ```
 
@@ -2100,6 +2256,10 @@ analytic_cubic_force_constants_block(
     solvent_params: str | None=...,
     cpcmx: str | None=...,
     cpcmx_mode: str | None=...,
+    nn_model: str | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> AnalyticCubicForceConstantsAlongResult
 ```
 
@@ -2119,6 +2279,71 @@ Returned keys (`AnalyticCubicForceConstantsAlongResult`):
 - `permutation_asymmetry`: `Any`
 - `evaluations`: `Any`
 - `solve_count`: `Any`
+- `provenance`: `str`
+- `messages`: `list[str]`
+- `warnings`: `list[str]`
+- `converged`: `bool | None`
+- `max_residual`: `float | None`
+
+<a id="py-analytic-mixed-derivatives"></a>
+
+### `analytic_mixed_derivatives`
+
+```python
+analytic_mixed_derivatives(
+    numbers: _Numbers,
+    positions: _Positions,
+    tuples: str,
+    cell: _Positions | None=...,
+    patterns: Sequence[Sequence[Sequence[float]]] | None=...,
+    charge: int=...,
+    uhf: int=...,
+    params: str | None=...,
+    response_max_iterations: int | None=...,
+    response_tolerance: float | None=...,
+    response_accept_residual: float | None=...,
+    response_divergence_factor: float | None=...,
+    response_min_denominator: float | None=...,
+    response_preconditioner_floor: float | None=...,
+    allow_unconverged: bool=...,
+    scf_max_cycles: int | None=...,
+    scf_energy_tol: float | None=...,
+    scf_density_tol: float | None=...,
+    scf_residual_tol: float | None=...,
+    mixer: str | None=...,
+    etemp: float | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
+) -> AnalyticMixedDerivativesResult
+```
+
+Mixed analytic third or fourth derivatives over pattern, strain and
+field slots (v0.6.0), on a molecule (``cell=None``) or a periodic cell.
+
+``tuples`` is text: tuples separated by ``;``, slots by ``,``. A slot is
+``c<i>`` (Cartesian coordinate 3*atom + axis), ``p<i>`` (row i of
+``patterns``; use c or p, not both), ``e<v>`` (engineering Voigt strain,
+v in 0..6 = xx yy zz yz xz xy, the ``elastic_constants`` convention) or
+``f<a>`` (unit electric field along axis a). Three slots per tuple give
+third derivatives, four give fourth; one order per call. Values are Eh
+per unit of each slot variable, assembled in the slot order given and not
+symmetrized.
+
+On an unrestricted (open-shell) cell up to two strain slots per tuple are
+carried, and a warning names the strains whose values have not been
+compared with finite differences; field slots on a cell are refused, as is
+anything else the engines refuse, by name.
+
+Keys: 'tuples', 'values' (n,), 'leg_solves', 'pair_solves',
+'max_residual', 'provenance', 'converged', 'messages', 'warnings'.
+
+Returned keys (`AnalyticMixedDerivativesResult`):
+
+- `tuples`: `Any`
+- `values`: `_Vector`
+- `leg_solves`: `Any`
+- `pair_solves`: `Any`
 - `provenance`: `str`
 - `messages`: `list[str]`
 - `warnings`: `list[str]`
@@ -2155,6 +2380,10 @@ analytic_quartic_force_constants(
     solvent_params: str | None=...,
     cpcmx: str | None=...,
     cpcmx_mode: str | None=...,
+    nn_model: str | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> AnalyticQuarticForceConstantsResult
 ```
 
@@ -2230,6 +2459,10 @@ analytic_quartic_force_constants_block(
     solvent_params: str | None=...,
     cpcmx: str | None=...,
     cpcmx_mode: str | None=...,
+    nn_model: str | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> AnalyticQuarticForceConstantsResult
 ```
 
@@ -2293,6 +2526,10 @@ analytic_quartic_force_constants_tensor(
     solvent_params: str | None=...,
     cpcmx: str | None=...,
     cpcmx_mode: str | None=...,
+    nn_model: str | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> AnalyticQuarticTensorResult
 ```
 
@@ -2358,6 +2595,10 @@ anharmonic(
     solvent_params: str | None=...,
     cpcmx: str | None=...,
     cpcmx_mode: str | None=...,
+    nn_model: str | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> AnharmonicResult
 ```
 
@@ -2454,6 +2695,10 @@ anharmonic_intensities(
     cpcmx: str | None=...,
     cpcmx_mode: str | None=...,
     efield: Sequence[float] | None=...,
+    nn_model: str | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> AnharmonicIntensitiesResult
 ```
 
@@ -2553,6 +2798,7 @@ Returned keys (`BandsResult`):
 - `scf_band_energies`: `Any`
 - `band_path`: `Any`
 - `dos`: `Any`
+- `beta`: `dict[str, Any] | None`
 - `messages`: `list[str]`
 - `warnings`: `list[str]`
 
@@ -2659,6 +2905,7 @@ berry_polarization(
     scf_residual_tol: float | None=...,
     mixer: str | None=...,
     etemp: float | None=...,
+    nn_model: str | None=...,
 ) -> BerryPolarizationResult
 ```
 
@@ -2803,6 +3050,7 @@ born_charges(
     response_divergence_factor: float | None=...,
     response_min_denominator: float | None=...,
     response_preconditioner_floor: float | None=...,
+    nn_model: str | None=...,
 ) -> BornChargesResult
 ```
 
@@ -2878,6 +3126,11 @@ broken_symmetry_exchange(
     etemp: float | None=...,
     solvent: str | None=...,
     solvent_params: str | None=...,
+    cpcmx: str | None=...,
+    cpcmx_mode: str | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> BrokenSymmetryExchangeResult
 ```
 
@@ -2951,6 +3204,7 @@ christoffel_velocities(
     response_divergence_factor: float | None=...,
     response_min_denominator: float | None=...,
     response_preconditioner_floor: float | None=...,
+    nn_model: str | None=...,
 ) -> ChristoffelResult
 ```
 
@@ -3010,6 +3264,11 @@ conceptual_dft(
     etemp: float | None=...,
     solvent: str | None=...,
     solvent_params: str | None=...,
+    cpcmx: str | None=...,
+    cpcmx_mode: str | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> ConceptualDftResult
 ```
 
@@ -3122,6 +3381,21 @@ cotton_mouton(
     response_divergence_factor: float | None=...,
     response_min_denominator: float | None=...,
     response_preconditioner_floor: float | None=...,
+    efield: Sequence[float] | None=...,
+    scf_max_cycles: int | None=...,
+    scf_energy_tol: float | None=...,
+    scf_density_tol: float | None=...,
+    scf_residual_tol: float | None=...,
+    mixer: str | None=...,
+    etemp: float | None=...,
+    solvent: str | None=...,
+    solvent_params: str | None=...,
+    cpcmx: str | None=...,
+    cpcmx_mode: str | None=...,
+    nn_model: str | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> CottonMoutonResult
 ```
 
@@ -3180,6 +3454,7 @@ crystal_ir(
     scf_residual_tol: float | None=...,
     mixer: str | None=...,
     etemp: float | None=...,
+    nn_model: str | None=...,
 ) -> CrystalIrResult
 ```
 
@@ -3244,6 +3519,7 @@ cubic_force_constants(
     scf_residual_tol: float | None=...,
     mixer: str | None=...,
     etemp: float | None=...,
+    nn_model: str | None=...,
 ) -> CubicForceConstantsResult
 ```
 
@@ -3293,6 +3569,7 @@ cubic_force_constants_along(
     scf_residual_tol: float | None=...,
     mixer: str | None=...,
     etemp: float | None=...,
+    nn_model: str | None=...,
 ) -> CubicForceConstantsAlongResult
 ```
 
@@ -3422,6 +3699,7 @@ dielectric_at_q(
     response_divergence_factor: float | None=...,
     response_min_denominator: float | None=...,
     response_preconditioner_floor: float | None=...,
+    nn_model: str | None=...,
 ) -> DielectricAtQResult
 ```
 
@@ -3487,6 +3765,7 @@ dielectric_tensor(
     response_divergence_factor: float | None=...,
     response_min_denominator: float | None=...,
     response_preconditioner_floor: float | None=...,
+    nn_model: str | None=...,
 ) -> DielectricTensorResult
 ```
 
@@ -3553,6 +3832,11 @@ divide_conquer(
     etemp: float | None=...,
     solvent: str | None=...,
     solvent_params: str | None=...,
+    cpcmx: str | None=...,
+    cpcmx_mode: str | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> DivideConquerResult
 ```
 
@@ -3695,6 +3979,7 @@ Returned keys (`DosResult`):
 - `scf_band_energies`: `Any`
 - `band_path`: `Any`
 - `dos`: `Any`
+- `beta`: `dict[str, Any] | None`
 - `messages`: `list[str]`
 - `warnings`: `list[str]`
 
@@ -3729,6 +4014,11 @@ dynamic_polarizability(
     damping: float | None=...,
     cpcmx: str | None=...,
     cpcmx_mode: str | None=...,
+    time_odd_exchange: bool=...,
+    nn_model: str | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> list[DynamicPolarizabilityEntry]
 ```
 
@@ -3740,8 +4030,11 @@ frequencies hold the converged occupations fixed and must lie below the
 lowest pole by at least ``near_resonance_window`` (default 0.01 Eh).
 Optional positive ``damping`` gives the retarded response at omega+i*damping,
 including at zero real frequency. It uses the same reference ensemble.
-Post-SCF CPCM-X supports undamped zero frequency for real collinear
-references with integer or thermal occupations.
+Post-SCF CPCM-X includes the restoring free energy at every frequency and
+width for real collinear references.
+``time_odd_exchange=True`` adds the time-odd exchange kernel
+(A-B) = Delta + K^- (undamped, zero electronic temperature, off by
+default).
 
 Each entry contains ``tensor`` (3×3, real), ``regime``, ``omega`` and the
 lowest excitation in Eh and eV. With a positive width it also contains
@@ -3886,6 +4179,7 @@ elastic_constants(
     response_divergence_factor: float | None=...,
     response_min_denominator: float | None=...,
     response_preconditioner_floor: float | None=...,
+    nn_model: str | None=...,
 ) -> ElasticConstantsResult
 ```
 
@@ -3973,6 +4267,7 @@ elastic_moduli(
     response_divergence_factor: float | None=...,
     response_min_denominator: float | None=...,
     response_preconditioner_floor: float | None=...,
+    nn_model: str | None=...,
 ) -> ElasticModuliResult
 ```
 
@@ -4119,13 +4414,19 @@ electronic_structure(
     etemp: float | None=...,
     solvent: str | None=...,
     solvent_params: str | None=...,
+    cpcmx: str | None=...,
+    cpcmx_mode: str | None=...,
+    nn_model: str | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> ElectronicStructureResult
 ```
 
 exposing existing quantities: the electronic-structure quantities a run holds (items 11-22).
 
 Keywords: charge, uhf, params, efield, the scf_* overrides, mixer, etemp,
-solvent, solvent_params. Molecular. Matrices are (nao, nao) in the internal
+solvent, solvent_params, cpcmx, cpcmx_mode. Molecular. Matrices are (nao, nao) in the internal
 AO basis; 'orbital_energies', 'occupations' and 'fermi_level' are dicts
 keyed 'restricted' or 'alpha'/'beta'. 'identities' are MEASURED residuals
 (Tr(PS)-N, the population sums) and 'converged' is False when any misses.
@@ -4178,6 +4479,7 @@ electrostriction(
     scf_residual_tol: float | None=...,
     mixer: str | None=...,
     etemp: float | None=...,
+    nn_model: str | None=...,
 ) -> ElectrostrictionResult
 ```
 
@@ -4249,6 +4551,7 @@ equation_of_state(
     mixer: str | None=...,
     etemp: float | None=...,
     kpoints: Sequence[int] | None=...,
+    nn_model: str | None=...,
 ) -> EquationOfStateResult
 ```
 
@@ -4324,6 +4627,12 @@ exafs(
     response_divergence_factor: float | None=...,
     response_min_denominator: float | None=...,
     response_preconditioner_floor: float | None=...,
+    qgrid: Sequence[int] | None=...,
+    cpcmx: str | None=...,
+    cpcmx_mode: str | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> ExafsResult
 ```
 
@@ -4343,10 +4652,15 @@ Without 'sigma_squared' the Debye-Waller factor comes from THIS crate's
 own analytic Hessian at 'temperature' -- the mean-square RELATIVE
 displacement projected on each bond, over the Eckart-projected genuine
 modes. It is never defaulted to zero, because sigma^2 = 0 is the physical
-claim of a rigid lattice at T = 0. A periodic cell must supply it (Periodic EXAFS Debye-Waller factors: the correct sigma^2 there is a Brillouin-zone integral).
+claim of a rigid lattice at T = 0. In a crystal sigma^2 is a sum over the
+phonons of the commensurate q grid 'qgrid' = (n1, n2, n3), from one
+analytic supercell Hessian; a periodic cell takes 'qgrid' or
+'sigma_squared'. Converge sigma^2 in the grid.
 
 'hessian' carries convergence and provenance for Debye-Waller factors
-differentiated from the analytic Hessian. It is None with supplied values.
+differentiated from the analytic molecular Hessian. It is None with
+supplied values and for a cell, whose phonon verdict is in 'converged'
+and 'warnings'.
 
 'r' is the transform coordinate, NOT a bond length: the scattering phase
 shifts every peak below the true half-path distance and this
@@ -4399,6 +4713,17 @@ excitations(
     etemp: float | None=...,
     solvent: str | None=...,
     solvent_params: str | None=...,
+    kpoints: Sequence[int] | None=...,
+    cpcmx: str | None=...,
+    cpcmx_mode: str | None=...,
+    nn_model: str | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
+    time_odd_exchange: bool=...,
+    diffuse: bool=...,
+    memory_limit_mib: int | None=...,
+    excitation_shifts: dict[str, Sequence[float]] | None=...,
 ) -> ExcitationsResult
 ```
 
@@ -4407,25 +4732,47 @@ TD-g-xTB excited states (adiabatic linear response; TDA or full RPA).
 positions are in BOHR; energies in HARTREE (an ``energies_ev`` array is
 included for convenience). Closed-shell references give spin-adapted
 singlets (default) or triplets (``triplets=True``); open-shell (uhf > 0)
-references give M_s-conserving UHF-TDA states.     ``gradient_state`` (1-based)
+references give M_s-conserving UHF states. ``gradient_state`` (1-based)
 additionally computes the ANALYTIC excited-state gradient of that state
-(singlet TDA/RPA only). ``hessian_state`` (1-based) additionally computes
-the ANALYTIC excited-state Hessian d2E/dR2 with Eckart-projected
-excited-state frequencies. In scope (closed shell): singlet AND triplet,
-TDA AND RPA/Casida, lowest root; singlet higher roots on both TDA and RPA.
-Molecular unrestricted TDA and RPA support isolated roots. The lowest
-restricted TDA doublet has a Cartesian Hessian when one quadratic branch
-stays lowest for all displacements. Other unresolved manifolds, restricted
-triplet higher roots and periodic Hessians raise an error. NOTE: g-xTB
-is ground-state parameterized — treat absolute excitation energies as
-qualitative.
+and ``hessian_state`` (1-based) its ANALYTIC Hessian d2E/dR2 with
+projected excited-state frequencies. Both take every isolated singlet,
+triplet and open-shell root, TDA and RPA, of a molecule or a cell. The
+lowest restricted TDA doublet has a Cartesian Hessian when one quadratic
+branch stays lowest for all displacements. Other unresolved manifolds
+raise an error. NOTE: g-xTB is ground-state parameterized — treat absolute
+excitation energies as qualitative.
 
 ``cell`` (a (3, 3) lattice in BOHR) switches to the periodic Γ-BvK TD:
 the excitation energies are physical but intensities use the VELOCITY
 gauge only (``oscillator_strengths_velocity``) — the length-gauge
 transition dipoles / ``oscillator_strengths`` are zero because the
-position operator is ill-defined under PBC, and ``gradient_state`` /
-``efield`` are rejected for cells.
+position operator is ill-defined under PBC, and ``efield`` is rejected for
+cells. ``kpoints=(n1, n2, n3)`` gives the states of the Born-von Karman
+supercell. Its gradient and Hessian then cover all supercell atoms, the
+primitive cell's repeated with the ``a1`` translation slowest.
+
+``nn_model`` (a GXNN checkpoint path) takes the excitations of the NN-xTB
+functional. ``gradient_state`` and ``hessian_state`` are refused with it.
+
+``time_odd_exchange=True`` keeps the whole electron-hole attraction: the
+exchange then acts on the antisymmetric part of the transition density
+too, and TDA no longer holds one half of the attraction. TDA and RPA,
+closed and open shells. ``gradient_state`` and ``hessian_state``
+are refused with it. The energies have not been compared with reference
+data and are likely wrong; every call warns so.
+
+``diffuse=True`` adds diffuse functions to the space of the excited
+electron, without two-electron integrals and with the ground state of
+g-xTB. Isolated closed-shell molecules of H, C, N and O in the gas phase;
+energies and length-gauge strengths of singlets and triplets, TDA and RPA.
+``memory_limit_mib`` bounds its matrices. ``excitation_shifts`` is a dict
+with any of the lists 'particle', 'hole', 'singlet' and 'triplet' (one
+number per parent shell) and 'added' (one per added shell), in hartree: it
+moves the levels and the interaction of the excitations and leaves the
+ground state as it is. ``gradient_state`` works too, except with
+``excitation_shifts`` or ``nn_model`` and for a degenerate state.
+``hessian_state`` is refused. These results are likely wrong, with ``nn_model`` too;
+every call warns so. See docs/diffuse-response.md.
 
 Returns
 -------
@@ -4446,6 +4793,14 @@ dict
                          'converged', 'max_residual'}
                          in Hartree/Bohr**2 and cm^-1
 
+With ``diffuse=True`` 'oscillator_strengths_velocity' and
+'excited_hessian' are None, the channel 'added' marks a 'dominant'
+entry whose 'to' counts the added orbitals, and these keys come on top:
+'added_fraction' (n,), the part of the excitation in the added functions;
+'parent_shells' and 'added_shells', (atom, angular momentum) in the order
+of the shifts; 'shift_derivatives', a dict of (n, shells) ndarrays with the
+derivatives of the energies; 'added_functions' and 'dropped_functions'.
+
 Returned keys (`ExcitationsResult`):
 
 - `energies`: `_Vector`
@@ -4457,12 +4812,19 @@ Returned keys (`ExcitationsResult`):
 - `method`: `Any`
 - `spin`: `Any`
 - `unrestricted`: `Any`
+- `time_odd_exchange`: `bool`
 - `n_occupied`: `Any`
 - `n_virtual`: `Any`
 - `n_occupied_beta`: `Any`
 - `n_virtual_beta`: `Any`
 - `excited_gradient`: `Any`
 - `excited_hessian`: `Any`
+- `added_fraction`: `_Vector`
+- `added_functions`: `int`
+- `dropped_functions`: `int`
+- `parent_shells`: `list[tuple[int, int]]`
+- `added_shells`: `list[tuple[int, int]]`
+- `shift_derivatives`: `dict[str, _Positions]`
 - `converged`: `bool | None`
 - `max_residual`: `float | None`
 - `warnings`: `list[str]`
@@ -4486,6 +4848,7 @@ extended_energy_gradient(
     ratio: float=...,
     max_l: int=...,
     metric_cutoff: float=...,
+    memory_limit_mib: int | None=...,
     params: str | None=...,
     scf_max_cycles: int | None=...,
     scf_energy_tol: float | None=...,
@@ -4493,6 +4856,9 @@ extended_energy_gradient(
     scf_residual_tol: float | None=...,
     mixer: str | None=...,
     etemp: float | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> ExtendedEnergyGradient
 ```
 
@@ -4538,6 +4904,7 @@ extended_energy_hessian(
     ratio: float=...,
     max_l: int=...,
     metric_cutoff: float=...,
+    memory_limit_mib: int | None=...,
     params: str | None=...,
     scf_max_cycles: int | None=...,
     scf_energy_tol: float | None=...,
@@ -4547,6 +4914,9 @@ extended_energy_hessian(
     etemp: float | None=...,
     response_max_iterations: int | None=...,
     response_tolerance: float | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> ExtendedEnergyHessian
 ```
 
@@ -4593,6 +4963,7 @@ extended_excitations(
     ratio: float=...,
     max_l: int=...,
     metric_cutoff: float=...,
+    memory_limit_mib: int | None=...,
     params: str | None=...,
     scf_max_cycles: int | None=...,
     scf_energy_tol: float | None=...,
@@ -4601,6 +4972,9 @@ extended_excitations(
     mixer: str | None=...,
     etemp: float | None=...,
     frequencies_hartree: Sequence[float] | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> ExtendedExcitations
 ```
 
@@ -4656,6 +5030,12 @@ fermi_contact_couplings(
     response_divergence_factor: float | None=...,
     response_min_denominator: float | None=...,
     response_preconditioner_floor: float | None=...,
+    cpcmx: str | None=...,
+    cpcmx_mode: str | None=...,
+    nn_model: str | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> FermiContactCouplingsResult
 ```
 
@@ -4725,6 +5105,11 @@ floquet_branch_overlap(
     etemp: float | None=...,
     solvent: str | None=...,
     solvent_params: str | None=...,
+    cpcmx: str | None=...,
+    cpcmx_mode: str | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> FloquetBranchOverlap
 ```
 
@@ -4773,6 +5158,11 @@ floquet_dynamics(
     etemp: float | None=...,
     solvent: str | None=...,
     solvent_params: str | None=...,
+    cpcmx: str | None=...,
+    cpcmx_mode: str | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> FloquetDynamics
 ```
 
@@ -4824,6 +5214,11 @@ floquet_geometry(
     etemp: float | None=...,
     solvent: str | None=...,
     solvent_params: str | None=...,
+    cpcmx: str | None=...,
+    cpcmx_mode: str | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> FloquetGeometry
 ```
 
@@ -4901,6 +5296,11 @@ floquet_multitone(
     etemp: float | None=...,
     solvent: str | None=...,
     solvent_params: str | None=...,
+    cpcmx: str | None=...,
+    cpcmx_mode: str | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> FloquetSpectrum
 ```
 
@@ -4910,6 +5310,9 @@ Returned keys (`FloquetSpectrum`):
 
 - `max_residual`: `float`
 - `model`: `str`
+- `spin`: `Literal['restricted', 'unrestricted']`
+- `alpha`: `dict[str, Any] | None`
+- `beta`: `dict[str, Any] | None`
 - `quasienergies`: `list[float]`
 - `quasienergy_shifts`: `list[float]`
 - `all_quasienergies`: `list[float]`
@@ -5012,6 +5415,11 @@ floquet_scc(
     etemp: float | None=...,
     solvent: str | None=...,
     solvent_params: str | None=...,
+    cpcmx: str | None=...,
+    cpcmx_mode: str | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> FloquetScc
 ```
 
@@ -5071,10 +5479,21 @@ floquet_spectrum(
     etemp: float | None=...,
     solvent: str | None=...,
     solvent_params: str | None=...,
+    cpcmx: str | None=...,
+    cpcmx_mode: str | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> FloquetSpectrum
 ```
 
-Solve a molecular singlet under E(t)=field*p*cos(omega*t+phase).
+Solve a frozen molecular determinant under E(t)=field*p*cos(omega*t+phase).
+
+A restricted singlet gives the per-orbital arrays at the top level. An
+unrestricted reference (``uhf > 0``) solves each spin channel separately:
+the top level holds the spin-summed harmonics, rectified dipole and
+virtual population, and ``alpha`` / ``beta`` hold each channel's arrays
+(``None`` for an empty channel). ``spin`` names which case ran.
 
 Coordinates are in bohr. Frequency, field and electronic dipoles use atomic
 units. Each row of `harmonics` gives the complex xyz dipole coefficient for
@@ -5086,6 +5505,9 @@ Returned keys (`FloquetSpectrum`):
 
 - `max_residual`: `float`
 - `model`: `str`
+- `spin`: `Literal['restricted', 'unrestricted']`
+- `alpha`: `dict[str, Any] | None`
+- `beta`: `dict[str, Any] | None`
 - `quasienergies`: `list[float]`
 - `quasienergy_shifts`: `list[float]`
 - `all_quasienergies`: `list[float]`
@@ -5146,6 +5568,7 @@ fourth_order_elastic_constants(
     mixer: str | None=...,
     etemp: float | None=...,
     kpoints: Sequence[int] | None=...,
+    nn_model: str | None=...,
 ) -> FourthOrderElasticResult
 ```
 
@@ -5213,6 +5636,11 @@ franck_condon(
     ground_response_min_denominator: float | None=...,
     ground_response_preconditioner_floor: float | None=...,
     efield: Sequence[float] | None=...,
+    cpcmx: str | None=...,
+    cpcmx_mode: str | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> FranckCondonResult
 ```
 
@@ -5279,6 +5707,10 @@ frequencies(
     cell: _Positions | None=...,
     pbc: Sequence[bool] | None=...,
     masses: Sequence[float] | None=...,
+    nn_model: str | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> _Positions
 ```
 
@@ -5331,6 +5763,10 @@ frequencies_report(
     cell: _Positions | None=...,
     pbc: Sequence[bool] | None=...,
     masses: Sequence[float] | None=...,
+    nn_model: str | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> FrequenciesReport
 ```
 
@@ -5376,6 +5812,9 @@ frontier_gap_gradient(
     scf_residual_tol: float | None=...,
     mixer: str | None=...,
     etemp: float | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> FrontierGapGradientResult
 ```
 
@@ -5422,6 +5861,11 @@ g_tensor(
     etemp: float | None=...,
     solvent: str | None=...,
     solvent_params: str | None=...,
+    cpcmx: str | None=...,
+    cpcmx_mode: str | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> GTensorResult
 ```
 
@@ -5503,6 +5947,14 @@ gks(
     etemp: float | None=...,
     solvent: str | None=...,
     solvent_params: str | None=...,
+    stress: bool=...,
+    follow_instabilities: bool=...,
+    cpcmx: str | None=...,
+    cpcmx_mode: str | None=...,
+    masses: Sequence[float] | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> GksResult
 ```
 
@@ -5514,6 +5966,20 @@ Pass cell in bohr, pbc and kpoints for a full Gamma-centered Bloch mesh.
 With etemp in kelvin, the derivatives are of the fixed-number electronic
 free energy. Set spin_weights=True to project the determinant or the
 fixed-number Fermi sector onto total-spin multiplets.
+
+stress=True adds the analytic stress of a cell in Hartree/bohr^3. A
+molecule reports its dipole moment, and its Hessian brings
+frequencies_cm, ir_intensities (km/mol), polarizability (bohr^3) and the
+atomic polar tensors apt (3N, 3). The Hessian of a cell brings
+frequencies_cm. masses (amu) act on the modes only.
+
+follow_instabilities=True diagonalizes the second variation of the
+converged spinor and follows a negative direction to a lower stationary
+point. The result then has lowest_curvature and instabilities_followed.
+solvent selects ALPB and cpcmx / cpcmx_mode selects CPCM-X. With the
+post-SCF mode the dipole moment comes with the gradient, and the restoring
+part of the Hessian is the analytic Hessian of the self-consistent model
+differentiated in the strength of the free energy.
 
 Returned keys (`GksResult`):
 
@@ -5535,6 +6001,7 @@ Returned keys (`GksResult`):
 - `gradient_units`: `str`
 - `hessian`: `_Positions`
 - `hessian_units`: `str`
+- `hessian_provenance`: `str`
 - `hessian_asymmetry`: `float`
 - `spin_rotation_nullity`: `int | None`
 - `smallest_orbital_curvature`: `float | None`
@@ -5552,6 +6019,15 @@ Returned keys (`GksResult`):
 - `band_energies`: `list[list[float]]`
 - `band_occupations`: `list[list[float]]`
 - `spin_projection_scope`: `str`
+- `stress`: `_Positions`
+- `stress_units`: `str`
+- `dipole`: `_Vector`
+- `frequencies_cm`: `_Vector`
+- `ir_intensities`: `_Vector`
+- `polarizability`: `_Positions`
+- `apt`: `_Positions`
+- `lowest_curvature`: `float`
+- `instabilities_followed`: `int`
 
 <a id="py-gks-orbital-magnetization"></a>
 
@@ -5622,6 +6098,7 @@ gruneisen(
     scf_residual_tol: float | None=...,
     mixer: str | None=...,
     etemp: float | None=...,
+    nn_model: str | None=...,
 ) -> GruneisenResult
 ```
 
@@ -5630,7 +6107,7 @@ Mode Grueneisen parameters on the commensurate q grid. Periodic.
 Keywords: replication, bulk_modulus_gpa (adds the QHA linear thermal
 expansion table), charge, uhf, params and the scf_* overrides. Modes the
 eigenvector tracker cannot follow come back with ``gruneisen=None`` and a
-'skip_reason' rather than a fabricated number.
+'skip_reason' rather than a made-up number.
 
 Returned keys (`GruneisenResult`):
 
@@ -5719,6 +6196,9 @@ hessian(
     nn_model: str | None=...,
     cell: _Positions | None=...,
     pbc: Sequence[bool] | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> _Positions
 ```
 
@@ -5771,6 +6251,9 @@ hessian_report(
     nn_model: str | None=...,
     cell: _Positions | None=...,
     pbc: Sequence[bool] | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> HessianReport
 ```
 
@@ -5838,6 +6321,10 @@ hyper_raman(
     scf_residual_tol: float | None=...,
     mixer: str | None=...,
     etemp: float | None=...,
+    nn_model: str | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> HyperRamanResult
 ```
 
@@ -5899,6 +6386,12 @@ hyperfine(
     etemp: float | None=...,
     solvent: str | None=...,
     solvent_params: str | None=...,
+    cpcmx: str | None=...,
+    cpcmx_mode: str | None=...,
+    nn_model: str | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> HyperfineResult
 ```
 
@@ -5952,6 +6445,14 @@ hypermagnetizability(
     etemp: float | None=...,
     solvent: str | None=...,
     solvent_params: str | None=...,
+    cell: _Positions | None=...,
+    kpoints: Sequence[int] | None=...,
+    cpcmx: str | None=...,
+    cpcmx_mode: str | None=...,
+    nn_model: str | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> HypermagnetizabilityResult
 ```
 
@@ -5966,9 +6467,10 @@ uses imaginary first-order and real second-order CPSCF; no field
 differences are used to compute the result. Distinct from the mixed
 Cotton-Mouton eta(B,B,F,F).
 
-Molecular restricted or collinear open shell (``uhf``); spin-Zeeman is
-excluded. ``tmag=False`` selects phase inheritance only. Fractional
-occupations and periodic cells are refused. Absolute magnetic accuracy
+Restricted or collinear open shell (``uhf``); spin-Zeeman is excluded.
+``cell`` (3x3, bohr) and ``kpoints`` select a periodic insulator, reported
+per primitive cell. ``tmag=False`` selects phase inheritance only.
+Fractional occupations are refused. Absolute magnetic accuracy
 remains experimental for the g-xTB Hamiltonian.
 
 Returned keys (`HypermagnetizabilityResult`):
@@ -6016,6 +6518,10 @@ hyperpolarizability(
     solvent_params: str | None=...,
     cpcmx: str | None=...,
     cpcmx_mode: str | None=...,
+    time_odd_exchange: bool=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> HyperpolarizabilityResult
 ```
 
@@ -6035,13 +6541,16 @@ a static bias, fixed neural-network parameters and self-consistent CPCM-X.
 The undamped static post-SCF CPCM-X route uses analytic Taylor derivatives
 of the restoring free energy for real collinear references with integer
 or thermal occupations.
-Finite frequencies and damping require a time-dependent restoring model.
+A finite frequency or damping selects the derivative of the time-averaged
+restoring free energy.
 ``field_step`` is still validated and 'route' is still reported, because
 both are part of the contract. Keywords: charge, uhf, params, field_step,
 efield, nn_model, the scf_* / mixer / etemp overrides, solvent /
 solvent_params and cpcmx / cpcmx_mode. ``nn_model`` is EXACT here: beta is a pure field
 derivative and the NN parameter shifts do not depend on the field, so
-d(shift)/dF = 0.
+d(shift)/dF = 0. ``time_odd_exchange=True`` adds the time-odd exchange
+kernel (A-B) = Delta + K^- (undamped, zero electronic temperature, off by
+default); the static process then uses the dynamic driver.
 
 Returns a dict with 'tensor' (3, 3, 3), 'max_abs', 'vector_z',
 'permutation_asymmetry' (beta is exactly index-symmetric, so this IS the
@@ -6057,6 +6566,7 @@ Returned keys (`HyperpolarizabilityResult`):
 - `damping`: `float`
 - `tensor`: `Any`
 - `process`: `str`
+- `time_odd_exchange`: `bool`
 - `label`: `str`
 - `input_frequencies`: `list[float]`
 - `omega_sigma`: `float`
@@ -6098,6 +6608,7 @@ ionic_attachment_excitations(
     max_l: int=...,
     ion_multiplicity: int | None=...,
     metric_cutoff: float=...,
+    memory_limit_mib: int | None=...,
     params: str | None=...,
     scf_max_cycles: int | None=...,
     scf_energy_tol: float | None=...,
@@ -6105,6 +6616,9 @@ ionic_attachment_excitations(
     scf_residual_tol: float | None=...,
     mixer: str | None=...,
     etemp: float | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> IonicAttachmentExcitations
 ```
 
@@ -6142,6 +6656,7 @@ ionic_energy_gradient(
     max_l: int=...,
     ion_multiplicity: int | None=...,
     metric_cutoff: float=...,
+    memory_limit_mib: int | None=...,
     params: str | None=...,
     scf_max_cycles: int | None=...,
     scf_energy_tol: float | None=...,
@@ -6151,6 +6666,9 @@ ionic_energy_gradient(
     etemp: float | None=...,
     response_max_iterations: int | None=...,
     response_tolerance: float | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> IonicEnergyGradient
 ```
 
@@ -6169,6 +6687,8 @@ Returned keys (`IonicEnergyGradient`):
 - `attachment_gradient_eh_per_bohr`: `_Vector`
 - `final_gradient_eh_per_bohr`: `_Vector`
 - `excitation_gradient_eh_per_bohr`: `_Vector`
+- `discarded_metric_directions`: `int`
+- `metric_cutoff_margin`: `float`
 - `provenance`: `str`
 - `converged`: `bool`
 - `max_residual`: `float`
@@ -6194,6 +6714,7 @@ ionic_energy_hessian(
     max_l: int=...,
     ion_multiplicity: int | None=...,
     metric_cutoff: float=...,
+    memory_limit_mib: int | None=...,
     params: str | None=...,
     scf_max_cycles: int | None=...,
     scf_energy_tol: float | None=...,
@@ -6203,6 +6724,9 @@ ionic_energy_hessian(
     etemp: float | None=...,
     response_max_iterations: int | None=...,
     response_tolerance: float | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> IonicEnergyHessian
 ```
 
@@ -6246,6 +6770,7 @@ ionic_mcd_curie(
     ratio: float=...,
     max_l: int=...,
     metric_cutoff: float=...,
+    memory_limit_mib: int | None=...,
     params: str | None=...,
     scf_max_cycles: int | None=...,
     scf_energy_tol: float | None=...,
@@ -6253,6 +6778,9 @@ ionic_mcd_curie(
     scf_residual_tol: float | None=...,
     mixer: str | None=...,
     etemp: float | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> IonicMcdCurieSpectrum
 ```
 
@@ -6289,6 +6817,7 @@ ionic_parent_excitations(
     max_l: int=...,
     ion_multiplicity: int | None=...,
     metric_cutoff: float=...,
+    memory_limit_mib: int | None=...,
     params: str | None=...,
     scf_max_cycles: int | None=...,
     scf_energy_tol: float | None=...,
@@ -6296,6 +6825,9 @@ ionic_parent_excitations(
     scf_residual_tol: float | None=...,
     mixer: str | None=...,
     etemp: float | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> IonicParentExcitations
 ```
 
@@ -6331,6 +6863,7 @@ ionic_spin_orbit_excitations(
     ratio: float=...,
     max_l: int=...,
     metric_cutoff: float=...,
+    memory_limit_mib: int | None=...,
     params: str | None=...,
     scf_max_cycles: int | None=...,
     scf_energy_tol: float | None=...,
@@ -6338,6 +6871,9 @@ ionic_spin_orbit_excitations(
     scf_residual_tol: float | None=...,
     mixer: str | None=...,
     etemp: float | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> IonicSpinOrbitExcitations
 ```
 
@@ -6349,6 +6885,57 @@ Returned keys (`IonicSpinOrbitExcitations`):
 - `initial_angular_momentum`: `int`
 - `initial_twice_total_angular_momentum`: `int`
 - `lines`: `list[IonicSpinOrbitLine]`
+- `converged`: `bool`
+- `max_residual`: `float`
+- `warnings`: `list[str]`
+
+<a id="py-ionic-two-component-excitations"></a>
+
+### `ionic_two_component_excitations`
+
+```python
+ionic_two_component_excitations(
+    numbers: _Numbers,
+    positions: _Positions,
+    *,
+    n_levels: int=...,
+    charge: int=...,
+    uhf: int=...,
+    shells: int=...,
+    largest_exponent: float=...,
+    ratio: float=...,
+    max_l: int=...,
+    metric_cutoff: float=...,
+    memory_limit_mib: int | None=...,
+    params: str | None=...,
+    scf_max_cycles: int | None=...,
+    scf_energy_tol: float | None=...,
+    scf_density_tol: float | None=...,
+    scf_residual_tol: float | None=...,
+    mixer: str | None=...,
+    etemp: float | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
+) -> IonicTwoComponentExcitations
+```
+
+Compute two-component attachment levels of a molecule with Fr, Ra or Lr cores.
+
+The parent must be a doublet whose ion is a closed-shell singlet. Levels
+come in Kramers pairs; ``lines`` gives absorption from the lowest level
+into ``n_levels`` complete final levels. Energies use hartree.
+
+Returned keys (`IonicTwoComponentExcitations`):
+
+- `ionization_hartree`: `float`
+- `scalar_orbital_energies_hartree`: `list[float]`
+- `levels`: `list[IonicTwoComponentLevel]`
+- `lines`: `list[IonicTwoComponentLine]`
+- `spin_orbit_atoms`: `list[int]`
+- `max_level_spread_hartree`: `float`
+- `max_eigen_residual_hartree`: `float`
+- `discarded_metric_directions`: `int`
 - `converged`: `bool`
 - `max_residual`: `float`
 - `warnings`: `list[str]`
@@ -6370,6 +6957,7 @@ ionic_virtual_orbitals(
     max_l: int=...,
     ion_multiplicity: int | None=...,
     metric_cutoff: float=...,
+    memory_limit_mib: int | None=...,
     params: str | None=...,
     scf_max_cycles: int | None=...,
     scf_energy_tol: float | None=...,
@@ -6377,6 +6965,9 @@ ionic_virtual_orbitals(
     scf_residual_tol: float | None=...,
     mixer: str | None=...,
     etemp: float | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> IonicVirtualResult
 ```
 
@@ -6412,6 +7003,75 @@ Returned keys (`IonicVirtualResult`):
 - `max_residual`: `float`
 - `warnings`: `list[str]`
 
+<a id="py-lanczos-spectrum"></a>
+
+### `lanczos_spectrum`
+
+```python
+lanczos_spectrum(
+    numbers: _Numbers,
+    positions: _Positions,
+    omegas: Sequence[float],
+    width: float=...,
+    vectors: int=...,
+    tolerance: float=...,
+    time_odd_exchange: bool=...,
+    charge: int=...,
+    uhf: int=...,
+    params: str | None=...,
+    efield: Sequence[float] | None=...,
+    scf_max_cycles: int | None=...,
+    scf_energy_tol: float | None=...,
+    scf_density_tol: float | None=...,
+    scf_residual_tol: float | None=...,
+    mixer: str | None=...,
+    etemp: float | None=...,
+    solvent: str | None=...,
+    solvent_params: str | None=...,
+    nn_model: str | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
+) -> LanczosSpectrumResult
+```
+
+Coupled dipole response of a molecule at every frequency from one
+Lanczos space, atomic units.
+
+``omegas`` (Eh) are evaluated at ``omega + i width`` (``width`` in Eh,
+default 0.01). The recursion starts from the three dipole operators and
+applies the coupled response operator once per vector, up to ``vectors``
+(default 600) or until the relative residual of every frequency is below
+``tolerance`` (default 1e-6). It needs no sum over unoccupied states and
+no solve per frequency.
+
+Keys: 'omegas', 'width', 'tensor' and 'tensor_imaginary' (n, 3, 3, bohr^3),
+'cross_section' (n, orientational average, bohr^2), 'residuals' (n),
+'poles' (m, Eh) and 'weights' (m, 3) with alpha(z) = sum_k w_k w_k^T /
+(poles_k^2 - z^2), 'static_polarizability', 'oscillator_strength_sum' (3, 3,
+exact for the basis; not the number of electrons), 'vectors', 'dimension',
+'converged', 'max_residual', 'warnings'. Keywords: ``time_odd_exchange``,
+charge, uhf, params, efield, solvent, solvent_params, nn_model and the
+scf_* overrides. Molecules only.
+
+Returned keys (`LanczosSpectrumResult`):
+
+- `omegas`: `_Vector`
+- `width`: `float`
+- `tensor`: `Any`
+- `tensor_imaginary`: `Any`
+- `cross_section`: `_Vector`
+- `residuals`: `_Vector`
+- `poles`: `_Vector`
+- `weights`: `Sequence[Sequence[float]]`
+- `static_polarizability`: `Any`
+- `oscillator_strength_sum`: `Any`
+- `vectors`: `int`
+- `dimension`: `int`
+- `converged`: `bool`
+- `max_residual`: `float`
+- `warnings`: `list[str]`
+
 <a id="py-magnetic-anisotropy"></a>
 
 ### `magnetic_anisotropy`
@@ -6436,6 +7096,11 @@ magnetic_anisotropy(
     etemp: float | None=...,
     solvent: str | None=...,
     solvent_params: str | None=...,
+    cpcmx: str | None=...,
+    cpcmx_mode: str | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> MagneticAnisotropyResult
 ```
 
@@ -6490,6 +7155,9 @@ magnetic_field(
     scf_residual_tol: float | None=...,
     mixer: str | None=...,
     etemp: float | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> MagneticFieldResult
 ```
 
@@ -6554,6 +7222,9 @@ magnetic_field_gradient(
     scf_residual_tol: float | None=...,
     mixer: str | None=...,
     etemp: float | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> MagneticFieldGradientResult
 ```
 
@@ -6634,10 +7305,21 @@ magnetizability(
     solvent: str | None=...,
     solvent_params: str | None=...,
     efield: Sequence[float] | None=...,
+    cell: _Positions | None=...,
+    kpoints: Sequence[int] | None=...,
+    cpcmx: str | None=...,
+    cpcmx_mode: str | None=...,
+    nn_model: str | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> MagnetizabilityResult
 ```
 
-Static magnetizability chi = -d2E/dB2 (a.u.), molecular.
+Static magnetizability chi = -d2E/dB2 (a.u.).
+
+``cell`` (3x3, bohr) and ``kpoints`` select a periodic insulator, whose
+response is reported per primitive cell.
 
 The imaginary CPSCF on the pair-midpoint London Hamiltonian with the
 declared ``T^mag`` extension -- the same Hamiltonian ``magnetic_field``
@@ -6673,6 +7355,61 @@ Returned keys (`MagnetizabilityResult`):
 - `max_residual`: `float | None`
 - `warnings`: `list[str]`
 
+<a id="py-magnetizability-gradient"></a>
+
+### `magnetizability_gradient`
+
+```python
+magnetizability_gradient(
+    numbers: _Numbers,
+    positions: _Positions,
+    charge: int=...,
+    uhf: int=...,
+    params: str | None=...,
+    tmag: bool=...,
+    scf_max_cycles: int | None=...,
+    scf_energy_tol: float | None=...,
+    scf_density_tol: float | None=...,
+    scf_residual_tol: float | None=...,
+    mixer: str | None=...,
+    etemp: float | None=...,
+    solvent: str | None=...,
+    solvent_params: str | None=...,
+    efield: Sequence[float] | None=...,
+    cell: _Positions | None=...,
+    kpoints: Sequence[int] | None=...,
+    cpcmx: str | None=...,
+    cpcmx_mode: str | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
+) -> MagnetizabilityGradientResult
+```
+
+Analytic nuclear derivative dchi/dR of ``magnetizability`` (a.u./bohr).
+
+Takes the keywords of ``magnetizability``. ``cell`` (3x3, bohr) and
+``kpoints`` select a periodic insulator: the value is per primitive cell,
+and an atom moves together with its lattice images.
+
+Returns 'derivative' (N,3,3,3) with atom and axis first, 'isotropic'
+(N,3), 'translation_residual', 'stationarity_residual', 'solve_count',
+'model', 'reference', 'route', 'converged', 'max_residual', 'warnings'.
+
+Returned keys (`MagnetizabilityGradientResult`):
+
+- `derivative`: `Any`
+- `isotropic`: `Any`
+- `translation_residual`: `float`
+- `stationarity_residual`: `float`
+- `solve_count`: `int`
+- `model`: `str`
+- `reference`: `str`
+- `route`: `str`
+- `converged`: `bool | None`
+- `max_residual`: `float | None`
+- `warnings`: `list[str]`
+
 <a id="py-magneto-optical"></a>
 
 ### `magneto_optical`
@@ -6697,6 +7434,11 @@ magneto_optical(
     etemp: float | None=...,
     solvent: str | None=...,
     solvent_params: str | None=...,
+    cpcmx: str | None=...,
+    cpcmx_mode: str | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> list[MagnetoOpticalResult]
 ```
 
@@ -6747,6 +7489,12 @@ magnetoelectric(
     etemp: float | None=...,
     solvent: str | None=...,
     solvent_params: str | None=...,
+    cpcmx: str | None=...,
+    cpcmx_mode: str | None=...,
+    nn_model: str | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> MagnetoelectricResult
 ```
 
@@ -6813,6 +7561,11 @@ magnon(
     zeeman_gap: float=...,
     polish_max_cycles: int | None=...,
     response_max_iterations: int | None=...,
+    cpcmx: str | None=...,
+    cpcmx_mode: str | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> MagnonResult
 ```
 
@@ -6892,10 +7645,21 @@ mcd(
     tolerance: float=...,
     efield: Sequence[float] | None=...,
     unrestricted: bool=...,
+    cell: _Positions | None=...,
+    kpoints: Sequence[int] | None=...,
+    cpcmx: str | None=...,
+    cpcmx_mode: str | None=...,
+    nn_model: str | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> McdSpectrumResult
 ```
 
-Isotropic Faraday coefficients of a spin-conserving molecular response.
+Isotropic Faraday coefficients of a spin-conserving response.
+
+``cell`` (3x3, bohr) and ``kpoints`` select the vertical excitations of a
+periodic insulator, reported per primitive cell.
 
 Choose ``method="tda"`` (default) or ``method="rpa"``.
 Positions are in bohr. Each entry in ``states`` gives ``omega`` in
@@ -6941,6 +7705,11 @@ molecular_mcd_curie(
     etemp: float | None=...,
     solvent: str | None=...,
     solvent_params: str | None=...,
+    cpcmx: str | None=...,
+    cpcmx_mode: str | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> MolecularCurieResult
 ```
 
@@ -6994,6 +7763,12 @@ molecular_multipole(
     etemp: float | None=...,
     solvent: str | None=...,
     solvent_params: str | None=...,
+    cpcmx: str | None=...,
+    cpcmx_mode: str | None=...,
+    nn_model: str | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> MolecularMultipoleResult
 ```
 
@@ -7039,11 +7814,27 @@ mrsf(
     gradient_state: str | None=...,
     tolerance: float | None=...,
     hessian_state: str | None=...,
+    *,
+    cell: _Positions | None=...,
+    pbc: Sequence[bool] | None=...,
+    efield: Sequence[float] | None=...,
+    scf_max_cycles: int | None=...,
+    scf_energy_tol: float | None=...,
+    scf_density_tol: float | None=...,
+    scf_residual_tol: float | None=...,
+    mixer: str | None=...,
+    solvent: str | None=...,
+    solvent_params: str | None=...,
+    cpcmx: str | None=...,
+    cpcmx_mode: str | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> MrsfResult
 ```
 
 MRSF-TDA (mixed-reference spin-flip TDA) from the M_s = 1 ROKS triplet
-(theory section 31; MRSF-TDA, MRSF transition dipoles, the MRSF gradient, the ROKS/MRSF Hessians). Molecules only.
+(theory section 31; MRSF-TDA, MRSF transition dipoles, the MRSF gradient, the ROKS/MRSF Hessians).
 
 ``uhf=0`` (the default) takes a SINGLET input -- a closed-shell molecule,
 or an open-shell singlet -- and runs it on the ROKS TRIPLET of the same
@@ -7060,7 +7851,9 @@ Keywords: charge, uhf, params, n_states (roots per channel, default 3), kernel
 "ci", the union-space CI coupling), gradient_state (None, or "S<k>" /
 "T<k>", 0-based within the channel: S0 is the lowest singlet),
 hessian_state (None, or a state label: its analytic Hessian, theory
-section 31.10) and tolerance (the Davidson residual).
+section 31.10), tolerance (the Davidson residual), the scf_* / mixer
+overrides, efield, solvent / solvent_params (ALPB), cpcmx / cpcmx_mode
+(CPCM-X), and cell with pbc for the states of a cell at Gamma.
 
 Returns a dict with 'channel', 'root', 'omega' / 'omega_ev' /
 'energy_electronic' / 'spin_squared' /
@@ -7075,9 +7868,9 @@ Eh/bohr^2 as computed (not symmetrized), 'reference_hessian',
 'excitation_hessian', 'gradient' (N, 3), 'asymmetry', 'gap',
 'amplitude_residual', 'omega_gradient_mismatch',
 'reference_route_mismatch', 'kernel_frame_mismatch', 'warnings'}).
-Cells, divide and conquer, etemp > 0 and quintets are typed refusals; the
-gradient and the Hessian also refuse solvation and NN shifts, and the
-Hessian a root within 1e-6 Eh of another root of its channel.
+A k mesh (use a supercell), divide and conquer, etemp > 0, NN shifts and
+quintets are typed refusals. The Hessian also refuses a root within
+1e-6 Eh of another root of its channel.
 
 Returned keys (`MrsfResult`):
 
@@ -7119,6 +7912,9 @@ multipole_gradient(
     scf_residual_tol: float | None=...,
     mixer: str | None=...,
     etemp: float | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> MultipoleGradientResult
 ```
 
@@ -7166,6 +7962,11 @@ nexafs(
     etemp: float | None=...,
     solvent: str | None=...,
     solvent_params: str | None=...,
+    cpcmx: str | None=...,
+    cpcmx_mode: str | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> NexafsResult
 ```
 
@@ -7218,6 +8019,14 @@ nmr_shieldings(
     response_divergence_factor: float | None=...,
     response_min_denominator: float | None=...,
     response_preconditioner_floor: float | None=...,
+    cell: _Positions | None=...,
+    kpoints: Sequence[int] | None=...,
+    cpcmx: str | None=...,
+    cpcmx_mode: str | None=...,
+    nn_model: str | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> NmrShieldingsResult
 ```
 
@@ -7235,6 +8044,10 @@ extension. ``tmag=False`` is refused: without ``T^mag`` a nuclear moment
 couples to nothing. Each atom carries 'sigma_ppm' (3x3), 'sigma_iso_ppm',
 'anisotropy_ppm' and the three (gauge-dependent) pieces 'diamagnetic_ppm',
 'giao_cross_ppm', 'paramagnetic_ppm'.
+
+``cell`` (3x3, bohr) and ``kpoints`` select a bulk insulator. The response
+to a uniform field then gives the nuclei of one primitive cell, without
+the gauge-dependent pieces.
 
 [experimental]: gated by identities (the interchange route, translation
 invariance, the one-centre closed form, a finite-B oracle); no core shells,
@@ -7312,6 +8125,12 @@ optical_activity(
     etemp: float | None=...,
     solvent: str | None=...,
     solvent_params: str | None=...,
+    cpcmx: str | None=...,
+    cpcmx_mode: str | None=...,
+    nn_model: str | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> list[OpticalActivityResult]
 ```
 
@@ -7361,10 +8180,18 @@ optimize_excited_state(
     solvent: str | None=...,
     solvent_params: str | None=...,
     efield: Sequence[float] | None=...,
+    cell: _Positions | None=...,
+    kpoints: Sequence[int] | None=...,
+    cpcmx: str | None=...,
+    cpcmx_mode: str | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> ExcitedOptimizationResult
 ```
 
-Excited-state geometry optimization. Molecular.
+Excited-state geometry optimization of a molecule, or of the atoms of
+a fixed ``cell`` ((3, 3) in bohr).
 
 The root is selected by the normalized overlap of spin-resolved AO
 transition densities across geometries. The gradient is evaluated for
@@ -7375,7 +8202,9 @@ refuse_on_lost_tracking.
 Keywords: state (1-based), charge, uhf, params, n_states, td_method,
 td_triplet, td_tolerance, tracking_threshold, refuse_on_lost_tracking,
 ground_state_minimum, max_iterations, gradient_tolerance, the scf_*
-overrides and solvent / solvent_params.
+overrides, solvent / solvent_params, cell and kpoints. kpoints=(n1, n2, n3)
+relaxes all atoms of the Born-von Karman supercell, which 'positions' and
+'gradient' then list with the a1 translation slowest.
 
 The adiabatic excitation energy requires the ground-state minimum energy
 in Hartree and convergence of the excited optimization and its electronic
@@ -7456,6 +8285,7 @@ optimize_periodic(
     etemp: float | None=...,
     pbc: Sequence[bool] | None=...,
     kpoints: Sequence[int] | None=...,
+    nn_model: str | None=...,
 ) -> OptimizePeriodicResult
 ```
 
@@ -7469,8 +8299,8 @@ additionally requires ``max|sigma| <= max_stress`` (Eh/bohr**3, default
 reference is in neither the force nor the stress.
 
 Keywords: charge, uhf, params, relax_cell, max_force, max_stress,
-max_iterations, initial_step, cell_factor, strain_step, pbc and the scf_*
-overrides. Returns 'positions' and 'cell' in BOHR, 'gradient', 'stress',
+max_iterations, initial_step, cell_factor, strain_step, pbc, nn_model (relax
+on the NN-xTB energy of that checkpoint) and the scf_* overrides. Returns 'positions' and 'cell' in BOHR, 'gradient', 'stress',
 'energy', 'converged', 'iterations', 'max_force', 'max_stress',
 'relax_cell' and the per-iteration 'history'.
 
@@ -7519,6 +8349,9 @@ orbital_energy_gradients(
     response_divergence_factor: float | None=...,
     response_min_denominator: float | None=...,
     response_preconditioner_floor: float | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> OrbitalEnergyGradientsResult
 ```
 
@@ -7571,6 +8404,12 @@ pauli_susceptibility(
     response_divergence_factor: float | None=...,
     response_min_denominator: float | None=...,
     response_preconditioner_floor: float | None=...,
+    cpcmx: str | None=...,
+    cpcmx_mode: str | None=...,
+    nn_model: str | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> PauliSusceptibilityResult
 ```
 
@@ -7696,6 +8535,7 @@ periodic_hyperpolarizability(
     response_divergence_factor: float | None=...,
     response_min_denominator: float | None=...,
     response_preconditioner_floor: float | None=...,
+    nn_model: str | None=...,
 ) -> PeriodicHyperpolarizabilityResult
 ```
 
@@ -7755,11 +8595,13 @@ periodic_magnetic_gamma_scf(
     numbers: npt.NDArray[np.int64],
     positions: npt.NDArray[np.float64],
     cell: npt.NDArray[np.float64],
-    flux_numerator: int,
+    flux_numerator: int | Sequence[int],
     flux_denominator: int,
     plane: Sequence[int],
     *,
+    mesh: Sequence[int]=...,
     include_acp: bool=...,
+    include_multipoles: bool=...,
     charge: int=...,
     uhf: int=...,
     params: str | None=...,
@@ -7772,18 +8614,25 @@ periodic_magnetic_gamma_scf(
 ) -> MagneticGammaScfResult
 ```
 
-Re-converge an orbital state at magnetic Γ in a 3D bulk cell.
+Re-converge the orbital state of a bulk crystal in a magnetic field.
 
-Positions and lattice rows are in bohr. The signed fraction is the flux
-through the ordered lattice plane. Energies are in Hartree and reported
-per magnetic and primitive cell. The density and overlap are complex
-matrices encoded as pairs of real and imaginary components. This
-zero-temperature fixed-basis model uses pair-midpoint magnetic kinetic
-integrals, shell-charge SCC and unified exchange. Set ``include_acp`` to
-include the phased atomic correction potential. Open-shell references
-carry fixed collinear populations and return both spin densities.
-The model excludes spin Zeeman coupling, AES,
-zeroth-order anisotropy and dispersion.
+Positions and lattice rows are in bohr. An integer ``flux_numerator`` over
+``flux_denominator`` is the signed flux through the ordered lattice
+``plane``. Three integers are the fluxes through the faces opposite to the
+three lattice vectors, which reaches every commensurate field direction;
+``plane`` does not apply then. ``mesh`` samples the momenta along the
+vectors of the magnetic cell.
+
+Energies are in Hartree, per magnetic and per primitive cell. The density
+and overlap are complex matrices of the whole Born-von Karman cell,
+encoded as pairs of real and imaginary components.
+
+The model uses pair-midpoint magnetic kinetic integrals, shell-charge SCC
+and unified exchange. Set ``include_acp`` for the phased atomic correction
+potential and ``include_multipoles`` for the multipole electrostatics and
+the zeroth-order anisotropy. ``etemp`` gives Fermi occupations. Open-shell
+references carry fixed collinear populations and return both spin
+densities. Spin Zeeman coupling and dispersion are not included.
 
 Returned keys (`MagneticGammaScfResult`):
 
@@ -7794,6 +8643,8 @@ Returned keys (`MagneticGammaScfResult`):
 - `flux_numerator`: `int`
 - `flux_denominator`: `int`
 - `plane`: `list[int]`
+- `lattice_transform`: `list[list[int]]`
+- `momentum_mesh`: `list[int]`
 - `magnetic_replication`: `list[int]`
 - `primitive_plane_area_bohr2`: `float`
 - `magnetic_field_atomic_units`: `list[float]`
@@ -7811,6 +8662,7 @@ Returned keys (`MagneticGammaScfResult`):
 - `zero_field_metric_difference`: `float`
 - `zero_field_core_difference_hartree`: `float`
 - `acp_included`: `bool`
+- `multipoles_included`: `bool`
 - `warnings`: `list[str]`
 
 <a id="py-periodic-raman"></a>
@@ -7932,6 +8784,7 @@ periodic_single_point(
     mixer=None,
     etemp=None,
     pbc=None,
+    nn_model=None,
 )
 ```
 
@@ -7955,11 +8808,12 @@ pbc : (3,) bool array-like or None
     is a SLAB, ``[True, False, False]`` a CHAIN: every real-space
     lattice sum then images only the periodic axes (exact), while the
     electrostatics stays on the 3D Ewald sum over the vacuum-padded cell
-    and is GATED after the SCF -- a charged cell is refused, a cell with
-    a dipole along the vacuum direction is refused (the Yeh-Berkowitz
-    depolarization term ``2*pi*M_perp**2/V`` that the 3D sum lacks is
-    quoted), and a vacuum too thin for the replica-interaction bound to
-    fall under 1e-6 Eh/cell is refused with the vacuum that would do.
+    and is GATED after the SCF. A slab may have a dipole across it: its
+    electrostatics contains the term that removes the field between the
+    stacked copies. A charged cell is refused, a chain with a dipole
+    across it is refused, and a vacuum too thin for the
+    replica-interaction bound to fall under 1e-6 Eh/cell is refused with
+    the vacuum that would do.
     ``[False, False, False]`` is refused here: that is a molecule, use
     ``single_point``. With ``kpoints``, the divisions along non-periodic
     axes must be 1. ``stress`` for a slab/chain is the affine-strain
@@ -7970,7 +8824,9 @@ pbc : (3,) bool array-like or None
 charge : int
     Total charge of the cell.
 uhf : int
-    Unpaired electrons (Γ-point only; k-point runs are closed-shell).
+    Unpaired electrons per primitive cell. With ``kpoints`` each spin
+    channel fills the mesh up to its own Fermi level, and the moments of
+    all cells are parallel.
 params : str or None
     External parameter directory or TSV file. When omitted, use
     GXTB_PARAMS if set, otherwise use the compiled standard tables.
@@ -7990,6 +8846,10 @@ kpoints : (3,) int or None
 strain_step : float
     Strain step for the finite-difference stress FALLBACK (used only for
     open-shell partial-exchange cells); ignored on the analytic path.
+nn_model : str or None
+    NN-xTB checkpoint. Energy, forces and stress are then those of the
+    NN-xTB energy: the parameter shifts move with the atoms and the cell.
+    The forces need a closed-shell cell.
 
 Returns
 -------
@@ -7999,11 +8859,18 @@ dict
     'free_energy' / 'free_energy_per_cell' : Mermin A = E - T*S_el
     'electronic_entropy' : float, Hartree
     'cells'            : int, replica count (1 without kpoints)
+    'nn_force_correction_max' : float, the largest gradient component the
+                         moving NN shifts add (Hartree/Bohr), or None
     'forces'           : (N', 3) ndarray in Hartree/Bohr (−dE/dR), or None
     'stress'           : (3, 3) ndarray in Hartree/Bohr**3, or None
     'charges'          : (N',) ndarray in e, or None
     'cell'             : (3, 3) ndarray, the actual cell in Bohr
     'pbc'              : list[bool], the per-axis periodicity computed
+    'vacuum_potential_step' : float (Hartree/e) or None, for a slab the
+                         electrostatic potential beyond its far face
+                         (along the vacuum lattice vector) minus that
+                         beyond the near one: the difference of the work
+                         functions of the two faces
     'energy_breakdown' : dict[str, float], Hartree
 
 <a id="py-phonon-band"></a>
@@ -8029,6 +8896,7 @@ phonon_band(
     scf_residual_tol: float | None=...,
     mixer: str | None=...,
     etemp: float | None=...,
+    nn_model: str | None=...,
 ) -> PhononBandResult
 ```
 
@@ -8098,6 +8966,7 @@ phonon_thermodynamics(
     scf_residual_tol: float | None=...,
     mixer: str | None=...,
     etemp: float | None=...,
+    nn_model: str | None=...,
 ) -> PhononThermodynamicsResult
 ```
 
@@ -8154,6 +9023,7 @@ phonons(
     scf_residual_tol: float | None=...,
     mixer: str | None=...,
     etemp: float | None=...,
+    nn_model: str | None=...,
 ) -> PhononsResult
 ```
 
@@ -8211,6 +9081,7 @@ piezo_higher(
     scf_residual_tol: float | None=...,
     mixer: str | None=...,
     etemp: float | None=...,
+    nn_model: str | None=...,
 ) -> PiezoHigherResult
 ```
 
@@ -8282,6 +9153,7 @@ piezoelectric_tensor(
     scf_residual_tol: float | None=...,
     mixer: str | None=...,
     etemp: float | None=...,
+    nn_model: str | None=...,
 ) -> PiezoelectricTensorResult
 ```
 
@@ -8376,6 +9248,13 @@ polarizability(
     magnetic_field: Sequence[float] | None=...,
     cpcmx: str | None=...,
     cpcmx_mode: str | None=...,
+    *,
+    diffuse: bool=...,
+    memory_limit_mib: int | None=...,
+    nn_model: str | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> PolarizabilityResult
 ```
 
@@ -8388,6 +9267,16 @@ field solves) and 'warnings'. A three-component magnetic_field in Gaussian
 atomic units selects the complex finite-field SCF reference.
 Static post-SCF CPCM-X includes the restoring response for real collinear
 references with integer or thermal occupations.
+
+``diffuse=True`` takes the response from added diffuse functions, without
+two-electron integrals, on the unchanged g-xTB ground state (isolated
+closed-shell molecules of H, C, N and O in the gas phase). The result then
+also has 'added_functions' and 'dropped_functions'. ``memory_limit_mib``
+bounds its matrices; the default is the memory that the system reports as
+available. See docs/diffuse-response.md.
+
+``nn_model`` (a GXNN checkpoint path) takes the response of the NN-xTB
+functional.
 
 The six ``response_*`` keywords are the design §2.2 solver controls -- cap
 (500), CG stop ``tolerance`` (1e-10), ``accept_residual`` (1e-6, the
@@ -8410,6 +9299,8 @@ Returned keys (`PolarizabilityResult`):
 - `converged`: `bool | None`
 - `max_residual`: `float | None`
 - `warnings`: `list[str]`
+- `added_functions`: `int`
+- `dropped_functions`: `int`
 
 <a id="py-projected-direct-nmr-shieldings"></a>
 
@@ -8538,6 +9429,68 @@ Returned keys (`QuantumHallResult`):
 - `messages`: `list[str]`
 - `warnings`: `list[str]`
 
+<a id="py-quantum-metric"></a>
+
+### `quantum_metric`
+
+```python
+quantum_metric(
+    numbers: _Numbers,
+    positions: _Positions,
+    cell: _Positions,
+    replication: Sequence[int],
+    omegas: Sequence[float]=...,
+    width: float=...,
+    charge: int=...,
+    uhf: int=...,
+    params: str | None=...,
+    scf_max_cycles: int | None=...,
+    scf_energy_tol: float | None=...,
+    scf_density_tol: float | None=...,
+    scf_residual_tol: float | None=...,
+    mixer: str | None=...,
+    etemp: float | None=...,
+    nn_model: str | None=...,
+) -> QuantumMetricResult
+```
+
+Quantum metric of the occupied bands of an insulator, atomic units.
+
+g_ab(k) = Re sum_{occupied v, empty c} Omega^a_cv(k)* Omega^b_cv(k) with the
+position matrix elements of the periodic field response, averaged over the
+k grid ``replication``. Its zone average is the spread of the electrons and
+fixes int_0^inf Re sigma_ab(w)/w dw = pi g_ab / V of independent particles
+(Souza, Wilkens and Martin 2000).
+
+Keys: 'metric' (3, 3, summed over the electrons of the cell), 'covariant'
+(without the atomic dipoles), 'spread' (metric per electron) in bohr^2,
+'conductivity_moment' (3, 3), 'k_points' (fractional), 'k_metric',
+'k_curvature', 'k_gap', 'conductivity' (n, 3, 3) at the frequencies
+``omegas`` with the half width ``width`` (Eh), 'electrons', 'volume',
+'direct_gap', 'operator_hermiticity', 'messages', 'warnings'. Keywords:
+charge, uhf, params, nn_model and the scf_* overrides. Bulk cells only.
+
+Returned keys (`QuantumMetricResult`):
+
+- `metric`: `Any`
+- `covariant`: `Any`
+- `spread`: `Any`
+- `conductivity_moment`: `Any`
+- `k_points`: `Sequence[Sequence[float]]`
+- `k_metric`: `Any`
+- `k_curvature`: `Sequence[Sequence[float]]`
+- `k_gap`: `_Vector`
+- `omegas`: `_Vector`
+- `width`: `float`
+- `conductivity`: `Any`
+- `electrons`: `float`
+- `volume`: `float`
+- `direct_gap`: `float`
+- `operator_hermiticity`: `float`
+- `replication`: `Sequence[int]`
+- `messages`: `list[str]`
+- `warnings`: `list[str]`
+
 <a id="py-quartic-force-constants"></a>
 
 ### `quartic_force_constants`
@@ -8561,6 +9514,7 @@ quartic_force_constants(
     scf_residual_tol: float | None=...,
     mixer: str | None=...,
     etemp: float | None=...,
+    nn_model: str | None=...,
 ) -> QuarticForceConstantsResult
 ```
 
@@ -8621,6 +9575,7 @@ quartic_force_constants_along(
     scf_residual_tol: float | None=...,
     mixer: str | None=...,
     etemp: float | None=...,
+    nn_model: str | None=...,
 ) -> QuarticForceConstantsAlongResult
 ```
 
@@ -8675,6 +9630,7 @@ quasi_harmonic(
     scf_residual_tol: float | None=...,
     mixer: str | None=...,
     etemp: float | None=...,
+    nn_model: str | None=...,
 ) -> QuasiHarmonicResult
 ```
 
@@ -8726,6 +9682,11 @@ response_derivatives(
     etemp: float | None=...,
     solvent: str | None=...,
     solvent_params: str | None=...,
+    cpcmx: str | None=...,
+    cpcmx_mode: str | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> ResponseDerivativesResult
 ```
 
@@ -8735,10 +9696,9 @@ Molecular only. Keywords: save_prefix (writes the same text exports as
 ``--response-save``), nn_model, charge, uhf, params, efield and the scf_*
 overrides.
 
-'dp_dr' is None -- WITHHELD, with the reason in 'messages' -- under an NN
-model (the d(shift)/dR chain is not in this pipeline, so it would disagree
-with the consistent forces) and for open shells (the UCPHF geometry
-response export is deferred).
+'dp_dr' is None -- WITHHELD, with the reason in 'messages' -- for open
+shells (the UCPHF geometry response export is deferred). With nn_model it
+carries the derivative of the network's shifts.
 
 Returned keys (`ResponseDerivativesResult`):
 
@@ -8772,6 +9732,8 @@ Returned keys (`ResponseDiagnosticResult`):
 - `flux_numerator`: `int`
 - `flux_denominator`: `int`
 - `plane`: `list[int]`
+- `lattice_transform`: `list[list[int]]`
+- `momentum_mesh`: `list[int]`
 - `magnetic_replication`: `list[int]`
 - `primitive_plane_area_bohr2`: `float`
 - `magnetic_field_atomic_units`: `list[float]`
@@ -8790,6 +9752,7 @@ Returned keys (`ResponseDiagnosticResult`):
 - `zero_field_metric_difference`: `float`
 - `zero_field_core_difference_hartree`: `float`
 - `acp_included`: `bool`
+- `multipoles_included`: `bool`
 - `zero_field_acp_projector_difference`: `float`
 - `warnings`: `list[str]`
 - `sigma_ppm`: `list[list[list[float]]]`
@@ -8848,6 +9811,11 @@ roa(
     etemp: float | None=...,
     solvent: str | None=...,
     solvent_params: str | None=...,
+    cpcmx: str | None=...,
+    cpcmx_mode: str | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> RoaResult
 ```
 
@@ -8910,27 +9878,55 @@ roks(
     solvent: str | None=...,
     solvent_params: str | None=...,
     hessian: bool=...,
+    *,
+    stress: bool=...,
+    cell: _Positions | None=...,
+    pbc: Sequence[bool] | None=...,
+    kpoints: Sequence[int] | None=...,
+    efield: Sequence[float] | None=...,
+    cpcmx: str | None=...,
+    cpcmx_mode: str | None=...,
+    nn_model: str | None=...,
+    masses: Sequence[float] | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> RoksResult
 ```
 
-The ROKS reference of an open-shell molecule and its ANALYTIC nuclear
-gradient (theory sections 31.2, 31.2a, 31.9; MRSF the ROKS reference and its gradient).
+The ROKS reference of an open-shell molecule or cell and its ANALYTIC
+nuclear derivatives (theory sections 31.2, 31.2a, 31.2b, 31.9, 31.10).
 
 positions in BOHR; energies in HARTREE; gradient in Hartree/Bohr.
 ``uhf`` is the number of unpaired electrons (>= 1; default 2, the
-triplet). ``etemp`` selects the restricted Mermin functional (the energy
-is then the free energy). The gas phase, ALPB and NN shifts carry the
-gradient; CPCM-X is a typed refusal for it, and a periodic cell is not on
-this entry point. Keywords: charge, uhf, params, tolerance (the orbital
-gradient threshold, default 1e-9), the scf_* / mixer / etemp overrides,
-solvent / solvent_params, and hessian (True adds the ANALYTIC ROKS
-Hessian, theory section 31.10: molecules, integer occupations, gas phase).
+triplet) of the molecule or of the primitive cell. ``etemp`` selects the
+restricted Mermin functional (the energy is then the free energy).
+Keywords: charge, uhf, params, tolerance (the orbital gradient threshold,
+default 1e-9), the scf_* / mixer / etemp overrides, and
+
+* hessian: True adds the ANALYTIC Hessian and the harmonic frequencies,
+  and for a molecule the IR intensities, the static polarizability and
+  the atomic polar tensors. masses (amu) act on the modes only;
+* efield, solvent / solvent_params (ALPB), cpcmx / cpcmx_mode (CPCM-X):
+  molecules only. In the post-SCF mode the restoring part of the Hessian
+  is the analytic one of the self-consistent model differentiated in the
+  strength of the free energy;
+* cell (bohr rows), pbc, kpoints: a reference on the full Gamma-centered
+  mesh, normalized per primitive cell. stress=True adds the analytic
+  stress, and the Hessian is that of cell-periodic displacements;
+* nn_model: a checkpoint. The gradient follows its parameter shifts. The
+  Hessian, the stress and cells are refused with it.
 
 Returns a dict with 'energy' (total), 'energy_electronic',
-'uhf_energy_electronic', 'gradient' (N, 3), 'n_closed', 'n_open',
-'cycles', 'converged', 'gradient_max', 'multiplier_asymmetry', and
-'hessian' (None, or {'hessian' (3N, 3N) Eh/bohr^2 as computed, 'frozen',
-'asymmetry', 'max_residual'}).
+'uhf_energy_electronic', 'uhf_converged', 'entropy_term',
+'gradient' (N, 3), 'n_closed', 'n_open', 'cycles', 'converged',
+'max_residual', 'warnings', 'gradient_max', 'multiplier_asymmetry',
+and 'hessian' (None, or {'hessian' (3N, 3N) Eh/bohr^2 as computed,
+'frozen' (None for a cell), 'asymmetry', 'max_residual'}). A molecule
+adds 'dipole'; a Hessian adds 'frequencies_cm' and for a molecule
+'ir_intensities', 'polarizability' and 'apt'; a cell adds 'kpoint_grid',
+'bvk_replicas', 'translation_residual', 'energy_normalization' and
+'stress' when requested; a model adds 'nn_gradient_correction_max'.
 
 Returned keys (`RoksResult`):
 
@@ -8945,6 +9941,21 @@ Returned keys (`RoksResult`):
 - `gradient_max`: `float`
 - `multiplier_asymmetry`: `float`
 - `hessian`: `Any`
+- `uhf_converged`: `bool`
+- `entropy_term`: `float`
+- `max_residual`: `float | None`
+- `warnings`: `list[str]`
+- `dipole`: `_Vector`
+- `frequencies_cm`: `_Vector`
+- `ir_intensities`: `_Vector`
+- `polarizability`: `_Positions`
+- `apt`: `_Positions`
+- `stress`: `_Positions`
+- `kpoint_grid`: `list[int]`
+- `bvk_replicas`: `int`
+- `translation_residual`: `float`
+- `energy_normalization`: `str`
+- `nn_gradient_correction_max`: `float`
 
 <a id="py-save-orbitals"></a>
 
@@ -8967,6 +9978,12 @@ save_orbitals(
     etemp: float | None=...,
     solvent: str | None=...,
     solvent_params: str | None=...,
+    cpcmx: str | None=...,
+    cpcmx_mode: str | None=...,
+    nn_model: str | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> str
 ```
 
@@ -9014,6 +10031,10 @@ second_hyperpolarizability(
     nn_model: str | None=...,
     cpcmx: str | None=...,
     cpcmx_mode: str | None=...,
+    time_odd_exchange: bool=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> SecondHyperpolarizabilityResult
 ```
 
@@ -9047,10 +10068,14 @@ Self-consistent CPCM-X includes its nonlinear restoring density kernels.
 The undamped static post-SCF CPCM-X route adds analytic Taylor derivatives
 of the restoring free energy for real collinear references, including
 thermal occupations at fixed spin particle numbers.
-Finite frequencies and damping require a time-dependent restoring model.
+A finite frequency or damping selects the derivative of the time-averaged
+restoring free energy.
 
 Keywords: charge, uhf, params, process, omega, damping, efield, the scf_*
-/ mixer / etemp overrides, solvent / solvent_params and cpcmx / cpcmx_mode.
+/ mixer / etemp overrides, solvent / solvent_params, cpcmx / cpcmx_mode
+and time_odd_exchange (adds the time-odd exchange kernel
+(A-B) = Delta + K^-; undamped, zero electronic temperature, off by
+default).
 
 Returns a dict with 'tensor' (3, 3, 3, 3), 'process', 'label' (the
 standard notation with the numbers in it), 'input_frequencies',
@@ -9074,6 +10099,7 @@ Returned keys (`SecondHyperpolarizabilityResult`):
 - `damping`: `float`
 - `tensor`: `Any`
 - `process`: `str`
+- `time_odd_exchange`: `bool`
 - `label`: `str`
 - `input_frequencies`: `list[float]`
 - `omega_sigma`: `float`
@@ -9111,6 +10137,9 @@ single_point(
     scf_density_tol=None,
     scf_residual_tol=None,
     mixer=None,
+    keep_degenerate_state=False,
+    saddle_check=None,
+    descend_saddle=False,
     etemp=None,
     unrestricted=False,
     solvent=None,
@@ -9219,6 +10248,11 @@ spin_conceptual_dft(
     etemp: float | None=...,
     solvent: str | None=...,
     solvent_params: str | None=...,
+    cpcmx: str | None=...,
+    cpcmx_mode: str | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> SpinConceptualDftResult
 ```
 
@@ -9302,6 +10336,11 @@ spin_orbit(
     etemp: float | None=...,
     solvent: str | None=...,
     solvent_params: str | None=...,
+    cpcmx: str | None=...,
+    cpcmx_mode: str | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> SpinOrbitResult
 ```
 
@@ -9365,6 +10404,12 @@ spin_spin_couplings(
     response_divergence_factor: float | None=...,
     response_min_denominator: float | None=...,
     response_preconditioner_floor: float | None=...,
+    cpcmx: str | None=...,
+    cpcmx_mode: str | None=...,
+    nn_model: str | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> SpinSpinCouplingsResult
 ```
 
@@ -9486,6 +10531,12 @@ spin_susceptibility(
     response_divergence_factor: float | None=...,
     response_min_denominator: float | None=...,
     response_preconditioner_floor: float | None=...,
+    cpcmx: str | None=...,
+    cpcmx_mode: str | None=...,
+    nn_model: str | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> SpinSusceptibilityResult
 ```
 
@@ -9552,6 +10603,11 @@ spinor_dynamic_polarizability(
     spinor_scf_max_cycles: int | None=...,
     response_max_iterations: int | None=...,
     response_tolerance: float | None=...,
+    cpcmx: str | None=...,
+    cpcmx_mode: str | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> list[SpinorPolarizabilityResult]
 ```
 
@@ -9603,6 +10659,13 @@ stability(
     step_angle: float | None=...,
     tolerance: float | None=...,
     kpoints: Sequence[int] | None=...,
+    follow_external: bool=...,
+    cpcmx: str | None=...,
+    cpcmx_mode: str | None=...,
+    nn_model: str | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> StabilityResult
 ```
 
@@ -9611,14 +10674,18 @@ electronic-Hessian eigenvalues per channel with verdicts, plus the
 opt-in follow-into-the-basin mechanism.
 
 Report-only by default: internal-real, external-spin and
-external-complex channels on a restricted reference,
-unrestricted-internal on UHF. ``follow_unstable=True`` descends every
+external-complex channels on a restricted reference;
+unrestricted-internal, external-complex and external-generalized (spin
+flip, UHF to GHF) on UHF. ``follow_unstable=True`` descends every
 unstable INTERNAL channel (internal-real on RHF, unrestricted-internal on
 UHF; rotated guess + re-converged SCF, energy drop enforced) up to
 ``max_descents`` (default 3) with ``step_angle`` (default 0.3 rad) and
 reports the trajectory. The reference class is never switched: an
-external instability (external-spin, external-complex) is reported in
-the warnings and not followed; the broken-symmetry UHF is an explicit
+external instability is reported in the warnings and not followed unless
+``follow_external=True``, which includes ``follow_unstable`` and then
+minimizes the complex noncollinear spinor energy from the lowest external
+eigenvector. That solution is returned as 'generalized', beside the
+collinear reference the rest of the result describes. The broken-symmetry UHF is an explicit
 choice (``single_point(..., unrestricted=True, stabilize=True)`` or the
 CLI's ``--unrestricted --stab-follow``). Molecular and Gamma-point cells
 (``cell=``). The descent is REPORTED here, not
@@ -9628,12 +10695,16 @@ CLI's ``--stab-follow`` computes every property on it.
 
 Returns a dict: 'stable', 'unrestricted', 'stabilized', 'channels'
 (list of {'channel', 'lowest', 'verdict', 'resolution', 'dominant',
-'converged', 'max_residual', 'warnings'}), 'descents' (list of
-{'channel', 'eigenvalue', 'theta', 'energy_before', 'energy_after'}),
-plus the design §2.2 report 'converged' / 'max_residual' / 'warnings'.
+'rotation_residual', 'converged', 'max_residual', 'warnings'}), 'descents'
+(list of {'channel', 'eigenvalue', 'theta', 'energy_before',
+'energy_after'}), 'generalized' (None, or {'channel', 'eigenvalue',
+'theta', 'energy_before', 'energy_after', 'spin_squared',
+'atomic_moments', 'imaginary_density_max_abs', 'orbital_energies',
+'cycles', 'converged'}), plus the design §2.2 report 'converged' / 'max_residual' / 'warnings'.
 
 Keywords: the SCF keywords plus ``follow_unstable``, ``max_descents``,
-``step_angle``, ``tolerance`` (Davidson residual threshold).
+``step_angle``, ``tolerance`` (Davidson residual threshold),
+``follow_external``.
 
 ``kpoints=(n1, n2, n3)`` (0.4.1): the property on that Gamma-centred k grid,
 computed as the n1 x n2 x n3 Born-von-Karman supercell at Gamma (the folding
@@ -9647,6 +10718,7 @@ Returned keys (`StabilityResult`):
 - `stabilized`: `bool`
 - `channels`: `Any`
 - `descents`: `Any`
+- `generalized`: `Any`
 - `converged`: `bool | None`
 - `max_residual`: `float | None`
 - `warnings`: `list[str]`
@@ -9674,6 +10746,7 @@ static_dielectric(
     scf_residual_tol: float | None=...,
     mixer: str | None=...,
     etemp: float | None=...,
+    nn_model: str | None=...,
 ) -> StaticDielectricResult
 ```
 
@@ -9730,6 +10803,13 @@ td_ecd(
     etemp: float | None=...,
     solvent: str | None=...,
     solvent_params: str | None=...,
+    cpcmx: str | None=...,
+    cpcmx_mode: str | None=...,
+    nn_model: str | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
+    time_odd_exchange: bool=...,
 ) -> TdEcdResult
 ```
 
@@ -9737,15 +10817,20 @@ ECD rotatory strengths of the TD excited states, in BOTH gauges.
 
 ``R = Im(<0|mu|n>.<n|m|0>)`` with ``mu = -r`` and ``m = -L/2c``, referred
 to ONE global gauge origin (``origin``, in BOHR, default the coordinate
-origin). Positions are in BOHR. MOLECULAR ONLY: a periodic input is a
-typed refusal (PBC orbital magnetization), because the length-gauge position operator is
-``i d/dk`` under PBC.
+origin). Positions are in BOHR. Molecules only: a crystal has no such
+origin. ``td_ecd_giao`` with ``cell`` and ``kpoints`` serves it.
 
 ``rotatory_velocity*`` is INDEPENDENT of ``origin``; ``rotatory_length*``
 is not, and shifts by ``+(1/2c) d.(e x w)`` for a shift ``e``. The
 ``gauge_ratio`` column (velocity/length) is a BASIS diagnostic --
 the two gauges agree only in a complete basis -- and is
 ``[experimental]``, never a gate.
+
+``nn_model`` (a GXNN checkpoint path) takes the states of the NN-xTB
+functional.
+
+``time_odd_exchange=True`` takes the states of :func:`excitations` with
+the same option.
 
 Returns
 -------
@@ -9782,6 +10867,7 @@ Returned keys (`TdEcdResult`):
 - `method`: `Literal['tda', 'rpa']`
 - `spin`: `Literal['singlet', 'triplet']`
 - `unrestricted`: `bool`
+- `time_odd_exchange`: `bool`
 - `excitation_space_dim`: `int`
 - `manifold_complete`: `bool`
 - `sum_rotatory_length`: `float`
@@ -9816,15 +10902,29 @@ td_ecd_giao(
     efield: Sequence[float] | None=...,
     unrestricted: bool=...,
     phase_model: Literal['pair-midpoint', 'full-operator']=...,
+    cell: _Positions | None=...,
+    kpoints: Sequence[int] | None=...,
+    cpcmx: str | None=...,
+    cpcmx_mode: str | None=...,
+    nn_model: str | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> GiaoEcdSpectrum
 ```
 
-Molecular London length-gauge ECD for spin-conserving RPA.
+London length-gauge ECD for spin-conserving RPA or TDA.
 
-The field-free molecular gas-phase reference uses integer occupations.
+The field-free gas-phase reference uses integer occupations.
 The even and odd response kernels and the London basis connection enter
 the RPA solve. Rotatory strengths are in atomic units and in
 10^-40 esu^2 cm^2. Coordinates are in bohr.
+
+``cell`` (3x3, bohr) and ``kpoints`` select the vertical excitations of a
+periodic insulator, reported per primitive cell as orientational
+averages. ``rotatory_derivative`` is the coefficient of the negative
+energy derivative of the line shape, for degenerate levels that a wave
+vector splits. It is zero in a molecule.
 
 Returned keys (`GiaoEcdSpectrum`):
 
@@ -9857,6 +10957,7 @@ third_order_elastic_constants(
     mixer: str | None=...,
     etemp: float | None=...,
     kpoints: Sequence[int] | None=...,
+    nn_model: str | None=...,
 ) -> ThirdOrderElasticResult
 ```
 
@@ -9915,6 +11016,11 @@ vcd(
     etemp: Optional[float]=None,
     solvent: Optional[str]=None,
     solvent_params: Optional[str]=None,
+    cpcmx: str | None=...,
+    cpcmx_mode: str | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> VcdResult
 ```
 
@@ -9982,12 +11088,20 @@ vibrational_spectra(
     solvent_params: str | None=...,
     masses: Sequence[float] | None=...,
     *,
+    nn_model: str | None=...,
     response_max_iterations: int | None=...,
     response_tolerance: float | None=...,
     response_accept_residual: float | None=...,
     response_divergence_factor: float | None=...,
     response_min_denominator: float | None=...,
     response_preconditioner_floor: float | None=...,
+    cpcmx: str | None=...,
+    cpcmx_mode: str | None=...,
+    diffuse: bool=...,
+    memory_limit_mib: int | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> VibrationalSpectraResult
 ```
 
@@ -10006,6 +11120,17 @@ for closed-shell gas phase or ALPB and for thermal gas-phase open shells.
 Integer-occupation gas-phase open shells use 3N+3 coupled solves.
 When the geometry-difference route applies, ``step_bohr`` sets its
 displacement and ``warnings`` records the reason.
+
+``diffuse=True`` takes dalpha/dR from a response with added diffuse
+functions, without two-electron integrals; the modes and the IR
+intensities do not change. It needs ``raman=True`` and an isolated
+closed-shell molecule of H, C, N and O in the gas phase.
+``memory_limit_mib`` bounds its matrices. See docs/diffuse-response.md.
+
+``nn_model`` (a GXNN checkpoint path) puts everything on the NN-xTB
+energy: its analytic Hessian, and dmu/dR and dalpha/dR as differences over
+geometries displaced by ``step_bohr``, the parameter shifts predicted again
+at each. Closed shell, gas phase, no field.
 
 Returns
 -------
@@ -10098,6 +11223,11 @@ vibronic_absorption(
     etemp: float | None=...,
     solvent: str | None=...,
     solvent_params: str | None=...,
+    cpcmx: str | None=...,
+    cpcmx_mode: str | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> VibronicAbsorptionResult
 ```
 
@@ -10232,6 +11362,11 @@ write_molden(
     etemp: float | None=...,
     solvent: str | None=...,
     solvent_params: str | None=...,
+    cpcmx: str | None=...,
+    cpcmx_mode: str | None=...,
+    keep_degenerate_state: bool=...,
+    saddle_check: str | None=None,
+    descend_saddle: bool=False,
 ) -> str
 ```
 
@@ -10282,7 +11417,8 @@ dispatches to the periodic BvK engine — energy, analytic forces, and the
 finite-difference fallback for open shells) become
 available, and cell relaxation works through ASE's ``FrechetCellFilter`` /
 ``UnitCellFilter``. ``kpts=(n1, n2, n3)`` samples a Γ-centered grid via
-the BvK supercell engine (closed shell only); returned energy/forces/
+the BvK supercell engine, with ``uhf`` counted per primitive cell for an
+open shell; returned energy/forces/
 charges are folded back to the primitive cell. The same grid reaches the
 derived periodic helpers (0.4.1, ``_KPTS_*`` below): the energy / strain
 / relaxation helpers run the grid's supercell at Γ and report per
@@ -10324,6 +11460,9 @@ GxTB(
     unrestricted=False,
     roks=False,
     stabilize=False,
+    keep_degenerate_state=False,
+    saddle_check=None,
+    descend_saddle=False,
     solvent=None,
     solvent_params=None,
     cpcmx: str | None=None,
@@ -10349,8 +11488,9 @@ fully-analytic relaxed Hessian, one SCF; the default) or 'numerical'
 (finite difference of the analytic gradient);
 excited_state: 1-based excited-state index -- energy and forces then
 come from the TD-g-xTB EXCITED-state surface E0 + omega_K (analytic
-excited-state gradient; closed-shell singlet TDA/RPA only), so
-geometry optimization / dynamics run on that state; td_method:
+excited-state gradient), so geometry optimization / dynamics run on
+that state. A bulk cell uses its Gamma-point excitations and has no
+excited-state stress; td_method:
 'tda' (default) or 'rpa'; td_states: roots to converge for
 excited_state (default: excited_state + 2); td_tolerance: Davidson
 residual threshold;
@@ -10370,8 +11510,8 @@ alpha/beta sets instead of one restricted set. It rides on the
 SINGLE-POINT entry point only -- the derived-property getters build
 their own restricted reference, so a derived call with this set is
 REFUSED rather than quietly answered from a restricted state, and a
-periodic cell is refused because the library does not accept forced
-UHF with a k-point grid;
+periodic cell is refused because the periodic entry point does not take
+it (a cell with ``uhf`` > 0 is unrestricted anyway);
 stabilize: follow the reference's INTERNAL wavefunction
 instabilities (RHF -> RHF, UHF -> UHF) before the single point (the
 CLI's ``--stab-follow``: up to 3 descents) and put ``energy``,
@@ -10384,15 +11524,35 @@ single-point surface only: the derived getters (Hessian, TD, response,
 than answer from the unstabilized one; periodic cells and
 ``roks=True`` refuse it too. ``calc.stability_report`` holds the
 descent count, the verdict and the warnings of the last call;
+keep_degenerate_state: keep an open-shell state that filled one
+component of a degenerate shell where the SCF stopped (the CLI's
+``--keep-degenerate-state``). By default such a state (the pi shell
+of a nearly linear radical; CH3O, C5H5, CH4+ and other states that
+break a symmetry of their geometry) is put on the lowest state, so
+every property is the same whatever density the SCF started from;
+molecules only;
+saddle_check: which molecules are checked for an SCF state on a saddle
+of the energy in the orbital rotations (the CLI's ``--saddle-check``):
+``"transition-metals"`` (default; molecules with a d- or f-block
+element), ``"all"`` or ``"off"``. A saddle is said with a
+``RESULT LIKELY WRONG`` warning on the energy and every derivative,
+and the state is kept as the reference g-xTB program leaves it.
+Periodic Gamma cells are always checked and descended;
+descend_saddle: follow a molecule's saddle down to a minimum (the
+CLI's ``--descend-saddle``); the result is then no longer the
+reference program's state;
 roks: put ``energy`` / ``free_energy`` / ``forces`` on the RO-g-xTB
 surface -- the ROKS reference of the open-shell input (``uhf`` >= 1;
 high spin; the restricted Mermin functional at ``etemp``, where the
 energy IS the free energy) and its ANALYTIC gradient (theory section
 31.2, MRSF the ROKS gradient), so ASE optimizers and dynamics run on it. The
 same Hamiltonian as the default spin-unrestricted run under a
-spin-restricted constraint, not a reparametrization. MOLECULAR only;
-charges and dipole are not produced on this surface, and efield=,
-excited_state=, nn_model= and cpcmx= are refused with it;
+spin-restricted constraint, not a reparametrization. A periodic
+``Atoms`` runs on ``kpts`` and adds the analytic stress. A molecule
+accepts efield=, solvent=, cpcmx= and nn_model=, and gives its dipole
+and polarizability. ``get_hessian()``, ``get_frequencies()`` and the
+IR part of ``get_vibrational_spectra()`` follow the same surface.
+charges are not produced, and excited_state= is refused with it;
 solvent: ALPB implicit solvent name (e.g. 'water', 'DCM'), or
 solvent_params: a path to a custom ALPB parameter TSV. Molecular only;
 a periodic cell is refused. [EXPERIMENTAL with g-xTB: the parameters
@@ -10426,9 +11586,9 @@ report is exercised from ASE: at 1 the numbers still come back,
 ``calc.warnings``. A capped or loosened solve is a deliberately wrong
 number -- do not use one for production values.
 
-### Methods (136)
+### Methods (141)
 
-[`calculate`](#ase-calculate) [`feature_registry`](#ase-feature-registry) [`get_analytic_cubic_force_constants`](#ase-get-analytic-cubic-force-constants) [`get_analytic_cubic_force_constants_along`](#ase-get-analytic-cubic-force-constants-along) [`get_analytic_cubic_force_constants_block`](#ase-get-analytic-cubic-force-constants-block) [`get_analytic_quartic_force_constants`](#ase-get-analytic-quartic-force-constants) [`get_analytic_quartic_force_constants_block`](#ase-get-analytic-quartic-force-constants-block) [`get_analytic_quartic_force_constants_tensor`](#ase-get-analytic-quartic-force-constants-tensor) [`get_anharmonic`](#ase-get-anharmonic) [`get_anharmonic_intensities`](#ase-get-anharmonic-intensities) [`get_bands`](#ase-get-bands) [`get_berry_curvature_dipole`](#ase-get-berry-curvature-dipole) [`get_boltzmann_transport`](#ase-get-boltzmann-transport) [`get_born_charges`](#ase-get-born-charges) [`get_broken_symmetry_exchange`](#ase-get-broken-symmetry-exchange) [`get_christoffel_velocities`](#ase-get-christoffel-velocities) [`get_conceptual_dft`](#ase-get-conceptual-dft) [`get_converse_nmr_shieldings`](#ase-get-converse-nmr-shieldings) [`get_cotton_mouton`](#ase-get-cotton-mouton) [`get_crystal_ir`](#ase-get-crystal-ir) [`get_cubic_force_constants`](#ase-get-cubic-force-constants) [`get_cubic_force_constants_along`](#ase-get-cubic-force-constants-along) [`get_dc_stress`](#ase-get-dc-stress) [`get_dielectric_at_q`](#ase-get-dielectric-at-q) [`get_dielectric_tensor`](#ase-get-dielectric-tensor) [`get_divide_conquer`](#ase-get-divide-conquer) [`get_dmi`](#ase-get-dmi) [`get_dos`](#ase-get-dos) [`get_dynamic_polarizability`](#ase-get-dynamic-polarizability) [`get_ecd_spectrum`](#ase-get-ecd-spectrum) [`get_effective_mass`](#ase-get-effective-mass) [`get_elastic_constants`](#ase-get-elastic-constants) [`get_elastic_moduli`](#ase-get-elastic-moduli) [`get_electron_phonon`](#ase-get-electron-phonon) [`get_electronic_structure`](#ase-get-electronic-structure) [`get_electrostriction`](#ase-get-electrostriction) [`get_equation_of_state`](#ase-get-equation-of-state) [`get_exafs`](#ase-get-exafs) [`get_excitations`](#ase-get-excitations) [`get_extended_energy_gradient`](#ase-get-extended-energy-gradient) [`get_extended_energy_hessian`](#ase-get-extended-energy-hessian) [`get_extended_excitations`](#ase-get-extended-excitations) [`get_fermi_contact_couplings`](#ase-get-fermi-contact-couplings) [`get_floquet_dynamics`](#ase-get-floquet-dynamics) [`get_floquet_geometry`](#ase-get-floquet-geometry) [`get_floquet_hessian`](#ase-get-floquet-hessian) [`get_floquet_multitone`](#ase-get-floquet-multitone) [`get_floquet_nonlinear`](#ase-get-floquet-nonlinear) [`get_floquet_path`](#ase-get-floquet-path) [`get_floquet_scc`](#ase-get-floquet-scc) [`get_floquet_spectrum`](#ase-get-floquet-spectrum) [`get_fourth_order_elastic_constants`](#ase-get-fourth-order-elastic-constants) [`get_franck_condon`](#ase-get-franck-condon) [`get_frequencies`](#ase-get-frequencies) [`get_frequencies_report`](#ase-get-frequencies-report) [`get_frontier_gap_gradient`](#ase-get-frontier-gap-gradient) [`get_g_tensor`](#ase-get-g-tensor) [`get_gks`](#ase-get-gks) [`get_gks_orbital_magnetization`](#ase-get-gks-orbital-magnetization) [`get_gruneisen`](#ase-get-gruneisen) [`get_hall_conductivity`](#ase-get-hall-conductivity) [`get_hessian`](#ase-get-hessian) [`get_hessian_report`](#ase-get-hessian-report) [`get_hyper_raman`](#ase-get-hyper-raman) [`get_hyperfine`](#ase-get-hyperfine) [`get_hypermagnetizability`](#ase-get-hypermagnetizability) [`get_hyperpolarizability`](#ase-get-hyperpolarizability) [`get_ionic_attachment_excitations`](#ase-get-ionic-attachment-excitations) [`get_ionic_energy_gradient`](#ase-get-ionic-energy-gradient) [`get_ionic_energy_hessian`](#ase-get-ionic-energy-hessian) [`get_ionic_mcd_curie`](#ase-get-ionic-mcd-curie) [`get_ionic_parent_excitations`](#ase-get-ionic-parent-excitations) [`get_ionic_spin_orbit_excitations`](#ase-get-ionic-spin-orbit-excitations) [`get_ionic_virtual_orbitals`](#ase-get-ionic-virtual-orbitals) [`get_magnetic_anisotropy`](#ase-get-magnetic-anisotropy) [`get_magnetic_field_gradient`](#ase-get-magnetic-field-gradient) [`get_magnetic_field_state`](#ase-get-magnetic-field-state) [`get_magnetizability`](#ase-get-magnetizability) [`get_magneto_optical`](#ase-get-magneto-optical) [`get_magnetoelectric`](#ase-get-magnetoelectric) [`get_magnon`](#ase-get-magnon) [`get_mcd`](#ase-get-mcd) [`get_molecular_mcd_curie`](#ase-get-molecular-mcd-curie) [`get_molecular_multipole`](#ase-get-molecular-multipole) [`get_mrsf`](#ase-get-mrsf) [`get_multipole_gradient`](#ase-get-multipole-gradient) [`get_nexafs`](#ase-get-nexafs) [`get_nmr_shieldings`](#ase-get-nmr-shieldings) [`get_nmr_spectrum`](#ase-get-nmr-spectrum) [`get_optical_activity`](#ase-get-optical-activity) [`get_optimized_excited_state`](#ase-get-optimized-excited-state) [`get_orbital_energy_gradients`](#ase-get-orbital-energy-gradients) [`get_orbitals`](#ase-get-orbitals) [`get_pauli_susceptibility`](#ase-get-pauli-susceptibility) [`get_periodic_dc`](#ase-get-periodic-dc) [`get_periodic_hyperpolarizability`](#ase-get-periodic-hyperpolarizability) [`get_periodic_magnetic_gamma_scf`](#ase-get-periodic-magnetic-gamma-scf) [`get_periodic_raman`](#ase-get-periodic-raman) [`get_phonon_band`](#ase-get-phonon-band) [`get_phonon_thermodynamics`](#ase-get-phonon-thermodynamics) [`get_phonons`](#ase-get-phonons) [`get_piezo_higher`](#ase-get-piezo-higher) [`get_piezoelectric_tensor`](#ase-get-piezoelectric-tensor) [`get_polarizability`](#ase-get-polarizability) [`get_polarization`](#ase-get-polarization) [`get_projected_direct_nmr_shieldings`](#ase-get-projected-direct-nmr-shieldings) [`get_quantum_hall`](#ase-get-quantum-hall) [`get_quartic_force_constants`](#ase-get-quartic-force-constants) [`get_quartic_force_constants_along`](#ase-get-quartic-force-constants-along) [`get_quasi_harmonic`](#ase-get-quasi-harmonic) [`get_response_derivatives`](#ase-get-response-derivatives) [`get_response_diagnostic`](#ase-get-response-diagnostic) [`get_roa`](#ase-get-roa) [`get_roks`](#ase-get-roks) [`get_second_hyperpolarizability`](#ase-get-second-hyperpolarizability) [`get_spin_conceptual_dft`](#ase-get-spin-conceptual-dft) [`get_spin_orbit`](#ase-get-spin-orbit) [`get_spin_spin_couplings`](#ase-get-spin-spin-couplings) [`get_spin_spiral`](#ase-get-spin-spiral) [`get_spin_susceptibility`](#ase-get-spin-susceptibility) [`get_spinor_dynamic_polarizability`](#ase-get-spinor-dynamic-polarizability) [`get_stability`](#ase-get-stability) [`get_static_dielectric`](#ase-get-static-dielectric) [`get_td_ecd`](#ase-get-td-ecd) [`get_td_ecd_giao`](#ase-get-td-ecd-giao) [`get_third_order_elastic_constants`](#ase-get-third-order-elastic-constants) [`get_vcd`](#ase-get-vcd) [`get_vibrational_spectra`](#ase-get-vibrational-spectra) [`get_vibronic_absorption`](#ase-get-vibronic-absorption) [`get_wannier_flow`](#ase-get-wannier-flow) [`get_xanes`](#ase-get-xanes) [`optimize_periodic`](#ase-optimize-periodic) [`reset`](#ase-reset) [`save_orbitals`](#ase-save-orbitals) [`set`](#ase-set) [`write_molden`](#ase-write-molden)
+[`calculate`](#ase-calculate) [`feature_registry`](#ase-feature-registry) [`get_analytic_cubic_force_constants`](#ase-get-analytic-cubic-force-constants) [`get_analytic_cubic_force_constants_along`](#ase-get-analytic-cubic-force-constants-along) [`get_analytic_cubic_force_constants_block`](#ase-get-analytic-cubic-force-constants-block) [`get_analytic_mixed_derivatives`](#ase-get-analytic-mixed-derivatives) [`get_analytic_quartic_force_constants`](#ase-get-analytic-quartic-force-constants) [`get_analytic_quartic_force_constants_block`](#ase-get-analytic-quartic-force-constants-block) [`get_analytic_quartic_force_constants_tensor`](#ase-get-analytic-quartic-force-constants-tensor) [`get_anharmonic`](#ase-get-anharmonic) [`get_anharmonic_intensities`](#ase-get-anharmonic-intensities) [`get_bands`](#ase-get-bands) [`get_berry_curvature_dipole`](#ase-get-berry-curvature-dipole) [`get_boltzmann_transport`](#ase-get-boltzmann-transport) [`get_born_charges`](#ase-get-born-charges) [`get_broken_symmetry_exchange`](#ase-get-broken-symmetry-exchange) [`get_christoffel_velocities`](#ase-get-christoffel-velocities) [`get_conceptual_dft`](#ase-get-conceptual-dft) [`get_converse_nmr_shieldings`](#ase-get-converse-nmr-shieldings) [`get_cotton_mouton`](#ase-get-cotton-mouton) [`get_crystal_ir`](#ase-get-crystal-ir) [`get_cubic_force_constants`](#ase-get-cubic-force-constants) [`get_cubic_force_constants_along`](#ase-get-cubic-force-constants-along) [`get_dc_stress`](#ase-get-dc-stress) [`get_dielectric_at_q`](#ase-get-dielectric-at-q) [`get_dielectric_tensor`](#ase-get-dielectric-tensor) [`get_divide_conquer`](#ase-get-divide-conquer) [`get_dmi`](#ase-get-dmi) [`get_dos`](#ase-get-dos) [`get_dynamic_polarizability`](#ase-get-dynamic-polarizability) [`get_ecd_spectrum`](#ase-get-ecd-spectrum) [`get_effective_mass`](#ase-get-effective-mass) [`get_elastic_constants`](#ase-get-elastic-constants) [`get_elastic_moduli`](#ase-get-elastic-moduli) [`get_electron_phonon`](#ase-get-electron-phonon) [`get_electronic_structure`](#ase-get-electronic-structure) [`get_electrostriction`](#ase-get-electrostriction) [`get_equation_of_state`](#ase-get-equation-of-state) [`get_exafs`](#ase-get-exafs) [`get_excitations`](#ase-get-excitations) [`get_extended_energy_gradient`](#ase-get-extended-energy-gradient) [`get_extended_energy_hessian`](#ase-get-extended-energy-hessian) [`get_extended_excitations`](#ase-get-extended-excitations) [`get_fermi_contact_couplings`](#ase-get-fermi-contact-couplings) [`get_floquet_dynamics`](#ase-get-floquet-dynamics) [`get_floquet_geometry`](#ase-get-floquet-geometry) [`get_floquet_hessian`](#ase-get-floquet-hessian) [`get_floquet_multitone`](#ase-get-floquet-multitone) [`get_floquet_nonlinear`](#ase-get-floquet-nonlinear) [`get_floquet_path`](#ase-get-floquet-path) [`get_floquet_scc`](#ase-get-floquet-scc) [`get_floquet_spectrum`](#ase-get-floquet-spectrum) [`get_fourth_order_elastic_constants`](#ase-get-fourth-order-elastic-constants) [`get_franck_condon`](#ase-get-franck-condon) [`get_frequencies`](#ase-get-frequencies) [`get_frequencies_report`](#ase-get-frequencies-report) [`get_frontier_gap_gradient`](#ase-get-frontier-gap-gradient) [`get_g_tensor`](#ase-get-g-tensor) [`get_gks`](#ase-get-gks) [`get_gks_orbital_magnetization`](#ase-get-gks-orbital-magnetization) [`get_gruneisen`](#ase-get-gruneisen) [`get_hall_conductivity`](#ase-get-hall-conductivity) [`get_hessian`](#ase-get-hessian) [`get_hessian_report`](#ase-get-hessian-report) [`get_hyper_raman`](#ase-get-hyper-raman) [`get_hyperfine`](#ase-get-hyperfine) [`get_hypermagnetizability`](#ase-get-hypermagnetizability) [`get_hyperpolarizability`](#ase-get-hyperpolarizability) [`get_ionic_attachment_excitations`](#ase-get-ionic-attachment-excitations) [`get_ionic_energy_gradient`](#ase-get-ionic-energy-gradient) [`get_ionic_energy_hessian`](#ase-get-ionic-energy-hessian) [`get_ionic_mcd_curie`](#ase-get-ionic-mcd-curie) [`get_ionic_parent_excitations`](#ase-get-ionic-parent-excitations) [`get_ionic_spin_orbit_excitations`](#ase-get-ionic-spin-orbit-excitations) [`get_ionic_two_component_excitations`](#ase-get-ionic-two-component-excitations) [`get_ionic_virtual_orbitals`](#ase-get-ionic-virtual-orbitals) [`get_lanczos_spectrum`](#ase-get-lanczos-spectrum) [`get_magnetic_anisotropy`](#ase-get-magnetic-anisotropy) [`get_magnetic_field_gradient`](#ase-get-magnetic-field-gradient) [`get_magnetic_field_state`](#ase-get-magnetic-field-state) [`get_magnetizability`](#ase-get-magnetizability) [`get_magnetizability_gradient`](#ase-get-magnetizability-gradient) [`get_magneto_optical`](#ase-get-magneto-optical) [`get_magnetoelectric`](#ase-get-magnetoelectric) [`get_magnon`](#ase-get-magnon) [`get_mcd`](#ase-get-mcd) [`get_molecular_mcd_curie`](#ase-get-molecular-mcd-curie) [`get_molecular_multipole`](#ase-get-molecular-multipole) [`get_mrsf`](#ase-get-mrsf) [`get_multipole_gradient`](#ase-get-multipole-gradient) [`get_nexafs`](#ase-get-nexafs) [`get_nmr_shieldings`](#ase-get-nmr-shieldings) [`get_nmr_spectrum`](#ase-get-nmr-spectrum) [`get_optical_activity`](#ase-get-optical-activity) [`get_optimized_excited_state`](#ase-get-optimized-excited-state) [`get_orbital_energy_gradients`](#ase-get-orbital-energy-gradients) [`get_orbitals`](#ase-get-orbitals) [`get_pauli_susceptibility`](#ase-get-pauli-susceptibility) [`get_periodic_dc`](#ase-get-periodic-dc) [`get_periodic_hyperpolarizability`](#ase-get-periodic-hyperpolarizability) [`get_periodic_magnetic_gamma_scf`](#ase-get-periodic-magnetic-gamma-scf) [`get_periodic_raman`](#ase-get-periodic-raman) [`get_phonon_band`](#ase-get-phonon-band) [`get_phonon_thermodynamics`](#ase-get-phonon-thermodynamics) [`get_phonons`](#ase-get-phonons) [`get_piezo_higher`](#ase-get-piezo-higher) [`get_piezoelectric_tensor`](#ase-get-piezoelectric-tensor) [`get_polarizability`](#ase-get-polarizability) [`get_polarization`](#ase-get-polarization) [`get_projected_direct_nmr_shieldings`](#ase-get-projected-direct-nmr-shieldings) [`get_quantum_hall`](#ase-get-quantum-hall) [`get_quantum_metric`](#ase-get-quantum-metric) [`get_quartic_force_constants`](#ase-get-quartic-force-constants) [`get_quartic_force_constants_along`](#ase-get-quartic-force-constants-along) [`get_quasi_harmonic`](#ase-get-quasi-harmonic) [`get_response_derivatives`](#ase-get-response-derivatives) [`get_response_diagnostic`](#ase-get-response-diagnostic) [`get_roa`](#ase-get-roa) [`get_roks`](#ase-get-roks) [`get_second_hyperpolarizability`](#ase-get-second-hyperpolarizability) [`get_spin_conceptual_dft`](#ase-get-spin-conceptual-dft) [`get_spin_orbit`](#ase-get-spin-orbit) [`get_spin_spin_couplings`](#ase-get-spin-spin-couplings) [`get_spin_spiral`](#ase-get-spin-spiral) [`get_spin_susceptibility`](#ase-get-spin-susceptibility) [`get_spinor_dynamic_polarizability`](#ase-get-spinor-dynamic-polarizability) [`get_stability`](#ase-get-stability) [`get_static_dielectric`](#ase-get-static-dielectric) [`get_td_ecd`](#ase-get-td-ecd) [`get_td_ecd_giao`](#ase-get-td-ecd-giao) [`get_third_order_elastic_constants`](#ase-get-third-order-elastic-constants) [`get_vcd`](#ase-get-vcd) [`get_vibrational_spectra`](#ase-get-vibrational-spectra) [`get_vibronic_absorption`](#ase-get-vibronic-absorption) [`get_wannier_flow`](#ase-get-wannier-flow) [`get_xanes`](#ase-get-xanes) [`optimize_periodic`](#ase-optimize-periodic) [`reset`](#ase-reset) [`save_orbitals`](#ase-save-orbitals) [`set`](#ase-set) [`write_molden`](#ase-write-molden)
 
 <a id="ase-calculate"></a>
 
@@ -10551,6 +11711,38 @@ get_analytic_cubic_force_constants_block(
 
 MOLECULAR analytic cubic force constants on a coordinate block
 (Eh/bohr**3): the sub-tensor over ``coordinates`` (3*atom + axis).
+
+<a id="ase-get-analytic-mixed-derivatives"></a>
+
+#### `get_analytic_mixed_derivatives`
+
+```python
+get_analytic_mixed_derivatives(
+    tuples,
+    atoms=None,
+    patterns=None,
+    response_max_iterations=None,
+    response_tolerance=None,
+    response_accept_residual=None,
+    response_divergence_factor=None,
+    response_min_denominator=None,
+    response_preconditioner_floor=None,
+    allow_unconverged=False,
+)
+```
+
+Mixed analytic third or fourth derivatives over pattern, strain and
+field slots (v0.6.0), on a molecule or a periodic cell (Gamma point).
+
+``tuples`` is the text the native ``analytic_mixed_derivatives`` takes:
+tuples separated by ``;``, slots by ``,``; ``c<i>`` a Cartesian
+coordinate, ``p<i>`` a row of ``patterns``, ``e<v>`` an engineering
+Voigt strain (``xx yy zz yz xz xy``), ``f<a>`` a unit field. Three
+slots per tuple give third derivatives, four give fourth.
+
+``result["values"]`` stays in ATOMIC units (Eh per bohr for each
+``c`` slot, per unit strain for each ``e`` slot, per au field for each
+``f`` slot): the mixed slots have no single ASE unit.
 
 <a id="ase-get-analytic-quartic-force-constants"></a>
 
@@ -10689,6 +11881,8 @@ semi-diagonal ``result["quartic"]`` VPT2 consumed is the ANALYTIC
 2n+2 FOURTH nuclear derivative or a second difference of the analytic
 Hessian.
 
+With ``nn_model=`` the constants are those of the NN-xTB energy.
+
 <a id="ase-get-anharmonic-intensities"></a>
 
 #### `get_anharmonic_intensities`
@@ -10741,7 +11935,9 @@ has coordinates that depend on the Bravais lattice and cell setting.
 The default path has 41 points per segment, including its endpoints;
 adjacent segments share one vertex. The electronic resolution is set by the k grid. A NEGATIVE
 ``result["band_gap"]`` means bands cross E_F on this sampling and is
-reported rather than clamped. Periodic only.
+reported rather than clamped. An open shell reports the alpha channel
+and holds the beta channel, with the same keys, under
+``result["beta"]`` (None for a closed shell). Periodic only.
 
 <a id="ase-get-berry-curvature-dipole"></a>
 
@@ -11277,11 +12473,12 @@ linear in zeta -- the deliverable) and self-consistently
 get_dos(atoms=None, kpts=None, broadening_ev=0.1, points=2001, save=None)
 ```
 
-Density of states (states/Eh per primitive cell) over the SCF k grid.
+Density of states (states/eV per primitive cell) over the SCF k grid.
 
 Broadened from the SCF k points ONLY, so a ``broadening_ev`` below the
 level spacing resolves the SAMPLED LEVELS, not the true band structure.
-Periodic only.
+An open shell reports the alpha channel and holds the beta channel under
+``result["beta"]`` (None for a closed shell). Periodic only.
 
 <a id="ase-get-dynamic-polarizability"></a>
 
@@ -11293,6 +12490,7 @@ get_dynamic_polarizability(
     omegas=(0.0,),
     near_resonance_window=None,
     damping=None,
+    time_odd_exchange=False,
 )
 ```
 
@@ -11310,8 +12508,12 @@ occupations and require separation from the lowest pole by
 Supply a positive ``damping`` in Hartree for the retarded response
 and its ``tensor_imaginary`` in bohr³. The reported ``regime``
 distinguishes both treatments at zero real frequency.
-Post-SCF CPCM-X supports undamped zero frequency for real collinear
-references with integer or thermal occupations.
+Post-SCF CPCM-X includes the restoring free energy at every frequency
+and width for real collinear references.
+
+``time_odd_exchange=True`` includes the time-odd exchange kernel
+(A-B) = Delta + K^-; the lowest paired root moves down, so the
+resonance window narrows. Off by default.
 
 MOLECULAR ONLY (the position-operator RHS has no periodic branch).
 
@@ -11416,7 +12618,7 @@ Engineering-shear Voigt convention. The DEFAULT route is the ANALYTIC
 2n+1 tensor (design §7 (strain response)): six Voigt strain CPHF solves, no finite
 difference in the value, with the measured 'interchange_asymmetry'
 beside it. ``finite_difference=True`` -- and any configuration the
-analytic route refuses by name (open shell, an external field,
+analytic route refuses by name (an external field,
 solvation, a finite etemp, the iterated basis) -- takes the central
 difference of the analytic stress instead, with 'route_reason' saying
 which. ``relax_ions=True`` gives the relaxed-ion tensor. Periodic
@@ -11511,8 +12713,9 @@ get_electronic_structure(atoms=None)
 
 exposing existing quantities: S, H0, P, orbital energies, occupations, Fermi level, EEQ
 charges, Mulliken populations and the reference valence count, with
-the MEASURED identity residuals (items 11-22). ATOMIC UNITS (these are
-matrices, not ASE properties). Molecular only.
+the MEASURED identity residuals (items 11-22). The core Hamiltonian,
+the orbital energies and the Fermi level are in eV; the matrices of
+the overlap and the density have no unit. Molecular only.
 
 <a id="ase-get-electrostriction"></a>
 
@@ -11590,6 +12793,7 @@ get_exafs(
     r_step=0.02,
     temperature=300.0,
     minimum_frequency_cm=50.0,
+    qgrid=None,
 )
 ```
 
@@ -11609,13 +12813,14 @@ Without ``sigma_squared`` the Debye-Waller factor comes from THIS
 calculator's own analytic Hessian at ``temperature`` -- the
 mean-square RELATIVE displacement over the Eckart-projected modes --
 which is the connection a standalone EXAFS code cannot make. It is
-never defaulted to zero. A periodic cell must supply
-``sigma_squared`` (periodic EXAFS Debye-Waller factors: the correct sigma^2 in a crystal is a
-Brillouin-zone integral, not a Gamma-point sum).
+never defaulted to zero. A periodic cell takes ``sigma_squared`` or
+``qgrid=(n1, n2, n3)``, the commensurate phonon q grid over which its
+sigma^2 is summed (one analytic supercell Hessian). Converge the
+result in the grid.
 
 The analytic Hessian used for Debye-Waller factors contributes its
-convergence and provenance to the report. Supplying ``sigma_squared``
-leaves ``result["hessian"]`` as ``None``.
+convergence and provenance to the report. ``result["hessian"]`` is
+``None`` with ``sigma_squared`` and for a cell.
 
 ``result["r"]`` is the transform coordinate, NOT a bond length.
 
@@ -11632,6 +12837,10 @@ get_excitations(
     tolerance=None,
     gradient_state=None,
     hessian_state=None,
+    time_odd_exchange=False,
+    diffuse=False,
+    memory_limit_mib=None,
+    excitation_shifts=None,
 )
 ```
 
@@ -11639,19 +12848,29 @@ TD-g-xTB excited states in eV, with transition dipoles in e angstrom
 and optional gradients in eV/angstrom. `hessian_state` (1-based)
 additionally returns the analytic excited-state Hessian
 `excited_hessian` (eV/angstrom^2)
-with Eckart-projected excited-state frequencies. In scope (closed
-shell): singlet AND triplet, TDA AND RPA/Casida, lowest root; singlet
-higher roots on both TDA and RPA. Molecular unrestricted TDA and RPA
-support isolated roots. The lowest restricted TDA doublet has a
-Cartesian Hessian when one quadratic branch stays lowest in all
-directions. Other unresolved manifolds, restricted triplet higher
-roots and periodic cells raise an error.
+with projected excited-state frequencies. Both take every isolated
+singlet, triplet and open-shell root, TDA and RPA. The lowest
+restricted TDA doublet has a Cartesian Hessian when one quadratic
+branch stays lowest in all directions. Other unresolved manifolds
+raise an error.
 g-xTB is ground-state parameterized -- treat absolute excitation
 energies as qualitative.
 
-MOLECULAR ONLY. A periodic ``Atoms`` is REFUSED: this route never
-forwards a cell, so accepting one would return the excitations of the
-isolated fragment under the periodic system's name.
+``time_odd_exchange=True`` keeps the whole electron-hole attraction
+in TDA and RPA (energies and strengths, likely wrong: not compared
+with reference data).
+
+``diffuse=True`` adds diffuse functions to the space of the excited
+electron: energies, strengths and gradients of isolated closed-shell molecules
+of H, C, N and O, likely wrong and flagged by a warning. ``memory_limit_mib`` bounds
+its matrices, and ``excitation_shifts`` (hartree) and the result keys
+are those of :func:`gxtb_native.excitations`; 'shift_derivatives'
+are pure numbers. See docs/diffuse-response.md.
+
+A bulk crystal gives the vertical excitations of its cell with
+velocity-gauge strengths only. The calculator's ``kpts`` select the
+Born-von Karman supercell, and the gradient and Hessian then list all
+of its atoms.
 
 <a id="ase-get-extended-energy-gradient"></a>
 
@@ -11661,7 +12880,7 @@ isolated fragment under the periodic system's name.
 get_extended_energy_gradient(atoms=None, **kwargs)
 ```
 
-Analytic augmented ground and optional excited-surface nuclear gradients.
+Analytic augmented ground and optional excited-surface nuclear gradients, in hartree per bohr.
 
 <a id="ase-get-extended-energy-hessian"></a>
 
@@ -11671,7 +12890,7 @@ Analytic augmented ground and optional excited-surface nuclear gradients.
 get_extended_energy_hessian(atoms=None, **kwargs)
 ```
 
-Analytic augmented ground and optional excited-surface Cartesian Hessians.
+Analytic augmented ground and optional excited-surface Cartesian Hessians, in hartree per bohr squared.
 
 <a id="ase-get-extended-excitations"></a>
 
@@ -11732,6 +12951,8 @@ get_floquet_dynamics(
 
 Return time-dependent populations and dipoles for a prepared molecule.
 
+``frequencies``, ``fields`` and ``duration`` are in atomic units.
+
 <a id="ase-get-floquet-geometry"></a>
 
 #### `get_floquet_geometry`
@@ -11749,6 +12970,8 @@ get_floquet_geometry(
 ```
 
 Project quasienergy and multiphoton response derivatives along a Cartesian nuclear pattern.
+
+``omega`` and ``field`` are in atomic units.
 
 <a id="ase-get-floquet-hessian"></a>
 
@@ -11802,6 +13025,8 @@ get_floquet_nonlinear(
 
 Separate alpha, optical rectification, SHG, Kerr and THG for the incident polarization.
 
+``omega`` and ``amplitudes`` are in atomic units.
+
 <a id="ase-get-floquet-path"></a>
 
 #### `get_floquet_path`
@@ -11817,7 +13042,7 @@ get_floquet_path(
 ) -> dict[str, Any]
 ```
 
-Evaluate supplied ASE geometries with dimensionless tangents dR(bohr)/ds(bohr).
+Evaluate supplied ASE geometries with dimensionless tangents dR/ds, in eV and angstrom.
 
 <a id="ase-get-floquet-scc"></a>
 
@@ -11836,6 +13061,8 @@ get_floquet_scc(
 
 Solve the self-consistent periodic molecular density and return its residual and harmonics.
 
+``omega`` and ``field`` are in atomic units.
+
 <a id="ase-get-floquet-spectrum"></a>
 
 #### `get_floquet_spectrum`
@@ -11850,7 +13077,7 @@ get_floquet_spectrum(
 ) -> dict[str, Any]
 ```
 
-Return dressed orbitals and electronic dipole harmonics in e angstrom.
+Return dressed orbitals with energies in eV and electronic dipole harmonics in e angstrom.
 
 <a id="ase-get-fourth-order-elastic-constants"></a>
 
@@ -12016,6 +13243,8 @@ get_gks(
     soc_provenance: str | None=None,
     soc_model: str | None=None,
     kpoints: Sequence[int] | None=None,
+    stress: bool=False,
+    follow_instabilities: bool=False,
 )
 ```
 
@@ -12033,6 +13262,17 @@ SOC model to include spin–orbit coupling self-consistently.
 Periodic structures use a full Gamma-centered grid. The periodic
 axes come from the Atoms object and extensive observables are per
 input cell. An explicit kpoints value overrides the calculator grid.
+
+A periodic structure takes stress=True for the analytic stress in
+eV/angstrom^3. A molecule reports its dipole moment, and its Hessian
+brings the frequencies in cm^-1, the IR intensities in km/mol, the
+static polarizability and the atomic polar tensors (apt, in e). The
+frequencies use the masses set on the Atoms object.
+With follow_instabilities=True, a stationary point with a negative
+second variation is followed to a lower one. The result then has
+lowest_curvature (in hartree at zero temperature, dimensionless at a
+finite one) and instabilities_followed.
+The calculator's solvent and cpcmx settings apply to molecules.
 
 <a id="ase-get-gks-orbital-magnetization"></a>
 
@@ -12071,7 +13311,7 @@ Mode Grueneisen parameters (dimensionless) on the commensurate grid.
 With ``bulk_modulus_gpa`` the result also carries the QHA LINEAR
 thermal expansion table (1/K; volumetric = 3x). Modes the eigenvector
 tracker cannot follow come back with ``gruneisen=None`` and a
-``skip_reason`` rather than a fabricated number. Periodic only.
+``skip_reason`` rather than a made-up number. Periodic only.
 
 <a id="ase-get-hall-conductivity"></a>
 
@@ -12121,8 +13361,7 @@ read as converged. Use ``get_hessian_report()`` when you want the
 verdict returned rather than filed.
 
 A periodic structure uses its cell and periodic axes at Gamma.
-With roks=True the molecular Hessian follows the analytic ROKS
-surface. The Cartesian electronic Hessian is independent of isotope
+With roks=True the Hessian follows the analytic ROKS surface. The Cartesian electronic Hessian is independent of isotope
 masses.
 
 <a id="ase-get-hessian-report"></a>
@@ -12216,8 +13455,8 @@ Pure magnetic fourth response X = -d^4E/dB^4, shape (3,3,3,3).
 
 Gaussian magnetic atomic units; no ASE eV/Angstrom conversion.
 Analytic stationary Taylor energy with first- and second-order
-CPSCF. Molecular restricted or collinear open shell; spin-Zeeman
-excluded. Returns the native report, including convergence,
+CPSCF. Restricted or collinear open shell; spin-Zeeman excluded. A
+bulk crystal gives the response per primitive cell on ``kpts``. Returns the native report, including convergence,
 directional reconstruction residual and the matching chi tensor.
 Absolute magnetic accuracy remains experimental.
 
@@ -12233,6 +13472,7 @@ get_hyperpolarizability(
     omega=None,
     omega_2=None,
     damping=None,
+    time_odd_exchange=False,
 )
 ```
 
@@ -12255,8 +13495,8 @@ accepts collinear open shells, a static bias, fixed neural-network
 parameters and self-consistent CPCM-X. The undamped static post-SCF
 CPCM-X route uses analytic Taylor derivatives of the restoring free
 energy for real collinear references with integer or thermal
-occupations. Finite frequencies and damping require a time-dependent
-restoring model.
+occupations. A finite frequency or damping selects the derivative of
+the time-averaged restoring free energy.
 ``result["permutation_asymmetry"]`` is the error bar --
 beta is exactly index-symmetric and nothing in the construction
 enforces that; on the analytic route it is at machine precision
@@ -12282,6 +13522,13 @@ follows equilibrium occupations at fixed electron count. The lossless
 collisionless response preserves the density eigenvalues even when
 a signed frequency sum is zero.
 
+``time_odd_exchange=True`` includes the time-odd exchange kernel,
+(A-B) = Delta + K^-, the response of the complex g-xTB Hamiltonian
+that the full_complex Floquet solver uses; ``process="static"`` then
+runs the dynamic driver at the static arguments. Undamped, gapped
+molecular references at zero electronic temperature; other cases are
+refused with the reason. Off by default.
+
 <a id="ase-get-ionic-attachment-excitations"></a>
 
 #### `get_ionic_attachment_excitations`
@@ -12290,7 +13537,7 @@ a signed frequency sum is zero.
 get_ionic_attachment_excitations(atoms=None, **kwargs)
 ```
 
-Compute absorption within the frozen ionic attachment spectrum.
+Compute absorption within the frozen ionic attachment spectrum, in atomic units.
 
 <a id="ase-get-ionic-energy-gradient"></a>
 
@@ -12330,7 +13577,7 @@ Faraday C and its thermal line-strength slope in Gaussian atomic units.
 get_ionic_parent_excitations(atoms=None, **kwargs)
 ```
 
-Compute parent-to-attachment vertical energies, dipoles and oscillator strengths.
+Compute parent-to-attachment vertical energies, dipoles and oscillator strengths, in atomic units.
 
 <a id="ase-get-ionic-spin-orbit-excitations"></a>
 
@@ -12340,7 +13587,17 @@ Compute parent-to-attachment vertical energies, dipoles and oscillator strengths
 get_ionic_spin_orbit_excitations(atoms=None, **kwargs)
 ```
 
-Compute atomic spin-orbit line strengths for Fr, Ra⁺ or Lr¹⁶⁺.
+Compute atomic spin-orbit line strengths for Fr, Ra⁺ or Lr¹⁶⁺, in atomic units.
+
+<a id="ase-get-ionic-two-component-excitations"></a>
+
+#### `get_ionic_two_component_excitations`
+
+```python
+get_ionic_two_component_excitations(atoms=None, **kwargs)
+```
+
+Two-component attachment levels and lines with Fr, Ra or Lr spin-orbit cores, in atomic units.
 
 <a id="ase-get-ionic-virtual-orbitals"></a>
 
@@ -12351,6 +13608,33 @@ get_ionic_virtual_orbitals(atoms=None, **kwargs)
 ```
 
 Compute vertical ionic-core attachment levels and AO coefficients in atomic units.
+
+<a id="ase-get-lanczos-spectrum"></a>
+
+#### `get_lanczos_spectrum`
+
+```python
+get_lanczos_spectrum(
+    energies,
+    width=0.27,
+    atoms=None,
+    vectors=None,
+    tolerance=None,
+    time_odd_exchange=False,
+)
+```
+
+Coupled dipole response at the photon ``energies`` with the half
+width ``width``, both in eV, from one Lanczos space.
+
+One run serves a broad spectrum: no sum over unoccupied states and no
+solve per frequency. Keys: 'omegas' and 'width' (eV), 'tensor' and
+'tensor_imaginary' (n, 3, 3, polarizability volumes in angstrom^3),
+'cross_section' (n, the orientational average in angstrom^2),
+'residuals' (n, relative), 'poles' (eV) and 'weights' (atomic units),
+'static_polarizability', 'oscillator_strength_sum' (of this basis),
+'vectors', 'dimension', 'converged', 'max_residual' and 'warnings'.
+Molecules only.
 
 <a id="ase-get-magnetic-anisotropy"></a>
 
@@ -12396,9 +13680,7 @@ Deliberately a method and NOT the ``forces`` property: a finite ``B``
 selects a different Hamiltonian, so returning ``dE(B)/dR`` from
 ``atoms.get_forces()`` would let an optimizer relax on one surface
 while reporting the energy of another. ``result["forces"]`` is
-``-gradient`` in Hartree/bohr -- this getter does NOT convert to
-eV/Angstrom, because it is not an ASE property and a silent unit change
-between the two surfaces would be worse than none.
+``-gradient`` in eV/angstrom, and the energies are in eV.
 
 Read the per-leg vectors when you want to know what the field is doing
 to the forces: ``phase_leg`` and ``acp_phase_leg`` are the derivative
@@ -12465,16 +13747,33 @@ Static magnetizability chi = -d2E/dB2 in a.u. (design §8.2 (the imaginary respo
 
 The imaginary CPSCF on the pair-midpoint London Hamiltonian with the
 declared ``T^mag`` extension -- the same Hamiltonian
-``get_magnetic_field_state()`` converges. Molecular; closed shell, or
+``get_magnetic_field_state()`` converges. A closed shell, or
 a collinear open shell (construct the calculator with ``uhf>=1``),
 where the CPSCF is solved per spin channel and the spin-Zeeman block
 is excluded (a permanent moment, not a susceptibility) -- the
 'reference' key names which. ``tmag=False`` selects pure phase
 inheritance. The configured electric field in atomic units selects
-the molecular reference SCF.
+the molecular reference SCF. A bulk crystal gives the response per
+primitive cell on the calculator's ``kpts``.
 
 [experimental]: the functional form is verified by identities, the
 absolute numbers are not claimed to reproduce experiment.
+
+<a id="ase-get-magnetizability-gradient"></a>
+
+#### `get_magnetizability_gradient`
+
+```python
+get_magnetizability_gradient(atoms=None, tmag=True)
+```
+
+Analytic nuclear derivative dchi/dR of ``get_magnetizability()``.
+
+``derivative`` has the shape (N,3,3,3), atom and axis first, in atomic
+units per bohr; no ASE eV/Angstrom conversion. A bulk crystal gives
+the value per primitive cell on ``kpts``, where an atom moves together
+with its lattice images. Reference, model and field conditions are
+those of ``get_magnetizability()``.
 
 <a id="ase-get-magneto-optical"></a>
 
@@ -12580,11 +13879,13 @@ and transverse response report their convergence separately. See
 get_mcd(atoms=None, n_states=5, method=None)
 ```
 
-Isotropic Faraday coefficients of molecular spin-conserving TD.
+Isotropic Faraday coefficients of spin-conserving TD.
 
 Returns complete excited bands through root ``n_states``. Band
 energies are in hartree and the field unit is the Gaussian atomic
-unit. Set ``method="rpa"`` for the full orbital response.
+unit. Set ``method="rpa"`` for the full orbital response. A bulk
+crystal gives the vertical excitations per primitive cell on the
+calculator's ``kpts``.
 
 <a id="ase-get-molecular-mcd-curie"></a>
 
@@ -12638,7 +13939,9 @@ An odd electron count (a doublet) is outside MRSF and refused. Native
 atomic units (the dict also carries ``omega_ev``; the Hessian is in
 Eh/bohr^2).
 
-MOLECULAR ONLY. A periodic ``Atoms`` is REFUSED.
+The calculator's efield, solvent and cpcmx act on the reference, its
+states and their derivatives. A periodic ``Atoms`` gives the states
+of the cell at Gamma; use a supercell in place of ``kpts``.
 
 <a id="ase-get-multipole-gradient"></a>
 
@@ -12679,13 +13982,15 @@ get_nmr_shieldings(
 )
 ```
 
-Molecular orbital NMR shielding tensors sigma (ppm) per nucleus.
+Orbital NMR shielding tensors sigma (ppm) per nucleus.
 
 The 2n+1 on the field response of ``get_magnetizability()``'s
 Hamiltonian (pair-midpoint London phase plus the declared ``T^mag``
 extension), for restricted or collinear UHF molecules at zero
 electronic temperature. The UHF result is orbital shielding at fixed
-spin populations. [experimental]: gated by identities, no core shells.
+spin populations. A bulk crystal gives the nuclei of one primitive
+cell on the calculator's ``kpts``. [experimental]: gated by
+identities, no core shells.
 
 <a id="ase-get-nmr-spectrum"></a>
 
@@ -12756,9 +14061,12 @@ get_optimized_excited_state(
 )
 ```
 
-Excited-state geometry optimization. Molecular only.
+Excited-state geometry optimization of a molecule or of the atoms
+of a fixed bulk cell.
 
-The native optimizer already returns the final Cartesian positions in angstrom.
+The final Cartesian positions are in angstrom. With the calculator's
+``kpts`` the atoms of the Born-von Karman supercell relax, and
+``positions`` and ``gradient`` list all of them.
 
 The root is selected by the normalized overlap of spin-resolved AO
 transition densities at consecutive geometries. ``result["root_changes"]`` lists every crossing and every character
@@ -12941,20 +14249,25 @@ Also gives 'covariant' (3, 3, 3), 'polarizability', 'kleinman_asymmetry',
 
 ```python
 get_periodic_magnetic_gamma_scf(
-    flux_numerator: int,
+    flux_numerator: int | Sequence[int],
     flux_denominator: int,
     atoms: Atoms | None=None,
     *,
     plane: tuple[int, int]=(0, 1),
     include_acp: bool=False,
+    include_multipoles: bool=False,
 ) -> dict[str, Any]
 ```
 
-Solve the orbital SCC for a rational primitive-cell flux.
+Solve the orbital SCC of a crystal at a commensurate magnetic flux.
+
+An integer numerator is the flux through ``plane``; three integers are
+the fluxes through the faces of the cell. The calculator's ``kpts``
+samples the momenta along the vectors of the magnetic cell.
 
 The geometry follows ASE's ångström convention. The returned field,
 electronic energies and cell area are in the named atomic units.
-The reduced denominator specifies the magnetic supercell at Γ.
+The reduced denominator specifies the length of the magnetic cell.
 A collinear open-shell reference includes both spin densities and counts.
 
 <a id="ase-get-periodic-raman"></a>
@@ -13035,9 +14348,8 @@ get_phonon_thermodynamics(
 
 Harmonic phonon thermodynamics and the phonon DOS, per PRIMITIVE CELL.
 
-Energies in Hartree, entropy and heat capacity in Hartree/K,
-temperatures in K (these are the NATIVE units, not ASE's -- the table
-is a thermodynamic object rather than an ASE property).
+Energies in eV, entropy and heat capacity in eV/K,
+temperatures in K.
 
 The Gamma acoustic branches are removed by PROJECTION onto the rigid
 translations, never by a frequency cut. An IMAGINARY mode is REFUSED
@@ -13103,6 +14415,8 @@ and ``result["ratio_windows"]`` before reading the tensor.
 at fixed Cartesian electric field, including electrostriction, volume
 and signed polarization transport contributions.
 
+``inner_step`` and ``outer_step`` are strains (no unit).
+
 <a id="ase-get-piezoelectric-tensor"></a>
 
 #### `get_piezoelectric_tensor`
@@ -13162,6 +14476,8 @@ get_polarizability(
     response_min_denominator=None,
     response_preconditioner_floor=None,
     magnetic_field=None,
+    diffuse=False,
+    memory_limit_mib=None,
 )
 ```
 
@@ -13172,6 +14488,11 @@ Pass ``magnetic_field`` in Gaussian atomic units to use the complex
 molecular SCF at that field.
 Static post-SCF CPCM-X includes the restoring response for real
 collinear references with integer or thermal occupations.
+
+``diffuse=True`` takes the response from added diffuse functions,
+without two-electron integrals (isolated closed-shell molecules of H,
+C, N and O in the gas phase), and ``memory_limit_mib`` bounds its
+matrices. See docs/diffuse-response.md.
 
 MOLECULAR ONLY (the CPHF route here has no periodic branch): a
 periodic ``Atoms`` is REFUSED rather than silently computed without
@@ -13298,6 +14619,26 @@ rule, measured), 'bands', 'mesh', 'plane', 'replication',
 'open_shell', 'zeeman_shift', 'channel', 'messages', 'warnings'.
 Periodic 3D bulk only.
 
+<a id="ase-get-quantum-metric"></a>
+
+#### `get_quantum_metric`
+
+```python
+get_quantum_metric(replication=None, energies=(), width=0.27, atoms=None)
+```
+
+Quantum metric of the occupied bands of an insulator.
+
+``replication`` is the k grid (default ``dfpt_replication``, then
+``kpts``). Keys: 'metric' (3, 3, summed over the electrons of the
+cell), 'covariant' (without the atomic dipoles), 'spread' (per
+electron) in angstrom^2; 'conductivity_moment', the integral of
+Re sigma(w)/w that the metric fixes, and 'conductivity' (n, 3, 3) of
+independent particles at the photon ``energies`` with the half width
+``width`` (eV), both in atomic units; 'k_points', 'k_metric',
+'k_curvature', 'k_gap'; 'electrons', 'volume', 'direct_gap',
+'messages' and 'warnings'. Bulk cells only.
+
 <a id="ase-get-quartic-force-constants"></a>
 
 #### `get_quartic_force_constants`
@@ -13319,7 +14660,7 @@ Periodic fourth-order force constants: the four-phonon material.
 supercell (closed-shell cells, no displacement; ``step`` is refused).
 ``"hessian-differences"``: ``1 + 2n + 2n(n-1)`` analytic supercell
 Hessians for ``n = 3*N_primitive`` (73 for a two-atom cell),
-second-differenced with ``step`` -- a STRUCTURAL-level tensor, since a
+second-differenced with ``step`` (bohr) -- a STRUCTURAL-level tensor, since a
 second difference amplifies the Hessian's own floor by ``1/h^2``.
 EXPENSIVE either way. Check ``result["provenance"]`` and
 ``result["warnings"]`` (the analytic legs are analytic under PBC too
@@ -13339,7 +14680,7 @@ get_quartic_force_constants_along(pairs, atoms=None, replication=None, step=None
 
 FOUR analytic supercell Hessians per pair of distinct probes, or two
 plus one shared centre per pair of equal ones — against the full
-tensor's ``1 + 2n + 4*binom(n,2)``. Periodic only.
+tensor's ``1 + 2n + 4*binom(n,2)``. ``step`` is in bohr. Periodic only.
 
 ``pairs`` is a list of two-element sequences, each entry decoded
 exactly as in :meth:`get_cubic_force_constants_along`. The equal-probe
@@ -13382,7 +14723,8 @@ stated fits whose residuals are on every row.
 Read ``volume_diagnostics`` for each child solver's convergence,
 warnings and refusal reason. Only stable, converged volumes enter a
 fit. ``refused_volumes`` contains the imaginary frequencies, and
-``refused_temperatures`` explains unsuccessful minima. Requires 3D PBC.
+``refused_temperatures`` explains unsuccessful minima. ``temperatures``
+are in kelvin. Requires 3D PBC.
 
 <a id="ase-get-response-derivatives"></a>
 
@@ -13395,8 +14737,7 @@ get_response_derivatives(atoms=None, save_prefix=None)
 Raw response derivatives U^F, dP/dF and (when available) dP/dR.
 
 ATOMIC UNITS, AO basis. ``result["dp_dr"]`` is None -- WITHHELD, with
-the reason in ``result["messages"]`` -- under an NN model and for open
-shells. Molecular only.
+the reason in ``result["messages"]`` -- for open shells. Molecular only.
 
 <a id="ase-get-response-diagnostic"></a>
 
@@ -13430,26 +14771,36 @@ origin affects finite-basis results. [experimental]
 #### `get_roks`
 
 ```python
-get_roks(atoms=None, tolerance=1e-09, hessian=False)
+get_roks(atoms=None, tolerance=1e-09, hessian=False, stress=False)
 ```
 
 The ROKS reference of the open-shell system and its ANALYTIC
-nuclear gradient (MRSF the ROKS reference and its gradient; theory section 31), and with
-``hessian=True`` its ANALYTIC Hessian (theory section 31.10; integer
-occupations, gas phase). Uses the calculator's charge and uhf
-(unpaired electrons, >= 1). Native atomic units: energies in Hartree,
-the gradient in Hartree/Bohr, the Hessian in Hartree/Bohr^2.
+nuclear gradient (theory section 31), in eV and angstrom.
 
-MOLECULAR ONLY. A periodic ``Atoms`` is REFUSED: the ROKS gradient is
-molecular (the reference itself also runs at Gamma through the Rust
-API).
+Uses the calculator's charge, uhf (unpaired electrons, >= 1), etemp,
+efield, solvent, cpcmx and nn_model. ``hessian=True`` adds the
+ANALYTIC Hessian (theory section 31.10) with the harmonic frequencies
+in cm^-1, and for a molecule the IR intensities in km/mol, the static
+polarizability and the atomic polar tensors (``apt``, in e).
+
+A periodic ``Atoms`` runs on the calculator's Gamma-centered ``kpts``
+and its ``pbc`` axes. Its energies and gradient are per input cell,
+``stress=True`` adds the analytic stress, and the Hessian is that of
+cell-periodic displacements. The field, the solvents and the network
+are molecular. ``tolerance`` and ``gradient_max`` are in hartree.
 
 <a id="ase-get-second-hyperpolarizability"></a>
 
 #### `get_second_hyperpolarizability`
 
 ```python
-get_second_hyperpolarizability(atoms=None, process='static', omega=None, damping=None)
+get_second_hyperpolarizability(
+    atoms=None,
+    process='static',
+    omega=None,
+    damping=None,
+    time_odd_exchange=False,
+)
 ```
 
 Second hyperpolarizability gamma in ATOMIC UNITS (3, 3, 3, 3).
@@ -13481,8 +14832,8 @@ Self-consistent CPCM-X includes the nonlinear restoring density
 kernels. The undamped static post-SCF route adds analytic Taylor
 derivatives of the restoring free energy for real collinear
 references, including thermal occupations at fixed spin particle
-numbers. Finite frequencies and damping require a time-dependent
-restoring model.
+numbers. A finite frequency or damping selects the derivative of the
+time-averaged restoring free energy.
 
 Three permutation numbers, meaning three different things.
 ``result["intrinsic_asymmetry"]`` is a GATE: the three INPUT legs
@@ -13497,6 +14848,9 @@ error at finite frequency -- it measures how much the tensor depends
 on which leg carries which frequency, and it vanishes as the arguments
 go static. Molecular; a closed shell, or a collinear open shell
 through the per-spin engine (open-shell dynamic response, theory section 24.11).
+
+``time_odd_exchange=True`` includes the time-odd exchange kernel
+(A-B) = Delta + K^-; see ``get_hyperpolarizability``. Off by default.
 
 <a id="ase-get-spin-conceptual-dft"></a>
 
@@ -13724,6 +15078,7 @@ get_stability(
     max_descents=None,
     step_angle=None,
     tolerance=None,
+    follow_external=False,
 )
 ```
 
@@ -13732,9 +15087,12 @@ Wavefunction stability eigenvalues per channel (design §17 STAB).
 Report-only by default: ``stable``, per-channel ``lowest``
 eigenvalues with ``verdict`` (stable/unstable/indefinite), dominant
 excitations and the design §2.2 report. ``follow_unstable=True``
-descends unstable channels into their basins (rotated guess +
-re-converged SCF, energy drop enforced) and reports the
-``descents`` trajectory. Molecular or 3D-bulk cells (Gamma-point
+descends unstable internal channels into their basins (rotated guess
++ re-converged SCF, energy drop enforced) and reports the
+``descents`` trajectory (``step_angle`` in radians, ``tolerance`` in
+hartree). ``follow_external=True`` does the same and
+then follows the lowest external instability into the complex
+noncollinear spinor SCF, reported as ``generalized``. Molecular or 3D-bulk cells (Gamma-point
 analysis); a slab/chain mask is refused rather than treated as
 its padded bulk. See ``gxtb_native.stability``.
 
@@ -13771,6 +15129,7 @@ get_td_ecd(
     triplets=False,
     tolerance=None,
     origin=None,
+    time_odd_exchange=False,
 )
 ```
 
@@ -13788,6 +15147,9 @@ programs print. ``omega_ev`` is in eV.
 diagnostic (the gauges agree only in a complete basis) and is
 ``[experimental]``.
 
+``time_odd_exchange=True`` takes the states of
+:meth:`get_excitations` with the same option.
+
 MOLECULAR ONLY. A periodic ``Atoms`` is REFUSED: the length-gauge
 position operator is ``i d/dk`` under PBC, so a rotatory strength
 built on the crate's zeroed periodic dipole would be a silent zero.
@@ -13800,7 +15162,10 @@ built on the crate's zeroed periodic dipole would be a silent zero.
 get_td_ecd_giao(atoms=None, n_states=5, method=None, phase_model='pair-midpoint')
 ```
 
-London length-gauge ECD of a molecular spin-conserving RPA, in atomic units.
+London length-gauge ECD of the spin-conserving RPA or TDA, in atomic units.
+
+A bulk crystal gives the vertical excitations per primitive cell on
+the calculator's ``kpts``.
 
 <a id="ase-get-third-order-elastic-constants"></a>
 
@@ -13850,7 +15215,14 @@ Strengths are experimental and depend on origin in a finite basis.
 #### `get_vibrational_spectra`
 
 ```python
-get_vibrational_spectra(atoms=None, ir=True, raman=False, **response_overrides)
+get_vibrational_spectra(
+    atoms=None,
+    ir=True,
+    raman=False,
+    diffuse=False,
+    memory_limit_mib=None,
+    **response_overrides,
+)
 ```
 
 Harmonic modes with IR intensities (km/mol) and/or Raman activities
@@ -13863,7 +15235,16 @@ Raman allows a static electric bias and uses nine solves for
 closed-shell gas phase or ALPB and for thermal gas-phase open shells.
 Integer-occupation open shells in the gas phase use 3N+3 coupled
 solves. Derivative provenance names the method, and the geometry
-difference route gives its reason in ``warnings``.
+difference route gives its reason in ``warnings``. With roks=True the
+modes and the IR intensities are those of the ROKS surface. With
+nn_model= everything belongs to the NN-xTB energy; the property
+derivatives are then differences over displaced geometries.
+
+``diffuse=True`` takes dalpha/dR, and with it the Raman activities,
+from a response with added diffuse functions; the modes and the IR
+intensities do not change. It needs ``raman=True``.
+``memory_limit_mib`` bounds its matrices. See
+docs/diffuse-response.md.
 
 MOLECULAR ONLY: a periodic ``Atoms`` is REFUSED (use ``get_phonons()``
 / ``get_phonon_band()`` for a cell).

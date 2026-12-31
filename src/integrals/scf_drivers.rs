@@ -41,7 +41,7 @@ pub(crate) fn apply_generated_level_shift_to_fock(
 }
 
 fn apply_generated_iteration_shift(
-    eigen: &crate::scf::GeneralizedEigenContext,
+    eigen: &OrbitalFilling<'_>,
     fock: &mut Matrix,
     overlap: &Matrix,
     density: &Matrix,
@@ -70,7 +70,7 @@ fn apply_generated_iteration_shift(
 }
 
 fn generated_density_is_stationary(
-    eigen: &crate::scf::GeneralizedEigenContext,
+    eigen: &OrbitalFilling<'_>,
     fock: &Matrix,
     density: &Matrix,
     electrons: usize,
@@ -228,6 +228,23 @@ pub(crate) fn build_generated_unrestricted_focks_impl(
         energy += spin_energy;
         alpha_fock.add_assign(&spin_alpha_fock)?;
         beta_fock.add_assign(&spin_beta_fock)?;
+    }
+    if potential.density_head.is_some() {
+        let own;
+        let magnetization = match spin_magnetization {
+            Some(magnetization) => magnetization,
+            None => {
+                own = potential.shell_magnetization(alpha_density, beta_density)?;
+                &own
+            }
+        };
+        if let Some((correction, alpha, beta)) =
+            potential.density_head_spin_fock(&variables.shell_charges, magnetization)?
+        {
+            energy += correction;
+            alpha_fock.add_assign(&alpha)?;
+            beta_fock.add_assign(&beta)?;
+        }
     }
     alpha_fock.symmetrize();
     beta_fock.symmetrize();
@@ -469,7 +486,7 @@ pub(crate) fn run_generated_scc_variable_scf(
     initial_variables: GeneratedSccVariables,
 ) -> Result<ScfResult> {
     let kt = options.resolved_electronic_kt();
-    let eigen_context = crate::scf::GeneralizedEigenContext::new(&input.overlap)?;
+    let eigen_context = OrbitalFilling::new(&input.overlap, None)?;
     let mut density = match &input.initial_density {
         Some(initial) => initial.clone(),
         None if crate::diagnostics::flag("DIAG_H0_INITIAL_DENSITY") => {
@@ -582,12 +599,12 @@ pub(crate) fn run_generated_scc_variable_scf(
                 &eigen_context, &final_fock, &next_density, input.electrons, 2, kt,
                 options.density_tolerance,
             )? {
-                let final_eigen = eigen_context.eigen(&final_fock)?;
+                let orbital_energies = eigen_context.spectrum(&final_fock)?;
                 return Ok(ScfResult {
                     energy_electronic: final_energy,
                     density: next_density,
                     fock: final_fock,
-                    orbital_energies: final_eigen.values,
+                    orbital_energies,
                     cycles: cycle,
                     converged: true,
                     history,
@@ -741,7 +758,7 @@ pub(crate) fn run_generated_density_mixed_scf(
     let mut previous_energy = None;
     // S is fixed across the SCF: factor it once (bit-identical to per-cycle
     // refactorization).
-    let eigen_context = crate::scf::GeneralizedEigenContext::new(&input.overlap)?;
+    let eigen_context = OrbitalFilling::new(&input.overlap, None)?;
     // Cycle n's energy evaluation F(P_next, q_next) has EXACTLY the inputs of
     // cycle n+1's target build after the swap, and of the converged final
     // build — memoize the (Fock, energy) pair and build the potential once
@@ -779,7 +796,7 @@ pub(crate) fn run_generated_density_mixed_scf(
             // Accelerated path: the Roothaan commutator IS the mixer
             // residual (orthonormalized), so it is computed every cycle.
             let raw_commutator =
-                generated_fock_commutator_residual(&target_fock, &density, &input.overlap)?;
+                potential.fock_commutator_residual(&target_fock, &density, &input.overlap)?;
             let residual_rms = raw_commutator.rms();
             let residual = eigen_context.orthonormalize(&raw_commutator)?;
             if cycle > 1 {
@@ -802,7 +819,7 @@ pub(crate) fn run_generated_density_mixed_scf(
             // computed only when something consumes it (cycle 1 feeds the
             // STEP_FROM_RHO diagnostic; --scf-verbose prints it).
             let residual_rms = if cycle == 1 || options.verbose {
-                generated_fock_commutator_residual(&target_fock, &density, &input.overlap)?.rms()
+                potential.fock_commutator_residual(&target_fock, &density, &input.overlap)?.rms()
             } else {
                 f64::NAN
             };
@@ -967,7 +984,7 @@ pub(crate) fn run_generated_density_mixed_scf(
                             .map_or(0, |solver| solver.subsystem_count()),
                     }),
                 ),
-                None => (eigen_context.eigen(&final_fock)?.values, None),
+                None => (eigen_context.spectrum(&final_fock)?, None),
             };
             return Ok(ScfResult {
                 energy_electronic: final_energy,
@@ -1006,7 +1023,7 @@ pub(crate) fn run_generated_density_mixed_scf(
                     .map_or(0, |solver| solver.subsystem_count()),
             }),
         ),
-        None => (eigen_context.eigen(&final_fock)?.values, None),
+        None => (eigen_context.spectrum(&final_fock)?, None),
     };
     Ok(ScfResult {
         energy_electronic: final_energy,
@@ -1025,6 +1042,7 @@ pub(crate) fn run_generated_unrestricted_fock_mixed_scf(
     potential: &mut GeneratedSccPotential,
     options: &ScfOptions,
     initial_variables: GeneratedSccVariables,
+    kpoints: Option<&KpointSpec>,
 ) -> Result<UnrestrictedScfResult> {
     // The direct-minimization mixers (theory §29) are a different driver.
     let kind = options.mixer.unwrap_or(crate::accel::MixerKind::Legacy);
@@ -1035,6 +1053,7 @@ pub(crate) fn run_generated_unrestricted_fock_mixed_scf(
             options,
             initial_variables,
             plan,
+            kpoints,
         );
     }
     let n = input.h_core.nrows();
@@ -1087,7 +1106,7 @@ pub(crate) fn run_generated_unrestricted_fock_mixed_scf(
     let mut previous_energy = None;
     // See the restricted driver: one S factorization per SCF and one
     // potential build per cycle (both bit-identical rearrangements).
-    let eigen_context = crate::scf::GeneralizedEigenContext::new(&input.overlap)?;
+    let eigen_context = OrbitalFilling::new(&input.overlap, kpoints)?;
     let memo_enabled =
         !potential.trace_charge_iterations && !crate::diagnostics::flag("DIAG_NO_FOCK_MEMO");
     let mut fock_memo: Option<(Matrix, Matrix, f64)> = None;
@@ -1131,12 +1150,12 @@ pub(crate) fn run_generated_unrestricted_fock_mixed_scf(
         let (next_mixed_alpha_fock, next_mixed_beta_fock, residual_rms) = if let Some(accelerator) =
             accelerator.as_mut()
         {
-            let alpha_raw = generated_fock_commutator_residual(
+            let alpha_raw = potential.fock_commutator_residual(
                 &target_alpha_fock,
                 &alpha_density,
                 &input.overlap,
             )?;
-            let beta_raw = generated_fock_commutator_residual(
+            let beta_raw = potential.fock_commutator_residual(
                 &target_beta_fock,
                 &beta_density,
                 &input.overlap,
@@ -1167,12 +1186,12 @@ pub(crate) fn run_generated_unrestricted_fock_mixed_scf(
             (alpha, beta, residual_rms)
         } else {
             let residual_rms = if cycle == 1 || options.verbose {
-                let alpha_residual = generated_fock_commutator_residual(
+                let alpha_residual = potential.fock_commutator_residual(
                     &target_alpha_fock,
                     &alpha_density,
                     &input.overlap,
                 )?;
-                let beta_residual = generated_fock_commutator_residual(
+                let beta_residual = potential.fock_commutator_residual(
                     &target_beta_fock,
                     &beta_density,
                     &input.overlap,
@@ -1378,7 +1397,7 @@ pub(crate) fn run_generated_unrestricted_fock_mixed_scf(
         }
 
         if candidate && consistent {
-            return finalize_generated_unrestricted_result_with(
+            return finalize_generated_unrestricted_result(
                 input,
                 potential,
                 next_alpha_density,
@@ -1387,7 +1406,7 @@ pub(crate) fn run_generated_unrestricted_fock_mixed_scf(
                 cycle,
                 true,
                 history,
-                Some(&eigen_context),
+                &eigen_context,
                 fock_memo.take(),
                 last_dc_spin_steps,
             );
@@ -1401,7 +1420,7 @@ pub(crate) fn run_generated_unrestricted_fock_mixed_scf(
         previous_energy = Some(energy);
     }
 
-    finalize_generated_unrestricted_result_with(
+    finalize_generated_unrestricted_result(
         input,
         potential,
         alpha_density,
@@ -1410,26 +1429,18 @@ pub(crate) fn run_generated_unrestricted_fock_mixed_scf(
         options.max_cycles,
         false,
         history,
-        Some(&eigen_context),
+        &eigen_context,
         fock_memo.take(),
         last_dc_spin_steps,
     )
 }
 
-/// Unrestricted SCF that mixes the self-consistent SCC quantities (shell charges,
-/// atomic dipoles, atomic quadrupoles) with a modified Broyden scheme, matching
-/// the reference tblite iterator (`next_scf` + `broyden` mixer, damping 0.4) which
-/// mixes exactly these quantities (`get_mixer_dimension`: charge+dipole+quadrupole)
-/// rather than the Fock matrix. For open-shell transition-metal complexes with
-/// several nearly self-consistent density basins, the mixed-quantity trajectory is
-/// what selects the same basin as the reference implementation; the Fock-DIIS path can settle in a
-/// different (often lower-energy but non-reference) basin. The spin/exchange enter
-/// through the per-cycle α/β densities (rebuilt by diagonalization each cycle, as
-/// the reference density is), while the coulomb/AES potential comes from the mixed
-/// total quantities.
 /// Build the final Fock pair/eigenvalues for a converged (or exhausted)
-/// unrestricted SCF state and assemble the result struct. Shared by the
-/// Fock-mixing and SCC-variable-mixing unrestricted drivers.
+/// unrestricted SCF state and assemble the result struct. Shared by every
+/// unrestricted driver. `precomputed_focks` is an optional `(F_a, F_b, E)`
+/// triple of exactly the final densities and variables (the Fock-mixed
+/// driver's per-cycle memo), which skips the duplicate build.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn finalize_generated_unrestricted_result(
     input: &UnrestrictedScfInput,
     potential: &mut GeneratedSccPotential,
@@ -1439,37 +1450,7 @@ pub(crate) fn finalize_generated_unrestricted_result(
     cycles: usize,
     converged: bool,
     history: Vec<ScfCycleInfo>,
-) -> Result<UnrestrictedScfResult> {
-    finalize_generated_unrestricted_result_with(
-        input,
-        potential,
-        alpha_density,
-        beta_density,
-        variables,
-        cycles,
-        converged,
-        history,
-        None,
-        None,
-        None,
-    )
-}
-
-/// [`finalize_generated_unrestricted_result`] with an optional cached
-/// eigenproblem context and an optional precomputed `(F_a, F_b, E)` triple
-/// (the Fock-mixed driver's per-cycle memo — its inputs are exactly the
-/// final densities/variables, so reuse skips the duplicate build).
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn finalize_generated_unrestricted_result_with(
-    input: &UnrestrictedScfInput,
-    potential: &mut GeneratedSccPotential,
-    alpha_density: Matrix,
-    beta_density: Matrix,
-    variables: &GeneratedSccVariables,
-    cycles: usize,
-    converged: bool,
-    history: Vec<ScfCycleInfo>,
-    eigen_context: Option<&crate::scf::GeneralizedEigenContext>,
+    filling: &OrbitalFilling<'_>,
     precomputed_focks: Option<(Matrix, Matrix, f64)>,
     dc_steps: Option<(crate::dc::DcStep, crate::dc::DcStep)>,
 ) -> Result<UnrestrictedScfResult> {
@@ -1510,17 +1491,11 @@ pub(crate) fn finalize_generated_unrestricted_result_with(
             )
         }
         None => {
-            let (alpha_eigen, beta_eigen) = match eigen_context {
-                Some(context) => (
-                    context.eigen(&final_alpha_fock)?,
-                    context.eigen(&final_beta_fock)?,
-                ),
-                None => (
-                    generalized_symmetric_eigen(&final_alpha_fock, &input.overlap)?,
-                    generalized_symmetric_eigen(&final_beta_fock, &input.overlap)?,
-                ),
-            };
-            (alpha_eigen.values, beta_eigen.values, None)
+            (
+                filling.spectrum(&final_alpha_fock)?,
+                filling.spectrum(&final_beta_fock)?,
+                None,
+            )
         }
     };
     let total_density = summed_spin_density(&alpha_density, &beta_density)?;
@@ -1541,7 +1516,7 @@ pub(crate) fn finalize_generated_unrestricted_result_with(
 }
 
 fn spin_iteration_densities(
-    eigen: &crate::scf::GeneralizedEigenContext,
+    eigen: &OrbitalFilling<'_>,
     alpha_fock: &Matrix,
     beta_fock: &Matrix,
     input: &UnrestrictedScfInput,
@@ -1561,13 +1536,25 @@ fn spin_iteration_densities(
     Ok((alpha, beta))
 }
 
+/// Unrestricted SCF that mixes the self-consistent SCC quantities (shell charges,
+/// atomic dipoles, atomic quadrupoles) with a modified Broyden scheme, matching
+/// the reference tblite iterator (`next_scf` + `broyden` mixer, damping 0.4) which
+/// mixes exactly these quantities (`get_mixer_dimension`: charge+dipole+quadrupole)
+/// rather than the Fock matrix. For open-shell transition-metal complexes with
+/// several nearly self-consistent density basins, the mixed-quantity trajectory is
+/// what selects the same basin as the reference implementation; the Fock-DIIS path can settle in a
+/// different (often lower-energy but non-reference) basin. The spin/exchange enter
+/// through the per-cycle α/β densities (rebuilt by diagonalization each cycle, as
+/// the reference density is), while the coulomb/AES potential comes from the mixed
+/// total quantities.
 pub(crate) fn run_generated_unrestricted_scc_variable_scf(
     input: &UnrestrictedScfInput,
     potential: &mut GeneratedSccPotential,
     options: &ScfOptions,
+    kpoints: Option<&KpointSpec>,
 ) -> Result<UnrestrictedScfResult> {
     let kt = options.resolved_electronic_kt();
-    let eigen_context = crate::scf::GeneralizedEigenContext::new(&input.overlap)?;
+    let eigen_context = OrbitalFilling::new(&input.overlap, kpoints)?;
     // Reference trajectory (tblite xtb singlepoint): the wavefunction starts from
     // the sad guess (qat = charge/nat, qsh partitioned by reference occupation,
     // dpat = qpat = 0) with a literal zero density, so the first Fock is the bare
@@ -1637,6 +1624,12 @@ pub(crate) fn run_generated_unrestricted_scc_variable_scf(
     )?;
     let mut history = Vec::new();
     let mut previous_energy = None;
+    let commutator = |potential: &GeneratedSccPotential, fock: &Matrix, density: &Matrix| {
+        match potential.torus {
+            Some(_) => potential.fock_commutator_residual(fock, density, &input.overlap),
+            None => generated_fock_commutator_residual(fock, density, &input.overlap),
+        }
+    };
 
     for cycle in 1..=options.max_cycles {
         let _iteration_scope = crate::profiler::profile_scope("scf.iteration.generated");
@@ -1661,9 +1654,9 @@ pub(crate) fn run_generated_unrestricted_scc_variable_scf(
             Some(&mag_channel[..shell_count]),
         )?;
         let alpha_residual =
-            generated_fock_commutator_residual(&alpha_fock, &alpha_density, &input.overlap)?;
+            commutator(potential, &alpha_fock, &alpha_density)?;
         let beta_residual =
-            generated_fock_commutator_residual(&beta_fock, &beta_density, &input.overlap)?;
+            commutator(potential, &beta_fock, &beta_density)?;
         let residual_rms = generated_pair_rms(&alpha_residual, &beta_residual)?;
 
         let mut diagonalization_alpha_fock = alpha_fock.clone();
@@ -1764,6 +1757,9 @@ pub(crate) fn run_generated_unrestricted_scc_variable_scf(
                 cycle,
                 true,
                 history,
+                &eigen_context,
+                None,
+                None,
             );
         }
 
@@ -1783,5 +1779,8 @@ pub(crate) fn run_generated_unrestricted_scc_variable_scf(
         options.max_cycles,
         false,
         history,
+        &eigen_context,
+        None,
+        None,
     )
 }

@@ -31,6 +31,7 @@ use crate::response::solver::{
     self, Amplitude, BandBlock, Density, KPair, ResponseReport, ResponseSystem, SolveSummary,
     SolverPolicy, SpinLayout,
 };
+use crate::scf::mulliken_atomic_charges;
 
 pub(crate) fn static_polarizability_in_field(
     state: &GeneratedScfState,
@@ -137,6 +138,35 @@ pub(crate) fn static_polarizability_in_field(
         charge_options.include_aes = false;
     }
     let imaginary_overlap = imaginary_potential.map(|potential| &potential.overlap);
+    // The NN density head takes its populations from both metric channels, so
+    // its kernel is applied here and not by the population-only Hessian.
+    let head = full
+        .density_head
+        .clone()
+        .map(|head| -> Result<_> {
+            let mut moments = vec![0.0; variables.shell_charges.len()];
+            if let [alpha, beta] = densities[..] {
+                moments = builder.pair_local.shell_magnetization(
+                    &phase.effective_real_density(alpha),
+                    &phase.effective_real_density(beta),
+                )?;
+                if let Some(potential) = imaginary_potential {
+                    let imaginary = potential.shell_magnetization(
+                        &phase.effective_imaginary_density(alpha),
+                        &phase.effective_imaginary_density(beta),
+                    )?;
+                    for (m, extra) in moments.iter_mut().zip(imaginary) {
+                        *m += extra;
+                    }
+                }
+            }
+            let atoms = |shells: &[f64]| {
+                mulliken_atomic_charges(shells, &full.shell_atoms, full.molecule.len())
+            };
+            Ok((head, atoms(&variables.shell_charges)?, atoms(&moments)?))
+        })
+        .transpose()?;
+    builder.pair_local.density_head = None;
     let charge_kernel =
         PreparedCpscfKernel::new(&effective_state, &mut builder.pair_local, &charge_options)?;
     let q_base = &variables.shell_charges;
@@ -225,7 +255,8 @@ pub(crate) fn static_polarizability_in_field(
             None => phase.apply(&charge),
         };
         let mut outputs = vec![common; delta.len()];
-        if unrestricted && let Some(coupling) = full.spin_coupling.as_ref() {
+        let mut moment_change = vec![0.0; q_base.len()];
+        if unrestricted && full.reads_magnetization() {
             let mut spin_density = delta[0].clone();
             spin_density.add_assign(&delta[1].scaled(-1.))?;
             let charge = shell_charge_response(
@@ -246,23 +277,70 @@ pub(crate) fn static_polarizability_in_field(
                     *entry -= q;
                 }
             }
-            let levels = crate::formula::spin_potential(&magnetization, coupling, q_base.len());
-            let mut spin = ComplexMatrix::zeros(metric.nrows(), metric.ncols());
+            moment_change = magnetization;
+        }
+        // Potentials on shell populations, in both metric channels.
+        let on_populations = |levels: &[f64]| -> Result<ComplexMatrix> {
+            let mut ao = ComplexMatrix::zeros(metric.nrows(), metric.ncols());
             crate::scf::add_shell_population_potential_to_ao(
-                &mut spin.re,
+                &mut ao.re,
                 &real_overlap,
                 &full.ao_shell,
-                &levels,
+                levels,
             )?;
             if let Some(overlap) = imaginary_overlap {
                 crate::scf::add_shell_population_potential_to_ao(
-                    &mut spin.im,
+                    &mut ao.im,
                     overlap,
                     &full.ao_shell,
-                    &levels,
+                    levels,
                 )?;
             }
-            let spin = phase.apply_complex(&spin);
+            Ok(phase.apply_complex(&ao))
+        };
+        let mut spin_levels = match full.spin_coupling.as_ref() {
+            Some(coupling) if unrestricted => {
+                crate::formula::spin_potential(&moment_change, coupling, q_base.len())
+            }
+            _ => vec![0.0; q_base.len()],
+        };
+        if let Some((head, charges, moments)) = &head {
+            let atoms = |shells: &[f64]| {
+                mulliken_atomic_charges(shells, &full.shell_atoms, full.molecule.len())
+            };
+            let charge_change = shell_charge_response(
+                &real_overlap,
+                &full.ao_shell,
+                q_base.len(),
+                &effective_delta,
+            )?;
+            let (charge, spin) = head.kernel(
+                charges,
+                moments,
+                &atoms(&charge_change)?,
+                &atoms(&moment_change)?,
+            )?;
+            // A charge is a reference occupation minus a population.
+            let sign = if full.use_population_sign_for_charge_potential_ao_mapping {
+                1.0
+            } else {
+                -1.0
+            };
+            let levels: Vec<f64> = full
+                .shell_atoms
+                .iter()
+                .map(|&atom| sign * charge[atom])
+                .collect();
+            let common = on_populations(&levels)?;
+            for output in &mut outputs {
+                output.add_assign(&common)?;
+            }
+            for (level, &atom) in spin_levels.iter_mut().zip(&full.shell_atoms) {
+                *level += spin[atom];
+            }
+        }
+        if unrestricted && full.reads_magnetization() {
+            let spin = on_populations(&spin_levels)?;
             outputs[0].add_assign(&spin)?;
             outputs[1].add_assign(&spin.scaled(-1.))?;
         }

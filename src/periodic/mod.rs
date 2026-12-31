@@ -46,6 +46,7 @@ pub mod lattice;
 pub mod neighborlist;
 pub mod neighbors;
 pub mod reduced;
+pub(crate) mod torus;
 
 pub use bandstructure::{
     BandStructure, DensityOfStates, KPath, KPathVertex, MinimumImageBlocks, density_of_states,
@@ -63,7 +64,9 @@ pub use neighbors::{
     LatticeImage, LatticeTranslations, lattice_translations_iter, lattice_translations_iter_bulk,
     lattice_translations_within, lattice_translations_within_bulk, pair_margin,
 };
-pub use reduced::{StackElectrostatics, stack_electrostatics};
+pub use reduced::{
+    StackElectrostatics, stack_electrostatics, stack_electrostatics_for_state,
+};
 
 use crate::error::{GxtbError, Result};
 use crate::molecule::{Atom, Molecule};
@@ -95,8 +98,25 @@ pub fn supercell(molecule: &Molecule, factors: [usize; 3]) -> Result<Molecule> {
             )));
         }
     }
-    let replicas = factors[0] * factors[1] * factors[2];
-    let mut atoms = Vec::with_capacity(molecule.len() * replicas);
+    let replicas = kpoints::grid_points(factors)?;
+    let too_large = || {
+        GxtbError::InvalidInput(format!(
+            "a supercell of {factors:?} replicas exceeds the representable size"
+        ))
+    };
+    let atom_count = replicas.checked_mul(molecule.len()).ok_or_else(too_large)?;
+    let unpaired = usize::from(molecule.spin_multiplicity() - 1)
+        .checked_mul(replicas)
+        .ok_or_else(too_large)?;
+    let multiplicity = u8::try_from(unpaired.saturating_add(1))
+        .map_err(|_| GxtbError::InvalidInput(format!(
+            "a supercell of {replicas} cells with {} unpaired electrons each exceeds the largest \
+             spin multiplicity this crate represents (255); use a smaller supercell or k mesh",
+            molecule.spin_multiplicity() - 1
+        )))?;
+    let charge = i32::try_from(i128::from(molecule.total_charge()) * replicas as i128)
+        .map_err(|_| too_large())?;
+    let mut atoms = kpoints::reserve_points(atom_count)?;
     for n1 in 0..factors[0] {
         for n2 in 0..factors[1] {
             for n3 in 0..factors[2] {
@@ -121,12 +141,9 @@ pub fn supercell(molecule: &Molecule, factors: [usize; 3]) -> Result<Molecule> {
             scaled[axis][component] = vectors[axis][component] * factors[axis] as f64;
         }
     }
-    let unpaired = u32::from(molecule.spin_multiplicity() - 1) * replicas as u32;
-    let multiplicity = u8::try_from(unpaired + 1)
-        .map_err(|_| GxtbError::InvalidInput("supercell spin multiplicity overflow".to_string()))?;
     Ok(Molecule::with_charge_and_multiplicity(
         atoms,
-        molecule.total_charge() * replicas as i32,
+        charge,
         multiplicity,
     )?
     .with_cell(Lattice::with_periodicity(scaled, cell.periodicity())?))

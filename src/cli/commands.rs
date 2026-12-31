@@ -78,6 +78,7 @@ const COMMANDS: &[Command] = &[
         flags: &[],
         options: "--polarizability  --alpha-omega W1,W2  --beta
   --gamma [--gamma-process static|thg|kerr|dc-kerr --gamma-omega W]  --hyper-raman
+  --time-odd-exchange
   --magnetizability  --spin-susceptibility  --hyperfine  --stab  --stab-follow",
     },
     Command {
@@ -102,20 +103,20 @@ const COMMANDS: &[Command] = &[
         name: "excited",
         description: "Excitation energies and excited-state properties",
         flags: &[],
-        options: "--td N  --td-full  --td-triplet  --td-state K  --td-hessian K\n  --td-ecd  --td-ecd-giao  --td-ecd-giao-full-phase  --td-spectrum PATH\n  --ionic-parent-excitations N  --ionic-attachment-excitations N\n  --ionic-parent-gradient K  --ionic-attachment-gradient K\n  --ionic-parent-hessian K  --ionic-attachment-hessian K\n  --ionic-spin-orbit-excitations N  --extended-tda N  --extended-rpa N\n  --extended-ground-gradient  --extended-tda-gradient K  --extended-rpa-gradient K\n  --extended-ground-hessian  --extended-tda-hessian K  --extended-rpa-hessian K\n  --ionic-mcd-curie N  --ionic-mcd-temperature K\n  --molecular-mcd-curie N  --mcd-guide-charge Q  --mcd-active-orbitals A\n  --mcd-frozen-orbitals F  --mcd-temperature K",
+        options: "--td N  --td-full  --td-triplet  --time-odd-exchange  --diffuse\n  --excitation-shifts PATH  --shift-derivatives-save PATH  --td-state K  --td-hessian K\n  --td-ecd  --td-ecd-giao  --td-ecd-giao-full-phase  --td-ecd-giao-tda  --td-spectrum PATH\n  --ionic-parent-excitations N  --ionic-attachment-excitations N\n  --ionic-parent-gradient K  --ionic-attachment-gradient K\n  --ionic-parent-hessian K  --ionic-attachment-hessian K\n  --ionic-spin-orbit-excitations N  --ionic-two-component-excitations N\n  --extended-tda N  --extended-rpa N\n  --extended-ground-gradient  --extended-tda-gradient K  --extended-rpa-gradient K\n  --extended-ground-hessian  --extended-tda-hessian K  --extended-rpa-hessian K\n  --ionic-mcd-curie N  --ionic-mcd-temperature K\n  --molecular-mcd-curie N  --mcd-guide-charge Q  --mcd-active-orbitals A\n  --mcd-frozen-orbitals F  --mcd-temperature K",
     },
     Command {
         name: "roks",
-        description: "RO-g-xTB: the ROKS reference, its gradient and Hessian",
+        description: "RO-g-xTB: the ROKS reference, its gradient, stress and Hessian",
         flags: &["--roks"],
-        options: "--roks-hessian  --opt  --opt-output PATH
+        options: "--roks-hessian  --roks-stress  --kpoints NX NY NZ  --opt  --opt-output PATH
   (open-shell input: --multiplicity 2, 3, ... or --uhf N; guide: docs/excited-states-and-magnetism.md)",
     },
     Command {
         name: "gks",
         description: "Molecular and periodic noncollinear spinor g-xTB and nuclear derivatives",
         flags: &["--gks"],
-        options: "--gks-gradient  --gks-hessian  --gks-spin X,Y,Z,ANGLE_DEGREES (one per atom)\n  --gks-spin-weights  --gks-soc [--soc-zeta PATH | --soc-model unscreened-hydrogenic]\n  --kpoints NX NY NZ  --pbc T|F T|F T|F",
+        options: "--gks-gradient  --gks-hessian  --gks-stress  --gks-spin X,Y,Z,ANGLE_DEGREES (one per atom)\n  --gks-spin-weights  --gks-follow-instabilities  --gks-soc [--soc-zeta PATH | --soc-model unscreened-hydrogenic]\n  --kpoints NX NY NZ  --pbc T|F T|F T|F",
     },
     Command {
         name: "mrsf",
@@ -215,9 +216,10 @@ pub(super) fn prepare(mut args: Vec<String>) -> Result<Option<Vec<String>>> {
               | "--ionic-parent-hessian" | "--ionic-attachment-hessian"
               | "--extended-ground-gradient" | "--extended-tda-gradient" | "--extended-rpa-gradient"
               | "--extended-ground-hessian" | "--extended-tda-hessian" | "--extended-rpa-hessian"
-              | "--ionic-spin-orbit-excitations" | "--ionic-mcd-curie"
+              | "--ionic-spin-orbit-excitations" | "--ionic-two-component-excitations"
+              | "--ionic-mcd-curie"
               | "--molecular-mcd-curie" | "--extended-tda" | "--extended-rpa"
-              | "--td-ecd-giao" | "--td-ecd-giao-full-phase"
+              | "--td-ecd-giao" | "--td-ecd-giao-full-phase" | "--td-ecd-giao-tda"
         )) {
             return Err(GxtbError::InvalidInput(
                 "excited requires an excited-state or molecular Curie request (see excited --help)".into()

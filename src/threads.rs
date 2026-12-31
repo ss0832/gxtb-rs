@@ -107,6 +107,36 @@ pub fn configure_global_thread_pool() -> usize {
     })
 }
 
+/// Give the calling thread a pool of its own in a process made by `fork`.
+///
+/// `fork` copies the calling thread alone: the workers of the global pool do
+/// not exist in the child, and the first parallel loop there would wait for
+/// them without end. The global pool cannot be replaced, so the calling thread
+/// becomes the first worker of a new pool of the same size, which every
+/// parallel loop that it starts then uses. Other threads of the child still
+/// see the pool without workers.
+///
+/// In a child of such a child the calling thread is still the first worker of
+/// a pool whose other workers are gone. It takes the tasks of a loop itself
+/// when nobody else does, so its loops finish, one task after another, and
+/// there is nothing to renew.
+///
+/// # Errors
+/// The threads cannot be started.
+pub fn renew_pool_after_fork() -> std::result::Result<usize, rayon::ThreadPoolBuildError> {
+    if rayon::current_thread_index().is_some() {
+        return Ok(1);
+    }
+    let threads = configure_global_thread_pool();
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .use_current_thread()
+        .build()?;
+    // The pool has to live as long as its first worker, the calling thread.
+    std::mem::forget(pool);
+    Ok(threads)
+}
+
 /// Unique `(physical id, core id)` pairs in `/proc/cpuinfo`.
 ///
 /// Records are blank-line separated and the last one need not be terminated,
@@ -150,7 +180,7 @@ fn detect_physical_cores() -> Option<usize> {
     // No portable topology query in the standard library, and this crate does
     // not take a dependency for one. Returning `None` makes the fallback
     // (logical cpus, i.e. exactly rayon's own default) explicit rather than
-    // pretending to a number that was never measured.
+    // stating a number that was never measured.
     None
 }
 
@@ -196,4 +226,20 @@ mod tests {
             "the reported size must be the pool actually in force"
         );
     }
+}
+
+/// Never hold a OnceLock initialization guard across nested Rayon work.
+/// A worker waiting for nested jobs can execute another caller of this cache,
+/// which would wait for the initialization suspended on that same worker
+/// (`OnceLock::get_or_init` is not re-entrant: the standard library leaves
+/// the outcome unspecified and currently deadlocks). Build outside the guard;
+/// racing callers may build duplicate values, but all return the single
+/// published value. Publication itself runs no Rayon work.
+pub(crate) fn initialize_parallel_cache<T>(cache: &OnceLock<T>, build: impl FnOnce() -> T) -> &T {
+    if let Some(value) = cache.get() {
+        return value;
+    }
+    let value = build();
+    let _ = cache.set(value);
+    cache.get().expect("parallel cache has been published")
 }

@@ -213,11 +213,12 @@ impl MagneticCell {
                 "the frozen Peierls chemical potential {mu:.8e} Eh must lie within ({valence:.8e}, {conduction:.8e}) Eh"
             )));
         }
-        let tangent = self.lattice.vectors()[self.plane.0];
+        let normal = self.field_direction;
+        let vector = self.lattice.vectors()[self.plane.0];
+        let along = dot(vector, normal);
+        let tangent: [f64; 3] = std::array::from_fn(|a| vector[a] - along * normal[a]);
         let length = tangent[0].hypot(tangent[1]).hypot(tangent[2]);
         let axis = tangent.map(|v| v / length);
-        let other = self.lattice.vectors()[self.plane.1];
-        let normal = super::cross_product(tangent, other).map(|v| v / self.cell_area());
         let axes = [axis, super::cross_product(normal, axis)];
         let radius = mu - lower;
         Ok(FrozenReference {

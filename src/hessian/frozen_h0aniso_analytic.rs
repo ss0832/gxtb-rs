@@ -37,6 +37,8 @@ use crate::error::{GxtbError, Result};
 use crate::formula::diatomic::spherical_overlap_from_cartesian;
 use crate::formula::forward2::Trio2;
 use crate::hessian::overlap::RawOverlapHessianContext;
+use crate::integrals::image_folds::{general_route_requested, image_displacements};
+use crate::integrals::pair_curvature::{atomic_dipole_derivatives, moment_second_derivatives};
 use crate::integrals::{
     GeneratedScfOptions, ShellBasis, build_h0_anisotropy_atom_field_derivatives,
     build_h0_anisotropy_atom_fields, build_h0_anisotropy_pair_parameters, cartesian_moment_block,
@@ -332,6 +334,48 @@ fn atom_field_derivatives(
     parameters: &ParameterStore,
     molecule: &Molecule,
 ) -> Result<AtomFieldDerivatives> {
+    let nat = molecule.len();
+    let ndof = 3 * nat;
+    let mut d2: Vec<[Matrix; 3]> = (0..nat)
+        .map(|_| std::array::from_fn(|_| Matrix::zeros(ndof, ndof)))
+        .collect();
+    let (value, d) = for_each_field_curvature(parameters, molecule, |center, source, axis, h| {
+        add_pair_curvature(&mut d2[center][axis], center, source, h, 1.0);
+    })?;
+    Ok(AtomFieldDerivatives { value, d, d2 })
+}
+
+/// Adds `factor · h`, the second derivative by `R_center − R_source`.
+fn add_pair_curvature(
+    target: &mut Matrix,
+    center: usize,
+    source: usize,
+    h: &[[f64; 3]; 3],
+    factor: f64,
+) {
+    for u in 0..3 {
+        for v in 0..3 {
+            let h = factor * h[u][v];
+            if h == 0.0 {
+                continue;
+            }
+            target[(3 * center + u, 3 * center + v)] += h;
+            target[(3 * center + u, 3 * source + v)] -= h;
+            target[(3 * source + u, 3 * center + v)] -= h;
+            target[(3 * source + u, 3 * source + v)] += h;
+        }
+    }
+}
+
+/// The dipole fields and their first derivatives; the second derivative of
+/// every component of the field at `center` from an image of `source` goes to
+/// `curvature(center, source, axis, ∂²)`.
+#[allow(clippy::type_complexity)]
+fn for_each_field_curvature(
+    parameters: &ParameterStore,
+    molecule: &Molecule,
+    mut curvature: impl FnMut(usize, usize, usize, &[[f64; 3]; 3]),
+) -> Result<(Vec<[f64; 3]>, Vec<[Vec<f64>; 3]>)> {
     let view = parameters.gxtb();
     let pair_parameters = build_h0_anisotropy_pair_parameters(molecule, &view)?;
     let nat = molecule.len();
@@ -348,9 +392,6 @@ fn atom_field_derivatives(
             }
         }
     }
-    let mut d2: Vec<[Matrix; 3]> = (0..nat)
-        .map(|_| std::array::from_fn(|_| Matrix::zeros(ndof, ndof)))
-        .collect();
     let field_translations = match molecule.cell() {
         Some(cell) => crate::periodic::lattice_translations_within(
             cell,
@@ -405,24 +446,12 @@ fn atom_field_derivatives(
                     let f = damping.mul(dv[axis]).scale(-k);
                     // Chain to Cartesian: d(disp)/d(center) = +1, /d(source) = -1
                     // (the convention the production first derivatives use).
-                    let target = &mut d2[center][axis];
-                    for u in 0..3 {
-                        for v in 0..3 {
-                            let h = f.h[u][v];
-                            if h == 0.0 {
-                                continue;
-                            }
-                            target[(3 * center + u, 3 * center + v)] += h;
-                            target[(3 * center + u, 3 * source + v)] -= h;
-                            target[(3 * source + u, 3 * center + v)] -= h;
-                            target[(3 * source + u, 3 * source + v)] += h;
-                        }
-                    }
+                    curvature(center, source, axis, &f.h);
                 }
             }
         }
     }
-    Ok(AtomFieldDerivatives { value, d, d2 })
+    Ok((value, d))
 }
 
 /// FULLY-ANALYTIC frozen-density H0-anisotropy Hessian (`3N x 3N`).
@@ -448,6 +477,9 @@ pub(crate) fn h0_anisotropy_frozen_density_hessian_analytic(
         {
             return Ok(Matrix::zeros(ndof, ndof));
         }
+    }
+    if let Some(hessian) = kernel_hessian(context, parameters, molecule, density)? {
+        return Ok(hessian);
     }
     let shells = context.shells();
     let dq_dr = context.basis_charge_derivatives();
@@ -628,6 +660,78 @@ pub(crate) fn h0_anisotropy_frozen_density_hessian_analytic(
     }
     drop(h0_aniso_scope);
     Ok(hessian)
+}
+
+/// The same Hessian by atoms instead of shell pairs: the energy is
+/// `−Σ_I F_I · D_I` with the dipole `D_I` of the functions of atom `I` about
+/// that atom, so
+///
+/// ```text
+///   ∂²E = −Σ_I [ F_I · ∂²D_I + D_I · ∂²F_I + ∂F_Iᵀ ∂D_I + ∂D_Iᵀ ∂F_I ].
+/// ```
+///
+/// `None` where the image kernels do not apply.
+fn kernel_hessian(
+    context: &RawOverlapHessianContext,
+    parameters: &ParameterStore,
+    molecule: &Molecule,
+    density: &Matrix,
+) -> Result<Option<Matrix>> {
+    if general_route_requested() {
+        return Ok(None);
+    }
+    let (nat, ndof) = (molecule.len(), 3 * molecule.len());
+    let cutoff = crate::integrals::H0_ANISOTROPY_IMAGE_CUTOFF;
+    let images = match molecule.cell() {
+        Some(cell) => crate::periodic::lattice_translations_within(
+            cell,
+            cutoff,
+            crate::periodic::pair_margin(cell, molecule.atoms()),
+        )?,
+        None => crate::periodic::HOME_IMAGE.to_vec(),
+    };
+    let displacements = |left: &ShellBasis, right: &ShellBasis| -> Vec<[f64; 3]> {
+        image_displacements(left.center, right.center, &images)
+            .filter(|(image, _, r2)| {
+                let onsite = image.is_home() && left.atom_index == right.atom_index;
+                onsite || molecule.cell().is_none() || r2.sqrt() <= cutoff
+            })
+            .map(|(_, displacement, _)| displacement)
+            .collect()
+    };
+    let (shells, drivers) = (context.shells(), context.drivers());
+    let Some((dipoles, slopes)) =
+        atomic_dipole_derivatives(shells, nat, density, drivers, displacements)?
+    else {
+        return Ok(None);
+    };
+    let mut hessian = Matrix::zeros(ndof, ndof);
+    let (fields, field_slopes) =
+        for_each_field_curvature(parameters, molecule, |center, source, axis, h| {
+            add_pair_curvature(&mut hessian, center, source, h, -dipoles[center][axis]);
+        })?;
+    let operators: Vec<Vec<([usize; 3], f64)>> = fields
+        .iter()
+        .map(|field| POWERS[1..].iter().zip(field).map(|(&power, f)| (power, -f)).collect())
+        .collect();
+    let Some(integrals) =
+        moment_second_derivatives(shells, nat, density, &operators, drivers, displacements)?
+    else {
+        return Ok(None);
+    };
+    hessian.add_assign(&integrals)?;
+    let mut rows = Matrix::zeros(ndof, ndof);
+    for (atom, field) in field_slopes.iter().enumerate() {
+        for (axis, row) in field.iter().enumerate() {
+            for (dof, value) in row.iter().enumerate() {
+                rows[(3 * atom + axis, dof)] = -value;
+            }
+        }
+    }
+    let cross = rows.transpose().mul(&slopes)?;
+    hessian.add_assign(&cross)?;
+    hessian.add_assign(&cross.transpose())?;
+    Ok(Some(hessian))
 }
 
 #[cfg(test)]

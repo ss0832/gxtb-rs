@@ -14,6 +14,16 @@ from gxtb_rs import gxtb_native, gxtb_rs
 from gxtb_rs.gxtb_ase import Bohr, GxTB
 
 
+# The ASE surface converts at its unit boundary (0.5.1): energies and
+# frequencies to eV, alpha to angstrom^3, beta and gamma to their e/angstrom/eV
+# forms. Inputs (omega, damping) stay in Hartree.
+from gxtb_rs import _ase_units as _au  # noqa: E402
+
+ENERGY = _au._factor(*_au._ENERGY[:2])
+RESPONSE = {1: _au._factor(*_au._VOLUME[:2]), 2: _au._factor(*_au._BETA[:2]), 3: _au._factor(*_au._GAMMA[:2])}
+
+
+
 @pytest.mark.parametrize(("center", "spin"), [(8, 0), (7, 1)])
 def test_ensemble_alpha_public_surfaces(center, spin, tmp_path: Path, capfd):
     numbers = np.array([center, 1, 1], dtype=np.int64)
@@ -37,15 +47,18 @@ def test_ensemble_alpha_public_surfaces(center, spin, tmp_path: Path, capfd):
     )
     wrapped = ase.get_dynamic_polarizability(atoms, omegas=[0.0, 0.031], damping=width)
     for native, extension, surface in zip(driven, raw, wrapped, strict=True):
-        for entry in (native, extension, surface):
+        for entry, energy in ((native, 1.0), (extension, 1.0), (surface, ENERGY)):
             assert entry["converged"] and entry["provenance"] == "Analytic"
-            assert entry["regime"] == "Collisionless" and entry["damping"] == width
+            assert entry["regime"] == "Collisionless"
+            assert entry["damping"] == pytest.approx(width * energy, rel=1e-15)
             residual = entry["max_residual"]
             assert residual is not None and residual < 1e-7
         for key in ("tensor", "tensor_imaginary"):
             assert native[key].shape == (3, 3)
             np.testing.assert_allclose(native[key], extension[key], atol=1e-10, rtol=0)
-            np.testing.assert_allclose(native[key], surface[key], atol=1e-10, rtol=0)
+            np.testing.assert_allclose(
+                native[key] * RESPONSE[1], surface[key], atol=1e-10 * RESPONSE[1], rtol=0
+            )
     assert np.max(np.abs(driven[1]["tensor_imaginary"])) > 1e-5
     np.testing.assert_allclose(driven[0]["tensor_imaginary"], 0.0, atol=1e-12, rtol=0)
 
@@ -62,8 +75,8 @@ def test_ensemble_alpha_public_surfaces(center, spin, tmp_path: Path, capfd):
         ase.get_dynamic_polarizability(atoms, omegas=[frequency], near_resonance_window=1e-6)[0][
             "tensor"
         ],
-        real["tensor"],
-        atol=1e-10,
+        np.asarray(real["tensor"]) * RESPONSE[1],
+        atol=1e-10 * RESPONSE[1],
         rtol=0,
     )
     with pytest.raises(ValueError, match="finite and positive"):
@@ -154,20 +167,25 @@ def test_ensemble_nonlinear_public_surfaces(
     for message in messages:
         assert message.category is UserWarning
         assert any(str(message.message).startswith(prefix) for prefix in prefixes), message
-    for result in (native, pyext, wrapped):
+    for result, energy in ((native, 1.0), (pyext, 1.0), (wrapped, ENERGY)):
         assert result["converged"] and result["max_residual"] < 1e-7
         assert result["provenance"] == "Analytic" and result["route"] == route
-        assert result.get("damping") == width and result["lowest_excitation"] > 0.0
+        if width is None:
+            assert result.get("damping") is None
+        else:
+            assert result["damping"] == pytest.approx(width * energy, rel=1e-15)
+        assert result["lowest_excitation"] > 0.0
         assert ("tensor_imaginary" in result) == (width is not None)
-        np.testing.assert_array_equal(result["input_frequencies"], inputs)
-        assert result["omega_sigma"] == pytest.approx(sum(inputs))
+        np.testing.assert_allclose(result["input_frequencies"], np.asarray(inputs) * energy, rtol=1e-15)
+        assert result["omega_sigma"] == pytest.approx(sum(inputs) * energy)
         for prefix in prefixes:
             assert any(message.startswith(prefix) for message in result["warnings"])
     shape = (3,) * (len(inputs) + 1)
     for key in keys:
         assert native[key].shape == shape
         np.testing.assert_allclose(native[key], pyext[key], atol=1e-9, rtol=0)
-        np.testing.assert_allclose(native[key], wrapped[key], atol=1e-9, rtol=0)
+        scale = RESPONSE[len(inputs)]
+        np.testing.assert_allclose(native[key] * scale, wrapped[key], atol=1e-9 * scale, rtol=0)
     assert np.max(np.abs(native["tensor"])) > 1e-5
     if width is not None:
         assert np.max(np.abs(native["tensor_imaginary"])) > 1e-5
@@ -219,13 +237,15 @@ def test_isothermal_analytic_beta_gamma_match_reconverged_alpha(center, spin, tm
         native_explicit = getattr(gxtb_native, name)(numbers, positions, process="static", **fixed)
         pyo3 = getattr(gxtb_rs, name)(numbers, positions, **fixed)
         ase = getattr(wrapped, f"get_{name}")(atoms)
-        for result in (response, native_explicit, pyo3, ase):
+        for result, scale in ((response, 1.0), (native_explicit, 1.0), (pyo3, 1.0), (ase, RESPONSE[rank - 1])):
             assert result["converged"] and result["max_residual"] < 1e-8
             assert result["solve_count"] == points and result["provenance"] == "Analytic"
             assert result["route"] == "AnalyticThermalEquilibrium"
             assert "tensor_imaginary" not in result
             assert np.shape(result["tensor"]) == (3,) * rank
-            np.testing.assert_allclose(response["tensor"], result["tensor"], rtol=0, atol=1e-8)
+            np.testing.assert_allclose(
+                np.asarray(response["tensor"]) * scale, result["tensor"], rtol=0, atol=1e-8 * scale
+            )
 
     directions = np.eye(3)
 

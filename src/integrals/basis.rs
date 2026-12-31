@@ -396,6 +396,8 @@ pub(crate) fn build_overlap_matrices_into(
         /// chain blocks by the merge.
         chain_responses: Option<(BasisPairResponseBlocks, BasisPairResponseBlocks)>,
     }
+    let image_kernels =
+        super::image_folds::kernel_images(None, |_| Ok(Vec::new()))?.is_some() && !separate;
     let compute = |left_index: usize, right_index: usize| -> Result<OverlapPairContribution> {
         let left = &shells[left_index];
         let right = &shells[right_index];
@@ -405,16 +407,30 @@ pub(crate) fn build_overlap_matrices_into(
         // One tabulated pass per family serves the value, the derivatives
         // and the response blocks; the test-only `separate` switch restores
         // the legacy passes for same-binary benchmarking.
-        let raw = raw_overlap_family(left, right, options, want_derivs, want_responses, separate)?;
-        let scaled = scaled_overlap_family(
-            left,
-            right,
-            options.diatomic_scales,
-            options,
-            want_derivs,
-            want_responses,
-            separate,
-        )?;
+        let folded = image_kernels.then(|| {
+            super::image_folds::home_overlap_families(
+                left,
+                right,
+                options,
+                want_derivs,
+                want_responses,
+            )
+        });
+        let (raw, scaled) = match folded.flatten() {
+            Some(families) => families,
+            None => (
+                raw_overlap_family(left, right, options, want_derivs, want_responses, separate)?,
+                scaled_overlap_family(
+                    left,
+                    right,
+                    options.diatomic_scales,
+                    options,
+                    want_derivs,
+                    want_responses,
+                    separate,
+                )?,
+            ),
+        };
         let raw_block = raw.value;
         let scaled_block = scaled.value;
         let d_raw_block = raw.derivs;
@@ -1364,13 +1380,12 @@ impl BasisPairResponseBlocks {
 /// in `[left_dq, left_dcn, right_dq, right_dcn]` role order — the request
 /// assembly the two response builders share. `h0` selects the H0-basis
 /// response vectors.
-fn overlap_response_requests<'a>(
+pub(crate) fn overlap_response_requests<'a>(
     left: &'a ShellBasis,
     right: &'a ShellBasis,
-    options: &GeneratedScfOptions,
+    have_dq: bool,
     h0: bool,
 ) -> [Option<(&'a Vec<f64>, &'a Vec<f64>)>; 4] {
-    let have_dq = options.initial_charge_derivatives.is_some();
     let (lr, rr) = if h0 {
         (&left.h0_response, &right.h0_response)
     } else {
@@ -1420,7 +1435,7 @@ pub(crate) fn raw_overlap_family(
             coefficients: &right.coefficients,
         };
         let requests = if want_responses {
-            overlap_response_requests(left, right, options, false)
+            overlap_response_requests(left, right, options.initial_charge_derivatives.is_some(), false)
         } else {
             [None, None, None, None]
         };
@@ -1510,7 +1525,7 @@ pub(crate) fn scaled_overlap_family(
             coefficients: &right.h0_response.coeff,
         };
         let requests = if want_responses {
-            overlap_response_requests(left, right, options, true)
+            overlap_response_requests(left, right, options.initial_charge_derivatives.is_some(), true)
         } else {
             [None, None, None, None]
         };
@@ -2036,8 +2051,9 @@ mod tests {
     }
 
     /// The production energy and streamed gradient with the fused families
-    /// equal those with the separate passes BIT FOR BIT (cisplatin), and the
-    /// separate run really took the separate passes.
+    /// equal those with the separate passes BIT FOR BIT on the general route
+    /// (cisplatin), the separate run really took the separate passes, and the
+    /// image kernels of the default route agree with both to rounding.
     #[test]
     fn the_fused_overlap_families_leave_the_streamed_gradient_bit_identical() {
         let calculator =
@@ -2054,13 +2070,19 @@ mod tests {
                 .0
         };
         let before = SEPARATE_OVERLAP_FAMILIES.load(std::sync::atomic::Ordering::Relaxed);
-        let reference = separate_overlap_passes(run);
+        let reference =
+            super::super::image_folds::with_general_route(|| separate_overlap_passes(run));
         let after = SEPARATE_OVERLAP_FAMILIES.load(std::sync::atomic::Ordering::Relaxed);
         assert!(
             after > before,
             "the separate switch never reached the overlap builder"
         );
-        let fused = run();
+        let fused = super::super::image_folds::with_general_route(run);
+        let kernels = run();
+        assert!((kernels.energy.total() - fused.energy.total()).abs() < 1.0e-10);
+        for (k, f) in kernels.gradient.iter().flatten().zip(fused.gradient.iter().flatten()) {
+            assert!((k - f).abs() < 1.0e-11, "{k:e} {f:e}");
+        }
         assert_eq!(
             reference.energy.total().to_bits(),
             fused.energy.total().to_bits(),
@@ -2081,7 +2103,7 @@ mod tests {
     }
 
     /// Same-binary production cost of the fused families: `GE_XYZ` molecule,
-    /// default streamed E+G, median of three per mode (one warmup), no
+    /// streamed E+G on the general route, median of three per mode (one warmup), no
     /// profiler. Energies must agree to the bit.
     #[test]
     #[ignore = "isolated release benchmark; fixed Rayon threads"]
@@ -2106,12 +2128,12 @@ mod tests {
             let result = if separate {
                 separate_overlap_passes(|| {
                     black_box(
-                        crate::streamed_gradient(&calculator, &molecule, options.clone()).unwrap(),
+                        crate::integrals::with_general_route(|| crate::streamed_gradient(&calculator, &molecule, options.clone())).unwrap(),
                     )
                 })
             } else {
                 black_box(
-                    crate::streamed_gradient(&calculator, &molecule, options.clone()).unwrap(),
+                    crate::integrals::with_general_route(|| crate::streamed_gradient(&calculator, &molecule, options.clone())).unwrap(),
                 )
             };
             (t.elapsed().as_secs_f64(), result.0.energy.total())

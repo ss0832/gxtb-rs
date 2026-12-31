@@ -35,21 +35,14 @@
 //!   `kq` are geometry constants, so `dλ_dyn = −½ base∘(qdot·kq ⊕ qdot·kq)`
 //!   and `dδλ = −½ base∘(ddq·kq ⊕ ddq·kq)`).
 //!
-//! - **ALPB solvation** (the generic solvation value paths, design §11b): `c = dq_atom·A(R)·dq_atom`
-//!   with the operator `A` GEOMETRY-only (`q`-independent, so no base-charge
-//!   chain), giving `∂c/∂R_a = dq·(∂A/∂R_a)·dq + 2·Σ_s (A dq)_{atom(s)} ddq_a[s]`
-//!   with `∂A/∂R_a` from the first-order Jet of
-//!   [`crate::solvation::gb::operator_geometry_derivative`]. CPCM-X has no
-//!   channel here yet and is refused rather than silently omitted — NOT any
-//!   more because its surface charge is not a Jet (the Jet-valued CPCM-X charges retirement made it
-//!   one, design §11b), but because this channel wants the whole atom×atom
-//!   `∂A/∂R_a` MATRIX, while the CPCM operator `G = −f BᵀA⁻¹B` is only
-//!   reachable one contraction at a time
-//!   (`cpcm::charge_potential_geometry_derivative` gives `∂(Gq)/∂R_a` for one
-//!   charge vector per `JetLinearSolve`). Both contractions this module needs
-//!   ARE of that form — `dq·∂A·dq` and the symmetrized `x·∂A·y` — so the
-//!   lift is a refactor of [`AlpbChannel`] from "materialize the matrix" to
-//!   "ask for the contraction", not new physics.
+//! - **Implicit solvation**: `c = x·H·y` with `H = ∂²G_solv/∂q∂q` on atoms.
+//!   ALPB and CPCM are quadratic in the charges, so `H` depends on the
+//!   geometry alone; ALPB contracts the Jet of its operator and CPCM
+//!   polarizes its fixed-charge gradient, one cavity solve per charge vector.
+//!   Self-consistent CPCM-X evaluates `H` at the converged charges: its
+//!   explicit part is the mixed third derivative of the full solvation energy
+//!   and the base-charge chain is `(∂(x·H·y)/∂q)·∂q/∂R`. Post-SCF CPCM-X
+//!   states carry the conductor alone, which is what their SCF kernel holds.
 //!
 //! Zero channels: external field (constant Fock), spin-W (closed shell),
 //! ACP/H0 (density-independent kernel). The retired `F_R(P±εD)` difference
@@ -77,83 +70,130 @@ use super::third_derivative::charge_d2v_vectors;
 /// (`cycle_build`: `repulsion_matrix(..., 50.0)`; mirrors `fock_geometry`).
 const REPULSION_MATRIX_CUTOFF: f64 = 50.0;
 
-/// The coordinate-independent data of the ALPB kernel-geometry channel: the
-/// request (for the per-coordinate `∂A/∂R_a` Jet) and, per transition
-/// density, the kernel response `dv[s] = (A dq_atom)_{atom(s)}` on shells.
-struct AlpbChannel<'a> {
-    request: &'a crate::solvation::SolvationRequest,
-    atomic_numbers: Vec<u8>,
-    /// One `dv` per transition density handed in (`[D]` for the diagonal,
-    /// `[X, Y]` for the bilinear).
-    dv: Vec<Vec<f64>>,
+/// The solvent's kernel-geometry channel for the charge curvature
+/// `H = ∂²G_solv/∂q∂q` between two atomic transition charges `x`, `y`.
+///
+/// ALPB and CPCM are quadratic in the charges, so `H` depends on the geometry
+/// alone. Self-consistent CPCM-X is not: its curvature is evaluated at the
+/// converged charges and adds the base-charge chain `d²v[x, y]·∂q/∂R`.
+struct SolventChannel {
+    /// `H·x` and `H·y` on shells.
+    dv: [Vec<f64>; 2],
+    /// `x·(∂H/∂R_c)·y` at fixed charges, per Cartesian coordinate.
+    explicit: Vec<f64>,
+    /// `∂(x·H·y)/∂q` on shells, for the non-quadratic model only.
+    base: Option<Vec<f64>>,
 }
 
-impl<'a> AlpbChannel<'a> {
-    /// `None` without solvation; ALPB builds the channel; CPCM-X is refused
-    /// (an applicability refusal in the design §15(h2) sense: the Raman FD
-    /// route still handles it, and the TD gradient names the same stage). See
-    /// the module docs for what the CPCM-X lift actually needs since the Jet-valued CPCM-X charges.
+impl SolventChannel {
+    /// `None` without solvation.
     fn new(
         molecule: &Molecule,
-        options: &'a GeneratedScfOptions,
+        options: &GeneratedScfOptions,
         generated: &GeneratedScfState,
-        shell_atoms: &[usize],
-        dq_atoms: &[&[f64]],
+        q_atom: &[f64],
+        [x, y]: [&[f64]; 2],
     ) -> Result<Option<Self>> {
+        use crate::solvation::{SolvationMethod, SolvationState};
+        use rayon::prelude::*;
         let Some(request) = options.solvation.as_ref() else {
             return Ok(None);
         };
-        if request.method != crate::solvation::SolvationMethod::Alpb {
-            return Err(GxtbError::InvalidInput(
-                "the kernel-geometry gradient has no CPCM-X channel yet: it materializes the \
-                 atom-by-atom operator derivative, and the CPCM-X operator is reachable one \
-                 contraction at a time (solvation::cpcm::charge_potential_geometry_derivative \
-                 solves one right-hand side per JetLinearSolve). The apparent surface charge \
-                 IS a Jet since the Jet-valued CPCM-X charges retirement (design §11b), so what is left here is the \
-                 refactor from a materialized matrix to a contraction, not a missing chain. \
-                 ALPB is analytic here since the generic solvation value paths"
-                    .to_string(),
-            ));
-        }
-        let solvation = generated.scc_potential.solvation_state().ok_or_else(|| {
+        let state = generated.scc_potential.solvation_state().ok_or_else(|| {
             GxtbError::InvalidInput(
                 "kernel-geometry gradient: the state carries no solvation state although \
                      the options request one"
                     .to_string(),
             )
         })?;
-        let dv = dq_atoms
+        let positions: Vec<[f64; 3]> =
+            molecule.atoms().iter().map(|atom| atom.position).collect();
+        let numbers: Vec<u8> = molecule
+            .atoms()
             .iter()
-            .map(|dq_atom| {
-                let dv_atom = solvation.charge_potential(dq_atom);
-                shell_atoms.iter().map(|&atom| dv_atom[atom]).collect()
-            })
+            .map(|atom| atom.atomic_number)
             .collect();
-        Ok(Some(Self {
-            request,
-            atomic_numbers: molecule
-                .atoms()
-                .iter()
-                .map(|atom| atom.atomic_number)
-                .collect(),
-            dv,
-        }))
+        let shell_atoms = &generated.scc_potential.shell_atoms;
+        let on_shells =
+            |atomic: Vec<f64>| -> Vec<f64> { shell_atoms.iter().map(|&atom| atomic[atom]).collect() };
+        let dv = [x, y].map(|direction| on_shells(state.charge_kernel_action(q_atom, direction)));
+        let ndof = 3 * positions.len();
+        let (explicit, base) = match state {
+            SolvationState::Cpcmx { restoring, .. } => {
+                crate::solvation::cpcmx::require_regular_nuclear_geometry(
+                    request, &positions, &numbers,
+                )?;
+                (
+                    crate::solvation::cpcmx::curvature_geometry(
+                        request, &positions, &numbers, q_atom, x, y,
+                    )?,
+                    Some(on_shells(restoring.charge_bilinear(q_atom, x, y)?)),
+                )
+            }
+            SolvationState::Cpcm(_) => {
+                // x·∂H·y = ½[E'(x + y) − E'(x − y)] for E(q) = ½ q·H·q.
+                let combine = |sign: f64| -> Vec<f64> {
+                    x.iter().zip(y).map(|(a, b)| a + sign * b).collect()
+                };
+                let gradient = |charges: &[f64]| {
+                    crate::solvation::cpcm::gradient(
+                        &request.model,
+                        &positions,
+                        &numbers,
+                        charges,
+                        request.grid_size,
+                    )
+                };
+                let plus = gradient(&combine(1.0))?;
+                let minus = gradient(&combine(-1.0))?;
+                let explicit = plus
+                    .iter()
+                    .flatten()
+                    .zip(minus.iter().flatten())
+                    .map(|(p, m)| 0.5 * (p - m))
+                    .collect();
+                (explicit, None)
+            }
+            SolvationState::Alpb(_) => {
+                debug_assert_eq!(request.method, SolvationMethod::Alpb);
+                let explicit = (0..ndof)
+                    .into_par_iter()
+                    .map(|coordinate| -> Result<f64> {
+                        let (_, derivative) = crate::solvation::gb::operator_geometry_derivative(
+                            &request.model,
+                            &positions,
+                            &numbers,
+                            coordinate,
+                            request.grid_size,
+                        )?;
+                        let mut value = 0.0;
+                        for (a, row) in derivative.iter().enumerate() {
+                            for (b, element) in row.iter().enumerate() {
+                                value += 0.5 * (x[a] * element * y[b] + y[a] * element * x[b]);
+                            }
+                        }
+                        Ok(value)
+                    })
+                    .collect::<Result<Vec<f64>>>()?;
+                (explicit, None)
+            }
+        };
+        Ok(Some(Self { dv, explicit, base }))
     }
 
-    /// `∂A/∂R_a` (atom × atom) for one coordinate.
-    fn operator_derivative(
-        &self,
-        positions: &[[f64; 3]],
-        coordinate: usize,
-    ) -> Result<Vec<Vec<f64>>> {
-        let (_, derivative) = crate::solvation::gb::operator_geometry_derivative(
-            &self.request.model,
-            positions,
-            &self.atomic_numbers,
-            coordinate,
-            self.request.grid_size,
-        )?;
-        Ok(derivative)
+    /// The channel's contribution for one coordinate, from the zero-reference
+    /// Mulliken responses of the base (`qdot`) and transition charges.
+    fn contribution(&self, coordinate: usize, qdot: &[f64], [dx, dy]: [&[f64]; 2]) -> f64 {
+        let mut value = self.explicit[coordinate];
+        for s in 0..qdot.len() {
+            value += self.dv[0][s] * dy[s] + self.dv[1][s] * dx[s];
+        }
+        if let Some(base) = self.base.as_ref() {
+            for (v, q) in base.iter().zip(qdot) {
+                value += v * q;
+            }
+        }
+        value
     }
 }
 
@@ -190,8 +230,8 @@ fn refuse_periodic(molecule: &Molecule, generated: &GeneratedScfState, what: &st
 /// SYMMETRIC transition density.
 ///
 /// # Errors
-/// A periodic cell ([`refuse_periodic`]); a missing converged object; a
-/// CPCM-X solvation request; everything the channel builders refuse.
+/// A periodic cell ([`refuse_periodic`]); a missing converged object;
+/// everything the channel builders refuse.
 pub(crate) fn coupling_geometry_gradient(
     calculator: &GxtbCalculator,
     molecule: &Molecule,
@@ -199,7 +239,9 @@ pub(crate) fn coupling_geometry_gradient(
     generated: &GeneratedScfState,
     d_sym: &Matrix,
 ) -> Result<Vec<f64>> {
+    options.refuse_moving_shifts("the geometry derivative of the response kernel")?;
     refuse_periodic(molecule, generated, "the kernel-geometry gradient")?;
+    generated.scc_potential.refuse_density_head("the kernel-geometry gradient")?;
     let state = &generated.electronic_state;
     let potential = &generated.scc_potential;
     let overlap = &potential.overlap;
@@ -227,7 +269,6 @@ pub(crate) fn coupling_geometry_gradient(
     let q_atom = mulliken_atomic_charges(&q_shell, shell_atoms, nat)?;
 
     // ---- Shared shell vectors: d²v (third derivative) and dv (kernel). -----
-    crate::solvation::quadratic_jet::require_polynomial_kernel(options.solvation.as_ref())?;
     let d2v = charge_d2v_vectors(state, potential, options, &dq)?;
 
     // dv per channel group (mirrors the analytic kernel responses).
@@ -428,13 +469,12 @@ pub(crate) fn coupling_geometry_gradient(
         None
     };
 
-    // ALPB solvation (the generic solvation value paths): the geometry-only operator's channel.
-    let alpb = AlpbChannel::new(
+    let solvent = SolventChannel::new(
         molecule,
         options,
         generated,
-        shell_atoms,
-        &[dq_atom.as_slice()],
+        &q_atom,
+        [dq_atom.as_slice(), dq_atom.as_slice()],
     )?;
 
     // ---- Per-coordinate assembly (independent coordinates; rayon). ----------
@@ -467,18 +507,9 @@ pub(crate) fn coupling_geometry_gradient(
                 }
             }
 
-            // ALPB: explicit ∂A/∂R_a (atom level) + transition-charge chain;
-            // no base-charge chain (A is q-independent), the same shape as γ2.
-            if let Some(channel) = alpb.as_ref() {
-                let da = channel.operator_derivative(&positions, coordinate)?;
-                for a in 0..nat {
-                    for b in 0..nat {
-                        value += dq_atom[a] * da[a][b] * dq_atom[b];
-                    }
-                }
-                for s in 0..nshell {
-                    value += 2.0 * channel.dv[0][s] * ddq[s];
-                }
+            // Solvent: explicit curvature derivative and the charge chains.
+            if let Some(channel) = solvent.as_ref() {
+                value += channel.contribution(coordinate, &qdot, [&ddq, &ddq]);
             }
 
             // Charge orders (γ3 onsite + τ3 + γ4).
@@ -1431,7 +1462,9 @@ pub(crate) fn spin_coupling_geometry_gradient(
     base: super::third_derivative::SpinDensities<'_>,
     direction: super::third_derivative::SpinDensities<'_>,
 ) -> Result<Vec<f64>> {
+    options.refuse_moving_shifts("the geometry derivative of the response kernel")?;
     refuse_periodic(molecule, generated, "the spin kernel-geometry gradient")?;
+    generated.scc_potential.refuse_density_head("the spin kernel-geometry gradient")?;
     let state = &generated.electronic_state;
     let potential = &generated.scc_potential;
     let overlap = &potential.overlap;
@@ -1594,7 +1627,9 @@ pub(crate) fn coupling_geometry_bilinear(
     x_sym: &Matrix,
     y_sym: &Matrix,
 ) -> Result<Vec<f64>> {
+    options.refuse_moving_shifts("the geometry derivative of the response kernel")?;
     refuse_periodic(molecule, generated, "the kernel-geometry bilinear form")?;
+    generated.scc_potential.refuse_density_head("the kernel-geometry bilinear form")?;
     let state = &generated.electronic_state;
     let potential = &generated.scc_potential;
     let overlap = &potential.overlap;
@@ -1634,7 +1669,6 @@ pub(crate) fn coupling_geometry_bilinear(
     let q_atom = mulliken_atomic_charges(&q_shell, shell_atoms, nat)?;
 
     // ---- Shared shell vectors: d²v[dq_x, dq_y] and the two dv's. ------------
-    crate::solvation::quadratic_jet::require_polynomial_kernel(options.solvation.as_ref())?;
     let d2v =
         super::third_derivative::charge_d2v_bilinear(state, potential, options, &dq_x, &dq_y)?;
 
@@ -1840,13 +1874,12 @@ pub(crate) fn coupling_geometry_bilinear(
         None
     };
 
-    // ALPB solvation (the generic solvation value paths), polarised: the two kernel responses.
-    let alpb = AlpbChannel::new(
+    let solvent = SolventChannel::new(
         molecule,
         options,
         generated,
-        shell_atoms,
-        &[dq_atom_x.as_slice(), dq_atom_y.as_slice()],
+        &q_atom,
+        [dq_atom_x.as_slice(), dq_atom_y.as_slice()],
     )?;
 
     // ---- Per-coordinate assembly. -------------------------------------------
@@ -1881,20 +1914,9 @@ pub(crate) fn coupling_geometry_bilinear(
                 }
             }
 
-            // ALPB: ½(dq_x ∂A dq_y + dq_y ∂A dq_x) on atoms + the polarised
-            // transition chain (the polarisation of the diagonal's ALPB block).
-            if let Some(channel) = alpb.as_ref() {
-                let da = channel.operator_derivative(&positions, coordinate)?;
-                for a in 0..nat {
-                    for b in 0..nat {
-                        value += 0.5
-                            * (dq_atom_x[a] * da[a][b] * dq_atom_y[b]
-                                + dq_atom_y[a] * da[a][b] * dq_atom_x[b]);
-                    }
-                }
-                for s in 0..nshell {
-                    value += channel.dv[0][s] * ddq_y[s] + channel.dv[1][s] * ddq_x[s];
-                }
+            // Solvent: explicit curvature derivative and the charge chains.
+            if let Some(channel) = solvent.as_ref() {
+                value += channel.contribution(coordinate, &qdot, [&ddq_x, &ddq_y]);
             }
 
             // Charge orders (γ3 onsite + τ3 + γ4).
@@ -2835,7 +2857,7 @@ mod tests {
         assert!(
             worst_w <= 1.0e-10,
             "the W-spin leg of the spin kernel geometry disagrees with its EXACT reference by \
-             {worst_w:.3e} — W is a parameter table, so this leg has no truncation excuse"
+             {worst_w:.3e} — W is a parameter table, so this leg is not affected by truncation"
         );
         assert!(
             worst_total <= 5.0e-9,

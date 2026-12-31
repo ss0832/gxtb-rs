@@ -180,3 +180,86 @@ fn mixed_parent_orthogonal_curvature_matches_reconverged_energies() {
     assert!((hessian.excitation_hessian[(0, 1)] - independent).abs() < 5e-8);
     assert!(hessian.antisymmetry < 1e-9);
 }
+
+/// The attachment gradient on the fixed-rank surface when the projected
+/// overlap holds directions below the metric cutoff. Every reconverged
+/// displacement must retain the same number of directions.
+#[test]
+fn attachment_gradient_with_discarded_overlap_directions_matches_reconverged_levels() {
+    let calc = GxtbCalculator::new(ParameterStore::from_path("data/parameters").unwrap());
+    let atoms = vec![
+        Atom {
+            atomic_number: 3,
+            position: [0.11, -0.07, 0.05],
+        },
+        Atom {
+            atomic_number: 1,
+            position: [0.35, 0.42, 3.02],
+        },
+    ];
+    let molecule = Molecule::new(atoms.clone(), 0).unwrap();
+    let mut scf = GeneratedScfOptions::default();
+    scf.scf.energy_tolerance = 1e-12;
+    scf.scf.density_tolerance = 1e-10;
+    scf.scf.residual_tolerance = 1e-10;
+    let basis = IonicVirtualOptions {
+        shells: 5,
+        max_l: 1,
+        largest_exponent: 1.2,
+        ratio: 1.4,
+        metric_cutoff: 1e-5,
+        ..Default::default()
+    };
+    let reference = ionic_virtual_orbitals(&calc, &molecule, &scf, &basis).unwrap();
+    assert!(reference.discarded_metric_directions > 0);
+    // The two lowest isolated roots (σ levels of the linear molecule).
+    let e = &reference.orbital_energies_hartree;
+    let isolated: Vec<usize> = (0..e.len())
+        .filter(|&i| (0..e.len()).all(|j| j == i || (e[j] - e[i]).abs() > 1e-6))
+        .take(2)
+        .collect();
+    assert_eq!(isolated.len(), 2);
+    for root in isolated {
+        let analytic = ionic_energy_gradient(
+            &calc,
+            &molecule,
+            &scf,
+            &basis,
+            IonicRoot::Attachment(root),
+            None,
+            &ResponseSolverConfig::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            analytic.discarded_metric_directions,
+            reference.discarded_metric_directions
+        );
+        println!(
+            "root {root}: {} discarded directions, cutoff margin {:.3e}",
+            analytic.discarded_metric_directions, analytic.metric_cutoff_margin
+        );
+        assert!(analytic.metric_cutoff_margin > 1.5);
+        let energy = |a: usize, delta: f64| {
+            let mut moved = atoms.clone();
+            moved[a / 3].position[a % 3] += delta;
+            let displaced = Molecule::new(moved, 0).unwrap();
+            let levels = ionic_virtual_orbitals(&calc, &displaced, &scf, &basis).unwrap();
+            assert_eq!(
+                levels.discarded_metric_directions,
+                reference.discarded_metric_directions
+            );
+            levels.orbital_energies_hartree[root]
+        };
+        let steps = [4e-3, 2e-3, 1e-3];
+        let mut errors = [0f64; 2];
+        for a in 0..6 {
+            let odd = steps.map(|h| energy(a, h) - energy(a, -h));
+            for i in 1..steps.len() {
+                let numeric = (8.0 * odd[i] - odd[i - 1]) / (12.0 * steps[i]);
+                errors[i - 1] = errors[i - 1].max((numeric - analytic.attachment_gradient[a]).abs());
+            }
+        }
+        println!("root {root}: max attachment gradient errors {errors:?} Eh/bohr");
+        assert!(errors[1] < 5e-7, "root {root}: {errors:?}");
+    }
+}

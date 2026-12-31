@@ -6,7 +6,6 @@
 //! (`nn::adjoint::energy_gradient`), at a SHIFTED parameter point so the
 //! chain `B'(x)` and the shifted seed base are both exercised.
 
-use gxtb_rs::error::GxtbError;
 use gxtb_rs::molecule::{Atom, Molecule};
 use gxtb_rs::nn::adjoint::energy_gradient;
 use gxtb_rs::nn::adjoint_jet::{JET_ADJOINT_CLASSES, jet_energy_gradient};
@@ -77,13 +76,27 @@ fn shifted_table(nat: usize) -> NnParameterShifts {
 
 #[test]
 fn jet_adjoint_matches_the_arbitrated_full_scf_difference() {
+    compare_with_the_scf_difference(&water());
+}
+
+/// The same comparison with the lattice sums of a tight, skew cell.
+#[test]
+fn jet_adjoint_matches_the_scf_difference_in_a_cell() {
+    compare_with_the_scf_difference(
+        &water().with_cell(
+            gxtb_rs::periodic::Lattice::new([[7.6, 0.0, 0.0], [0.3, 7.9, 0.0], [-0.2, 0.4, 7.3]])
+                .expect("cell"),
+        ),
+    );
+}
+
+fn compare_with_the_scf_difference(molecule: &Molecule) {
     let calculator = calculator();
-    let molecule = water();
     let options = options();
     let nat = molecule.len();
     let shifts = shifted_table(nat);
     let analytic =
-        jet_energy_gradient(&calculator, &molecule, &options, &shifts).expect("Jet adjoint");
+        jet_energy_gradient(&calculator, molecule, &options, &shifts).expect("Jet adjoint");
     // Richardson arbitration over the FD adjoint's step, which is a FRACTION
     // of each class's linear range (`loss_gradient_with`: raw step =
     // fraction × bound / INNER_SCALE, so the tanh truncation is
@@ -91,9 +104,9 @@ fn jet_adjoint_matches_the_arbitrated_full_scf_difference() {
     // ≈ fraction × bound). The SCF round-off of the difference quotient is
     // ~1e-15 / (raw step ≥ 250), far below 1e-7 of the SMALLEST column
     // (`eeqbc_chi` is ∂E/∂χ × 1e-4 ≈ 1e-7 on water).
-    let coarse = energy_gradient(&calculator, &molecule, &options, &shifts, 0.04).expect("FD");
-    let fine = energy_gradient(&calculator, &molecule, &options, &shifts, 0.02).expect("FD");
-    let finest = energy_gradient(&calculator, &molecule, &options, &shifts, 0.01).expect("FD");
+    let coarse = energy_gradient(&calculator, molecule, &options, &shifts, 0.04).expect("FD");
+    let fine = energy_gradient(&calculator, molecule, &options, &shifts, 0.02).expect("FD");
+    let finest = energy_gradient(&calculator, molecule, &options, &shifts, 0.01).expect("FD");
     let mut checked = 0usize;
     for id in JET_ADJOINT_CLASSES {
         let a = analytic.raw(id).expect("column");
@@ -171,21 +184,4 @@ fn jet_adjoint_uses_the_exponent_scaled_acp_basis() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{stdout}\n{stderr}");
     println!("{stdout}\n{stderr}");
-}
-
-/// A cell is a typed refusal naming the periodic Route-A increment.
-#[test]
-fn jet_adjoint_refuses_a_cell_by_name() {
-    let calculator = calculator();
-    let molecule = water().with_cell(
-        gxtb_rs::periodic::Lattice::new([[12.0, 0.0, 0.0], [0.0, 12.0, 0.0], [0.0, 0.0, 12.0]])
-            .expect("cell"),
-    );
-    let shifts = shifted_table(molecule.len());
-    let error = jet_energy_gradient(&calculator, &molecule, &options(), &shifts)
-        .expect_err("a cell is refused");
-    assert!(
-        matches!(error, GxtbError::NotImplemented { ref stage, .. } if stage.starts_with("the periodic Jet seed")),
-        "{error}"
-    );
 }

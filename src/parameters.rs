@@ -1031,6 +1031,7 @@ impl<'a> GxtbParameterView<'a> {
             a4: self.store.float_at("d4srev_a4", 0)?,
             kcn: self.store.float_at("d4srev_kcn", 0)?,
             ncoord_cutoff: self.store.float_at("d4srev_ncoord_cutoff", 0)?,
+            periodic: false,
         })
     }
 

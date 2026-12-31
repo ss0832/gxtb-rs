@@ -47,9 +47,13 @@ target/release/gxtb-rs --params data/parameters crystal.xyz
 # strain virials) + pressure in GPa
 target/release/gxtb-rs --params data/parameters --stress crystal.xyz
 
-# Γ-centered 2x2x2 k-grid (BvK supercell engine; closed shell only;
-# energies/forces are per SUPERCELL = 8 primitive cells)
+# Γ-centered 2x2x2 k-grid (BvK supercell engine; energies/forces are per
+# SUPERCELL = 8 primitive cells)
 target/release/gxtb-rs --params data/parameters --kpoints 2 2 2 crystal.xyz
+
+# the same for a ferromagnetic crystal with 5 unpaired electrons per primitive
+# cell (see "Open shells on a k-point mesh" below)
+target/release/gxtb-rs --params data/parameters --uhf 5 --kpoints 2 2 2 mno.xyz
 
 # combined geometry + cell relaxation (analytic forces + analytic stress);
 # writes extended XYZ with the relaxed Lattice=
@@ -69,7 +73,7 @@ print(res["energy_per_cell"], res["forces"], res["charges"])
 print(res["stress"])          # (3, 3) sigma in Eh/bohr^3 (ANALYTIC, single SCF), or None
 
 # k-point sampling (Gamma-centered n1xn2xn3; energies/forces are per SUPERCELL
-# = n1*n2*n3 primitive cells; closed shell only):
+# = n1*n2*n3 primitive cells; uhf= is per primitive cell):
 res_k = gxtb_native.periodic_single_point(
     [11, 17],
     np.array([[0.0, 0.0, 0.0], [5.33, 5.33, 5.33]]),
@@ -92,6 +96,29 @@ atoms.get_forces()                    # analytic, eV/A
 atoms.get_stress()                    # Voigt (6,), eV/A^3 — ANALYTIC (single SCF)
 BFGS(FrechetCellFilter(atoms)).run(fmax=0.05)   # cell + geometry relaxation
 ```
+
+## Speed, memory and instruction sets
+
+Energies, forces, stresses and Hessians sum the images of a shell pair in one
+kernel and transform the sum once. The gradient is contracted as it is formed,
+so a cell needs no matrices of `3N` components in memory. On a k-point grid the
+forces take the atom pairs of one cell and repeat the result. The interaction of the
+atomic multipoles and the dispersion coefficients is tabulated once per geometry.
+
+The vectorized loops run with AVX2 where the CPU has it, chosen at run time. The
+result has the same bits with and without it. The environment variable
+`GXTB_RS_SIMD` fixes the route: `baseline`, `avx2` or `auto` (the default).
+
+```python
+import gxtb_rs
+gxtb_rs.simd_instruction_set()  # "avx2" or "baseline"
+```
+
+Two switches restore the former routes for comparison:
+`DIAG_GENERAL_IMAGE_INTEGRALS=1` evaluates every image as a molecule, and
+`DIAG_MATERIALIZED_GRADIENT=1` stores the derivative matrices. Results agree to
+rounding (about 1e-13 relative); a k-point SCF agrees within its convergence
+threshold.
 
 ## Slabs and chains (per-axis periodicity)
 
@@ -122,22 +149,36 @@ What that buys, and what it does not:
   in the periodic reciprocal subspace.
 - **Approximate, and gated:** the electrostatics stays the 3D Ewald sum over
   the vacuum-padded cell, which is the energy of an infinite *stack* of
-  slabs. After the SCF the run measures (a) the tin-foil depolarization term
-  `2π M_⊥²/V` the 3D sum lacks and (b) a rigorous bound on the remaining
-  replica interaction (exponential in the vacuum for a slab, `1/L_vac⁴` for a
-  chain), prints both, and refuses when either exceeds 1e-6 Eh per cell
-  (`--scf-verbose` for the numbers). A vacuum too thin is `InvalidInput`
+  slabs or chains. After the SCF the run prints a rigorous bound on the
+  interaction between the copies (exponential in the vacuum for a slab,
+  `1/L_vac⁴` for a chain) and refuses when it exceeds 1e-6 Eh per cell,
   naming the thickness that would do.
-- **Refused:** a slab or chain with a dipole along its vacuum direction (a
-  *polar* slab — the missing Yeh–Berkowitz correction does not converge away
-  with vacuum, so the term is quoted and the run stops, roadmap the Ewald structure-factor route); a
+- **Polar slabs:** a slab with a dipole across it has a uniform field between
+  its stacked copies that no vacuum removes. The lattice sum of a slab
+  therefore contains the slab dipole term `−(2π/V)(z_i − z_j)²` for every pair
+  of charges, dipoles and quadrupoles
+  ([Yeh and Berkowitz 1999](https://doi.org/10.1063/1.479595)). It enters the
+  energy, the orbital energies, the forces, the stress, the Hessian and the
+  third derivatives, and what remains falls off exponentially with
+  the vacuum. The report gives the size of the term
+  (`stack.depolarization_energy`) and the step of the electrostatic potential
+  from one side of the slab to the other (`stack.vacuum_potential_step`; in
+  Python `vacuum_potential_step`), which is the difference of the work
+  functions of the two faces. Orbital energies are measured from the middle of
+  the two vacuum levels. A slab without a dipole has the same energy, forces
+  and stress as without the term; its orbital energies shift by a constant and
+  its Hessian changes for motion along the normal, because such motion makes a
+  dipole. `pbc="T T T"` over the same cell is the plain stack.
+- **Refused:** a chain with a dipole across it (its term is not implemented); a
   charged slab or chain (the neutralizing background would fill the vacuum);
   `--cell-opt` / `--elastic` / `--toec` / `--foec` / `--gruneisen`, which need
   every lattice vector to be a cell degree of freedom (strain response); and the
   phonon non-analytic correction `--nac`, whose 3D `q → 0` limit is finite and
   direction-dependent while a slab's vanishes linearly in `|q|` — a different
   limit, not an approximation a thicker vacuum fixes (the Ewald structure-factor route). `--phonons`
-  itself works: its force constants are the masked real-space ones.
+  itself works, on the points of its grid. Between them a band path uses the
+  dipole sum of the stack, so close to Γ the branches polarized along the normal
+  are approximate until the grid is dense.
 - **Reported, with a caveat printed next to it:** `--stress` on a slab or
   chain is the exact affine-strain derivative `(1/V) ∂E/∂ε` of the computed
   energy, all nine components — but `V` includes the vacuum and the
@@ -177,11 +218,64 @@ PBC, so the length-gauge transition dipoles and `--td-spectrum` are
 disabled for cells, and the printed `f_vel` column is the meaningful
 oscillator strength.
 
+The analytic gradient (`--td-state K`) and Hessian (`--td-hessian K`) of an
+isolated root and the excited-state optimizer (`--opt-excited K`) work at the Γ
+point as well, for singlets, triplets and open shells, TDA and RPA. The
+optimizer moves the atoms at fixed lattice; there is no excited-state stress.
+With `--kpoints` these functions treat the Born–von Kármán supercell, and an
+excitation then belongs to the whole supercell. Its energy is not a quantity
+per primitive cell, and the gradient, Hessian and optimized positions list all
+supercell atoms.
+
+`--exafs` takes the Debye–Waller factors of a crystal from its phonons on a q
+grid, `--exafs-qgrid N1 N2 N3`.
+
 Not available under PBC (clear errors, no silent fallback): uniform
 electric fields and static polarizabilities (both need the position
-operator), the analytic excited-state gradient (`--td-state`) and IR / Raman
-(molecular-only for now), and open-shell k-point sampling (Γ-point open
-shell works).
+operator).
+
+## Open shells on a k-point mesh
+
+`--uhf N` or `--multiplicity M` with `--kpoints` (Python `uhf=` with
+`kpoints=`, ASE `uhf=` with `kpts=`) runs the unrestricted SCF on the mesh. `N`
+counts the unpaired electrons of one primitive cell, and all cells of the mesh
+are parallel: an antiferromagnet needs a cell that holds its order. Each spin
+channel has its own Fermi level, and both spin densities carry the translations
+of the primitive cell. Energies, forces, stress and charges are those of the
+Born–von Kármán supercell at Γ in that symmetry.
+
+The single point, forces, stress, `--opt`, `--cell-opt`, `--hessian`, `--bands`
+and `--dos` run on the mesh. `--bands` and `--dos` report the alpha channel and
+then the beta channel, one state per band; a saved file holds the two tables one
+after the other, headed `# spin alpha` and `# spin beta`, and the Python report
+holds the second channel under `beta`. The response properties with their own
+torus (`--phonons`, `--dielectric-tensor`, `--dielectric-q`, `--born-charges`,
+`--elph` and the others) converge their open-shell reference on the mesh of that
+torus. D(q) of a gapped open shell is solved per q, for both spins at once; a
+smeared open shell folds the analytic Hessian of the supercell instead.
+
+Things to know before trusting a number:
+
+- A crystal with a partly filled d or f shell has several SCF solutions.
+  Ferromagnetic NiO on a 2×2×1 mesh first converges to a metal that fills the
+  beta e_g shell evenly, 0.018 Eh per cell above the insulating state. The
+  default run therefore restarts from a turned start on the supercell and keeps
+  a lower state. It cannot prove that no lower state exists. Two warnings
+  remain: one when the supercell holds a lower state whose order differs from
+  cell to cell, and one when a band is filled at some k points only at zero
+  temperature. `--etemp` is the remedy for a metal.
+- The derived properties that take `kpoints=` in Python (relaxation, equation
+  of state, elastic constants) run the supercell at Γ, not the mesh. An open
+  shell is not held to the translations of the primitive cell there, and can
+  settle in the state of the first warning.
+- The check costs SCF time; `--keep-degenerate-state` turns it off and says so.
+- The mesh is Γ-centred. Shifted meshes, which include the Monkhorst–Pack
+  meshes with even divisions, are not available, for closed shells either. The
+  ASE calculator refuses a `kpts` that is not three positive integers.
+- The supercell holds at most 254 unpaired electrons, which limits the mesh of a
+  strongly magnetic cell (50 cells at 5 per cell).
+- Third and fourth derivatives of an open shell run at Γ of an explicit
+  supercell only.
 
 ## The d/dk-DFPT field response: dielectric tensor, Born charges, polarization
 

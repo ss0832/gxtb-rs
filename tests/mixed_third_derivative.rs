@@ -12,7 +12,7 @@
 //!
 //! Also gated: the pure-nuclear routing (a request with no field slot must
 //! return the directional cubic force constants BIT for bit, because it is
-//! the same engine), and the typed refusals.
+//! the same engine), the open-shell values, and the errors of invalid input.
 
 use gxtb_rs::molecule::{Atom, Molecule};
 use gxtb_rs::response::apt::analytic_apt;
@@ -207,10 +207,9 @@ fn a_pure_nuclear_mixed_request_is_the_directional_cubic_bit_for_bit() {
     assert!(direct.max_abs() > 1.0e-3, "vacuous fixture");
 }
 
-/// GATE: the typed refusals name their stage, and the input errors are input
-/// errors.
+/// GATE: an empty request and an unknown pattern are input errors.
 #[test]
-fn mixed_third_derivative_refusals_name_their_stage() {
+fn invalid_mixed_requests_are_input_errors() {
     let calculator = calculator();
     let molecule = distorted_water();
     let scf = options();
@@ -233,37 +232,47 @@ fn mixed_third_derivative_refusals_name_their_stage() {
     )
     .expect_err("a pattern index outside the table");
     assert!(matches!(err, gxtb_rs::GxtbError::InvalidInput(_)), "{err}");
+}
 
-    // OPEN SHELL with a field slot: a typed deferral naming its stage, not a
-    // number and not a panic. The NUCLEAR triples of the same open shell ARE
-    // served, which is what makes this a slot restriction rather than a
-    // reference restriction.
-    let cation = Molecule::with_charge_and_multiplicity(molecule.atoms().to_vec(), 1, 2)
-        .expect("water cation");
-    let err = analytic_third_derivatives_along(
+/// `∂²μ/∂R_a∂R_b` of an open shell against extrapolated differences of the
+/// analytic APT, for equal and for different displacements. The differences
+/// leave an error of fourth order in the 2e-3 bohr step.
+#[test]
+fn the_open_shell_mixed_derivative_matches_the_difference_of_the_apt() {
+    let calculator = calculator();
+    let scf = options();
+    let cation = |step: f64| {
+        let moved = displaced(&distorted_water(), 4, step);
+        Molecule::with_charge_and_multiplicity(moved.atoms().to_vec(), 1, 2).expect("cation")
+    };
+    let nat = cation(0.0).len();
+    let patterns = vec![unit_pattern(nat, 4), unit_pattern(nat, 2)];
+    let triples: Vec<[Slot; 3]> = (0..2)
+        .flat_map(|a| (0..3).map(move |x| [Slot::Pattern(a), Slot::Pattern(0), Slot::Field(x)]))
+        .collect();
+    let mixed = analytic_third_derivatives_along(
         &calculator,
-        &cation,
+        &cation(0.0),
         &scf,
-        &options,
+        &AnalyticCubicOptions::default(),
         &patterns,
-        &[[Slot::Pattern(0), Slot::Pattern(0), Slot::Field(2)]],
+        &triples,
     )
-    .expect_err("an open shell with a field slot");
-    match &err {
-        gxtb_rs::GxtbError::NotImplemented { stage, .. } => assert!(
-            stage.contains("the open-shell frozen-kernel engine"),
-            "the open-shell mixed refusal must name its stage, got {stage:?}"
-        ),
-        other => panic!("expected a typed NotImplemented, got {other:?}"),
+    .expect("open-shell mixed derivatives");
+    assert!(mixed.converged && mixed.max_abs() > 1.0e-2);
+    let apt = |step: f64| analytic_apt(&calculator, &cation(step), &scf).expect("APT");
+    let h = 2.0e-3_f64;
+    let (p1, m1, p2, m2) = (apt(h), apt(-h), apt(2.0 * h), apt(-2.0 * h));
+    for (slot, value) in mixed.values.iter().enumerate() {
+        let (row, axis) = ([4usize, 2][slot / 3], slot % 3);
+        let central = |p: &[[f64; 3]], m: &[[f64; 3]], step: f64| {
+            (p[row][axis] - m[row][axis]) / (2.0 * step)
+        };
+        let numeric = (4.0 * central(&p1, &m1, h) - central(&p2, &m2, 2.0 * h)) / 3.0;
+        println!("{row} {axis}: {:+.9e} {numeric:+.9e}", -value);
+        assert!(
+            (-value - numeric).abs() < 1.0e-8,
+            "{row} {axis}: {value} {numeric}"
+        );
     }
-    let nuclear = analytic_third_derivatives_along(
-        &calculator,
-        &cation,
-        &scf,
-        &options,
-        &patterns,
-        &[[Slot::Pattern(0), Slot::Pattern(0), Slot::Pattern(0)]],
-    )
-    .expect("the open-shell NUCLEAR triple is served");
-    assert!(nuclear.values[0].is_finite());
 }

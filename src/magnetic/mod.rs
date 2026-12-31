@@ -28,16 +28,16 @@
 //! | [`full_phase`] | §8.1 | molecular GIAO conventions | Operator-valued overlap, band, ACP and AES integrals for restricted and collinear unrestricted SCF |
 //! | [`field`] | §8.1 | molecular GIAO conventions | landed — the static uniform external `B`: both London-phase evaluations, the declared `T^mag` model extension, the finite-`B` energy breakdown, and the driver option |
 //! | [`scf_complex`] | §8.2 (iii) | the imaginary response and magnetizability | landed — the `c64` Hermitian SCF the finite-`B` state converges in (restricted AND collinear-unrestricted), the London-phased exchange/ACP blocks, and the exchange's GEOMETRY adjoints (`∂E_x/∂S(B)`, `∂E_x/∂γ`, `∂E_x/∂κ`) |
-//! | [`gradient`] | §8.2 | the imaginary response and magnetizability | landed — `dE(B)/dR` for a pair-midpoint state, RESTRICTED and collinear OPEN-SHELL: the `∂θ/∂R` phase legs (per spin channel), `T^mag`'s pair-midpoint integral derivatives, the corrections that turn production's gradient at `P_eff` into the finite-`B` one, and the spin-Zeeman block's explicit and Pulay legs. `FullOperator` is refused by name |
+//! | [`gradient`] | §8.2 | the imaginary response and magnetizability | landed — `dE(B)/dR` under both London phase models, RESTRICTED and collinear OPEN-SHELL: the `∂θ/∂R` phase legs (per spin channel), `T^mag`'s pair-midpoint integral derivatives, the corrections that turn production's gradient at `P_eff` into the finite-`B` one, the spin-Zeeman block's explicit and Pulay legs, and the nuclear derivatives of the operator factors |
 //! | [`susceptibility`] | §8.2 | the imaginary response and magnetizability | landed — the anti-Hermitian sector, its exchange kernel, the static magnetizability `χ` analytic through the imaginary CPSCF for a CLOSED SHELL and, a COLLINEAR OPEN SHELL (solved per spin; the channels decouple in this sector; the spin-Zeeman block excluded), the finite-`B` complex-SCF oracle (restricted and UHF) that SELECTED the exchange sign, and the London MAGNETIC PROPERTY GRADIENT the GIAO ECD leg reuses. `∂χ/∂R` is refused by name |
-//! | [`periodic`] | §8.4–§8.6 | Periodic orbital magnetization and NMR | Projected orbital magnetization and direct and converse shielding of insulating references. Fully coupled uniform-field GZ-X susceptibility and direct shielding require the magnetic exchange response. |
-//! | [`commensurate`] | §8.8 | Magnetic supercell and commensurate orbital response | Magnetic Bloch bands and Hall manifold, frozen Peierls derivatives with optional Gaussian kinetic terms, and restricted fixed-basis self-consistent orbital SCC at magnetic Γ. A general magnetic momentum mesh needs the coupled complex exchange response. |
+//! | [`periodic`] | §8.4–§8.6 | Periodic orbital magnetization and uniform-field response | Projected orbital magnetization and converse shielding, and in the star-product form of the London phase the susceptibility, the fourth-order hypermagnetizability, the direct shielding, MCD and ECD of insulators. |
+//! | [`commensurate`] | §8.8 | Magnetic supercell and commensurate orbital response | Magnetic Bloch bands and Hall manifold, frozen Peierls derivatives with optional Gaussian kinetic terms, and the self-consistent field of the complete model on a magnetic momentum mesh at any commensurate flux. |
 //! | [`quadrature`] | §8.3 | NMR integral families; nuclear-moment perturbations | landed — the Becke-partitioned molecular grid (product sphere, fixed-partition reductions) for the integrals with no McMurchie–Davidson form: the two-centre DSO of `J_NN'` |
-//! | [`ecd`] | §8 follow-up | ECD rotatory strengths | landed — ECD rotatory strengths of the TD states in BOTH gauges from one GLOBAL gauge origin: `R^len = −(1/2c) d·ℓ`, `R^vel = +(1/2cω) w·ℓ`, the closed-form origin shift `ΔR^len = (1/2c) d·(e×w)` with `R^vel` origin invariant STRUCTURALLY, closed and open shell, a.u. plus 10⁻⁴⁰ esu²cm²; periodic input is a typed PBC orbital magnetization refusal |
+//! | [`ecd`] | §8 follow-up | ECD rotatory strengths | landed — ECD rotatory strengths of the TD states in BOTH gauges from one GLOBAL gauge origin: `R^len = −(1/2c) d·ℓ`, `R^vel = +(1/2cω) w·ℓ`, the closed-form origin shift `ΔR^len = (1/2c) d·(e×w)` with `R^vel` origin invariant STRUCTURALLY, closed and open shell, a.u. plus 10⁻⁴⁰ esu²cm²; a crystal has no gauge origin and uses [`ecd::td_ecd_giao`] |
 //! | [`synthetic_tb`] | §8.4–§8.6 | PBC orbital magnetization and the periodic susceptibility §8.6 step 1 — **PASSED** | the SYNTHETIC (`K = 0`, Peierls, orthogonal, point-orbital) certificate: the modern-theory `M` evaluator (Chern / gauge / isolated-cluster gates), the exact Hofstadter/Harper `E(φ = p/q)` with a two-level Richardson arbitration, and the covariant k-space star-product `χ` and `M`, which agree with it (χ 2.3e-9 / 6.3e-9, M 1.6e-14). **No g-xTB physics and no production path** — §8.6 step 2 (exchange kernel on a complex `P(T)`, design §12 (the primitive-cell Fock)) and 8.3 are not built, so nothing here lifts [`periodic`]'s refusals |
-//! | [`ecd::td_ecd_giao`] | §8 follow-up | London length-gauge ECD | Molecular spin-conserving RPA with pair-midpoint or operator-valued London phases for restricted and collinear references at zero field, integer occupation and no solvent. |
+//! | [`ecd::td_ecd_giao`] | §8 follow-up | London length-gauge ECD | Spin-conserving RPA and TDA with pair-midpoint or operator-valued London phases for restricted and collinear references at zero field, integer occupation and no solvent. A crystal uses the pair-midpoint phase. |
 //! | [`cotton_mouton`] | §13 | The Cotton-Mouton hypermagnetizability | REFUSED by name — the hypermagnetizability `η(B,B,F,F)`; theory §33 derives the two-imaginary-leg term table, and its mixed pair `U^{(BF)}` (the Cotton-Mouton mixed pair) IS built in `mixed_pair` |
-//! | [`mcd`] | §13 | Magnetic circular dichroism | Faraday A and B for molecular spin-conserving TDA and RPA. Ground-multiplet populations give Faraday C in the atomic ionic-core and molecular active-space CI models. |
+//! | [`mcd`] | §13 | Magnetic circular dichroism | Faraday A and B for spin-conserving TDA and RPA of molecules and periodic insulators. Ground-multiplet populations give Faraday C in the atomic ionic-core and molecular active-space CI models. |
 //!
 //! The one statement that binds the track together lives in
 //! [`giao::MagneticModel`]: g-xTB's `H0` is a parameterized two-centre form,
@@ -57,6 +57,7 @@ pub mod giao;
 pub mod gradient;
 pub mod hyperfine;
 pub mod hypermagnetizability;
+pub mod magnetizability_gradient;
 pub mod j_coupling;
 pub mod london;
 pub mod mcd;
@@ -66,6 +67,7 @@ pub mod nmr_spectrum;
 pub mod optical_activity;
 pub mod periodic;
 pub mod quadrature;
+pub mod restoring;
 pub mod roa;
 pub mod scf_complex;
 pub mod shielding;
@@ -77,13 +79,14 @@ pub use cd_spectrum::{
     CdAxis, CdBroadening, CdLineShape, ContinuousCdSpectrum, EcdGauge, broaden_cd, broaden_ecd,
 };
 pub use commensurate::{
-    AdmissibleFlux, CommensurateFlux, DEFAULT_FLUX_TOLERANCE, DEFAULT_MAX_DENOMINATOR,
-    FLUX_QUANTUM_AU, FluxRequest, MAG_PBC_STAGE, MagneticBands, MagneticCell, MagneticGammaScf,
-    MagneticGammaUnrestrictedScf, MagneticManifold, MagneticSupercell,
-    SUPERCELL_HERMITICITY_TOLERANCE, crystal_magnetic_cell, field_from_flux,
-    flux_per_cell_quanta, general_three_dimensional_field, magnetic_bands, nearest_admissible,
-    periodic_magnetic_gamma_scf, periodic_magnetic_gamma_unrestricted_scf, periodic_magnetic_scf,
-    quantize_flux,
+    AdmissibleFlux, CommensurateField, CommensurateFlux, DEFAULT_FLUX_TOLERANCE,
+    DEFAULT_MAX_DENOMINATOR, FLUX_QUANTUM_AU, FluxOrientation, FluxRequest, MAG_PBC_STAGE,
+    MagneticBands, MagneticCell, MagneticFluxRequest, MagneticGammaScf,
+    MagneticGammaUnrestrictedScf, MagneticManifold, MagneticMeshOptions, MagneticMeshScf,
+    MagneticMeshSolution, MagneticSupercell, SUPERCELL_HERMITICITY_TOLERANCE,
+    crystal_magnetic_cell, field_from_flux, flux_per_cell_quanta, magnetic_bands,
+    nearest_admissible, periodic_magnetic_gamma_scf, periodic_magnetic_gamma_unrestricted_scf,
+    periodic_magnetic_scf, quantize_flux,
 };
 pub use cotton_mouton::{
     CottonMouton, CottonMoutonConstant, ETA_AU_TO_CM3_PER_GAUSS2, MOLAR_COTTON_MOUTON_PREFACTOR,
@@ -102,7 +105,7 @@ pub use ecd::{
 pub use field::{
     BOHR_MAGNETON_AU, ELECTRON_G_FACTOR, LondonPhase, LondonPhaseModel, MagneticExchangeSeeds,
     MagneticFieldBreakdown, MagneticFieldOptions, MagneticFieldRequest, MagneticFieldScf,
-    MagneticGeometrySeeds, MagneticSpinChannels, MagneticSpinSeeds, TESLA_PER_ATOMIC_UNIT,
+    MagneticGeometrySeeds, MagneticOperatorSeeds, MagneticSpinChannels, MagneticSpinSeeds, TESLA_PER_ATOMIC_UNIT,
     TmagBlocks, density_second_moments, induced_angular_momentum, magnetic_energy_and_fock,
     magnetic_field_scf, magnetic_geometry_seeds, magnetic_unrestricted_geometry_seeds,
     spin_zeeman_operator, spin_zeeman_shift, tmag_blocks,
@@ -126,6 +129,10 @@ pub use hyperfine::{
     dipolar_prefactor_mhz, hyperfine_couplings, hyperfine_couplings_from_state, spin_density_at_nuclei,
     spin_density_at_nuclei_from_orbital_sets,
 };
+pub use magnetizability_gradient::{
+    MagnetizabilityGradient, magnetizability_geometry_gradient,
+    magnetizability_geometry_gradient_with_config,
+};
 pub use hypermagnetizability::{
     Hypermagnetizability, MagneticFourthTensor, fourth_directional, hypermagnetizability,
     hypermagnetizability_with_config,
@@ -139,9 +146,10 @@ pub use mcd::{
 pub use nmr_spectrum::{NmrSpectrum, NmrSpectrumOptions, broaden_nmr};
 pub use optical_activity::{OpticalActivity, OpticalActivityAtFrequency, optical_activity};
 pub use periodic::{
-    ConverseNmr, GzxStage, OrbitalMagnetization, OrbitalMagnetizationRoute, PeriodicSusceptibility,
+    ConverseNmr, OrbitalMagnetization, OrbitalMagnetizationRoute, PeriodicSusceptibility,
     orbital_angular_momentum_trace, orbital_magnetization,
 };
+pub use restoring::{add_restoring_magnetizability, add_restoring_shieldings};
 pub use roa::{
     RamanOpticalActivity, RoaMode, RoaTensorDerivatives, raman_optical_activity,
     roa_tensor_derivatives,
@@ -159,8 +167,8 @@ pub use susceptibility::{
     CM3_PER_MOL_PER_AU, ExchangeAntisym, Magnetizability, MagnetizabilityReference,
     SpinChannelReference, antisymmetric_exchange_kernel, antisymmetric_exchange_kernel_raw,
     antisymmetry_defect, finite_field_susceptibility_oracle, hydrogen_langevin_susceptibility,
-    imaginary_sector_exchange_kernel, magnetizability, magnetizability_geometry_gradient,
-    magnetizability_unrestricted_channels, magnetizability_with_config,
+    imaginary_sector_exchange_kernel, magnetizability, magnetizability_unrestricted_channels,
+    magnetizability_with_config,
 };
 pub use synthetic_tb::{
     FoldedBlocks, HarperEnergy, HofstadterMagnetizability, OccupiedGauge, PeierlsBond,

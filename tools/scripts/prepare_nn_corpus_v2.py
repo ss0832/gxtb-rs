@@ -83,12 +83,20 @@ def parse_reaction(line):
 
 # --- structures ---------------------------------------------------------------------------
 
-def covalent_radii():
-    from ase.data import covalent_radii as radii, atomic_numbers
-    return radii, atomic_numbers
-
-
-RADII, NUMBERS = covalent_radii()
+# Covalent radii of Cordero et al., Dalton Trans. 2832 (2008), doi:10.1039/b801115j,
+# in angstrom (carbon sp3; the low-spin values of Mn, Fe and Co): the table
+# `ase.data.covalent_radii` carries. Written out so that the script needs numpy only.
+SYMBOLS = ("X H He Li Be B C N O F Ne Na Mg Al Si P S Cl Ar K Ca Sc Ti V Cr Mn Fe Co Ni Cu Zn Ga Ge As Se Br Kr "
+           "Rb Sr Y Zr Nb Mo Tc Ru Rh Pd Ag Cd In Sn Sb Te I Xe Cs Ba La Ce Pr Nd Pm Sm Eu Gd Tb Dy Ho Er Tm Yb Lu "
+           "Hf Ta W Re Os Ir Pt Au Hg Tl Pb Bi Po At Rn Fr Ra Ac Th Pa U Np Pu Am Cm").split()
+RADII = [0.2, 0.31, 0.28, 1.28, 0.96, 0.84, 0.76, 0.71, 0.66, 0.57, 0.58, 1.66, 1.41, 1.21, 1.11, 1.07, 1.05, 1.02,
+         1.06, 2.03, 1.76, 1.70, 1.60, 1.53, 1.39, 1.39, 1.32, 1.26, 1.24, 1.32, 1.22, 1.22, 1.20, 1.19, 1.20, 1.20,
+         1.16, 2.20, 1.95, 1.90, 1.75, 1.64, 1.54, 1.47, 1.46, 1.42, 1.39, 1.45, 1.44, 1.42, 1.39, 1.39, 1.38, 1.39,
+         1.40, 2.44, 2.15, 2.07, 2.04, 2.03, 2.01, 1.99, 1.98, 1.98, 1.96, 1.94, 1.92, 1.92, 1.89, 1.90, 1.87, 1.87,
+         1.75, 1.70, 1.62, 1.51, 1.44, 1.41, 1.36, 1.36, 1.32, 1.45, 1.46, 1.48, 1.40, 1.50, 1.50, 2.60, 2.21, 2.15,
+         2.06, 2.00, 1.96, 1.90, 1.87, 1.80, 1.69]
+NUMBERS = {symbol: z for z, symbol in enumerate(SYMBOLS)}
+assert len(RADII) == len(SYMBOLS)
 
 
 class Structure:
@@ -262,31 +270,22 @@ def stratified(units, subset_of, size_of):
     return assignment
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--raw", required=True, type=pathlib.Path)
-    parser.add_argument("--output", required=True, type=pathlib.Path)
-    parser.add_argument("--max-atoms", type=int, default=40)
-    parser.add_argument("--rmd17-split", default="01")
-    args = parser.parse_args()
-    raw, root = args.raw.resolve(), args.output.resolve()
-    root.mkdir(parents=True, exist_ok=True)
-    sources, exclusions, reactions, structures = [], [], [], {}
+def reaction_corpus(raw, max_atoms, raw_bytes, exclusions):
+    """Every reaction with its structures, split and group (no file is written).
 
-    def raw_bytes(relative):
-        data = (raw / relative).read_bytes()
-        sources.append(dict(path=str(raw / relative), bytes=len(data), sha256=digest(data)))
-        return data
-
+    `tools/scripts/prepare_nn_corpus_v3.py` imports this, so that its held-out
+    reactions are the ones of this corpus.
+    """
+    reactions, structures = [], {}
     # GMTKN55, MOR41, W4-17 --------------------------------------------------------------------
     raw_bytes("gmtkn55.tar.gz")
     gmtkn = tar_files(raw / "gmtkn55.tar.gz", "GMTKN55")
     gmtkn_like(gmtkn, f"GMTKN55:{GMTKN}", "GMTKN55", "struc.xyz", None,
-               structures, reactions, exclusions, args.max_atoms)
+               structures, reactions, exclusions, max_atoms)
     raw_bytes("mor41.tar.gz")
     mor41 = tar_files(raw / "mor41.tar.gz", MOR41_TOP)
     gmtkn_like(mor41, "MOR41", "MOR41", "mol.xyz", "DLPNO-CCSD(T)/CBS (MOR41 .res)",
-               structures, reactions, exclusions, args.max_atoms)
+               structures, reactions, exclusions, max_atoms)
     for r in reactions:
         if r["dataset"] == "MOR41":
             r["subset"] = "MOR41"
@@ -354,6 +353,50 @@ def main():
         r["split"] = assignment[group_of[r["id"]]]
         r["group"] = group_of[r["id"]]
 
+    return reactions, structures, members_of
+
+
+def read_frames(path):
+    """The frames of an extended-XYZ file with an `energy=` tag and force columns:
+    `(symbols, coordinates, energy, forces)` in the file's own units."""
+    lines = path.read_text().splitlines()
+    cursor = 0
+    while cursor < len(lines):
+        if not lines[cursor].strip():
+            cursor += 1
+            continue
+        nat, comment = int(lines[cursor]), lines[cursor + 1]
+        properties = re.search(r"Properties=(\S+)", comment)
+        fields, column = {}, 0
+        for name, _, width in zip(*[iter(properties[1].split(":"))] * 3):
+            fields[name] = (column, column + int(width))
+            column += int(width)
+        rows = [line.split() for line in lines[cursor + 2:cursor + 2 + nat]]
+        force = next(k for k in ("forces", "force") if k in fields)
+        block = lambda name: np.array([[float(v) for v in row[slice(*fields[name])]] for row in rows])
+        energy = float(re.search(r"(?:^|\s)energy=(\S+)", comment)[1])
+        yield [row[fields["species"][0]] for row in rows], block("pos"), energy, block(force)
+        cursor += 2 + nat
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--raw", required=True, type=pathlib.Path)
+    parser.add_argument("--output", required=True, type=pathlib.Path)
+    parser.add_argument("--max-atoms", type=int, default=40)
+    parser.add_argument("--rmd17-split", default="01")
+    args = parser.parse_args()
+    raw, root = args.raw.resolve(), args.output.resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    sources, exclusions = [], []
+
+    def raw_bytes(relative):
+        data = (raw / relative).read_bytes()
+        sources.append(dict(path=str(raw / relative), bytes=len(data), sha256=digest(data)))
+        return data
+
+    reactions, structures, members_of = reaction_corpus(raw, args.max_atoms, raw_bytes, exclusions)
+
     # write the reaction datasets ------------------------------------------------------------------
     for split in SPLITS:
         for kind, datasets in (("reactions", ("GMTKN55", "MOR41", "W4-17")), ("noncovalent", ("psi4",))):
@@ -381,7 +424,6 @@ def main():
             (folder / "manifest.toml").write_text("\n".join(manifest) + "\n")
 
     # force frames: BOTNet and rMD17 ethanol -------------------------------------------------------
-    import ase.io
     botnet_files = {
         "dataset_ethanol/train.xyz": False, "dataset_ethanol/train_eth_meth.xyz": False,
         "dataset_acac/train_300K.xyz": False, "dataset_acac/train_600K.xyz": False,
@@ -392,27 +434,31 @@ def main():
     frames = []  # dict(source, index, symbols, coords (A), energy (Eh), forces (Eh/bohr), test, method)
     for name, published_test in botnet_files.items():
         raw_bytes(f"botnet/{name}")
-        for index, atoms in enumerate(ase.io.iread(raw / "botnet" / name)):
+        for index, (symbols, coords, energy, forces) in enumerate(read_frames(raw / "botnet" / name)):
             frames.append(dict(source=f"BOTNet:{name}", subset=f"BOTNet:{name}", index=index,
-                               symbols=atoms.get_chemical_symbols(), coords=atoms.positions.copy(),
-                               energy=atoms.get_potential_energy() / HARTREE_EV,
-                               forces=atoms.get_forces() * BOHR / HARTREE_EV, test=published_test,
+                               symbols=symbols, coords=coords,
+                               energy=energy / HARTREE_EV,
+                               forces=forces * BOHR / HARTREE_EV, test=published_test,
                                method=("PBE-D3/def2-SVP; ORCA VeryTightSCF" if "acac" in name else
                                        "PBE/def2-SVP (rMD17)" if "ethanol" in name else "see BOTNet (3BPA)")))
-    raw_bytes("rmd17/rmd17_ethanol.npz")
-    raw_bytes("rmd17/splits.zip")
-    data = np.load(raw / "rmd17" / "rmd17_ethanol.npz")
-    symbols = [ase.data.chemical_symbols[int(z)] for z in data["nuclear_charges"]]
-    with zipfile.ZipFile(raw / "rmd17" / "splits.zip") as archive:
-        index_sets = {kind: [int(float(v)) for v in archive.read(f"splits/index_{kind}_{args.rmd17_split}.csv")
-                             .decode().split()] for kind in ("train", "test")}
-    for kind, indices in index_sets.items():
-        for index in indices:
-            frames.append(dict(source=f"rMD17:ethanol:{kind}_{args.rmd17_split}", subset=f"rMD17:ethanol:{kind}",
-                               index=index, symbols=symbols, coords=data["coords"][index].copy(),
-                               energy=float(data["energies"][index]) / HARTREE_KCAL,
-                               forces=data["forces"][index] * BOHR / HARTREE_KCAL, test=(kind == "test"),
-                               method="PBE/def2-SVP (rMD17; ORCA)"))
+    # rMD17 lives on figshare; a machine that cannot reach it builds the rest.
+    if (raw / "rmd17" / "rmd17_ethanol.npz").exists():
+        raw_bytes("rmd17/rmd17_ethanol.npz")
+        raw_bytes("rmd17/splits.zip")
+        data = np.load(raw / "rmd17" / "rmd17_ethanol.npz")
+        symbols = [SYMBOLS[int(z)] for z in data["nuclear_charges"]]
+        with zipfile.ZipFile(raw / "rmd17" / "splits.zip") as archive:
+            index_sets = {kind: [int(float(v)) for v in archive.read(f"splits/index_{kind}_{args.rmd17_split}.csv")
+                                 .decode().split()] for kind in ("train", "test")}
+        for kind, indices in index_sets.items():
+            for index in indices:
+                frames.append(dict(source=f"rMD17:ethanol:{kind}_{args.rmd17_split}", subset=f"rMD17:ethanol:{kind}",
+                                   index=index, symbols=symbols, coords=data["coords"][index].copy(),
+                                   energy=float(data["energies"][index]) / HARTREE_KCAL,
+                                   forces=data["forces"][index] * BOHR / HARTREE_KCAL, test=(kind == "test"),
+                                   method="PBE/def2-SVP (rMD17; ORCA)"))
+    else:
+        exclusions.append(dict(source="rMD17", reason="raw files absent"))
     # Dedupe (1e-5 A), published tests first; then the per-file stratified frame split.
     seen, kept = {}, []
     for frame in sorted(frames, key=lambda f: (not f["test"], f["source"], f["index"])):

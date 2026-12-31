@@ -302,13 +302,24 @@ def test_full_cpcmx_electro_optics_public_surfaces(
         atol=5.1e-7,
         rtol=0,
     )
-    with (
-        pytest.warns(UserWarning, match=r"^cpcmx: PROVISIONAL PARAMETERS"),
-        pytest.raises(
-            NotImplementedError, match="additive restoring free energy on the conductor density"
-        ),
-    ):
-        native_call(numbers, positions, **scf, cpcmx="water", cpcmx_mode="post-scf", **dynamic)
+    # The restoring part of the post-SCF tensor changes little between zero
+    # frequency, where it is a field derivative of the energy, and 0.035 Eh.
+    def restoring_part(omega):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            post, base = (
+                native_call(numbers, positions, **scf, process=process, omega=omega, **model)
+                for model in (
+                    {"cpcmx": "water", "cpcmx_mode": "post-scf"},
+                    {"cpcmx": "eps:1e30", "cpcmx_mode": "electrostatic"},
+                )
+            )
+        assert post["converged"]
+        return np.asarray(post["tensor"]) - base["tensor"]
+
+    driven, static = restoring_part(0.035), restoring_part(0.0)
+    assert np.max(np.abs(static)) > 1e-3
+    assert np.max(np.abs(driven - static)) < 0.2 * np.max(np.abs(static))
 
 
 @pytest.mark.parametrize(("central", "spin"), [(8, 0), (7, 1)])

@@ -54,7 +54,7 @@ impl FockAccelerator for AdiisCdiis {
             && self.reset_factor > 1.0
             && error > self.reset_factor * previous
         {
-            // Residual blow-up: the subspace is poisoned — restart from the
+            // Residual blow-up: the subspace is no longer usable — restart from the
             // current point (ADIIS phase re-entered automatically since the
             // error is large).
             self.adiis.reset();

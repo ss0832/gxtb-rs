@@ -80,7 +80,7 @@ impl ZetaSource {
         match self {
             Self::Supplied { provenance } => format!(
                 "zeta SUPPLIED BY THE CALLER (g-xTB carries no spin-orbit parameter, and this \
-                 project does not fabricate one). Caller's provenance: {provenance}"
+                 project does not supply one). Caller's provenance: {provenance}"
             ),
             Self::UnscreenedHydrogenic => {
                 "zeta from the UNSCREENED HYDROGENIC model, selected by name: \
@@ -179,7 +179,7 @@ impl SpinOrbitParameters {
                                 "a spin-orbit constant for element Z = {z}, l = {l}. The \
                                  supplied table has no entry for it, and this project does \
                                  not invent one: g-xTB carries no spin-orbit parameter, and \
-                                 a fabricated zeta would put an unattributable number under \
+                                 a made-up zeta would put an unattributable number under \
                                  every splitting derived from it. Add the entry with its \
                                  provenance, or select ZetaModel::UnscreenedHydrogenic \
                                  deliberately and read its limitation. This is a PER-ELEMENT \

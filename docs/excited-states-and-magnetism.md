@@ -13,7 +13,7 @@ Contents:
 Two related methods built on one restricted open-shell (ROKS) reference of the
 g-xTB Hamiltonian:
 
-- **RO-g-xTB** — the ROKS ground state of an open-shell molecule: one set of
+- **RO-g-xTB** — the ROKS ground state of an open-shell molecule or cell: one set of
   spatial orbitals shared by both spins, with its analytic gradient and
   Hessian. Use it when you want a spin-pure open-shell reference
   (`⟨S²⟩ = S(S+1)` exactly) instead of the default spin-unrestricted (UHF)
@@ -65,9 +65,10 @@ and gates are design §10b (`docs/design.md`). Both methods are
   mixed-reference construction does not exist there. Other multiplicities
   would need a different method (a spin-complete or spin-adapted spin flip),
   not this one.
-- Molecules. The ROKS reference also runs on a Γ-point cell (the gradient and
-  Hessian are molecular). Everything else that is out of scope is refused by
-  name before or during the run (see [Scope](#scope)).
+- Molecules and cells. RO-g-xTB runs on a Γ-centered k mesh and gives its
+  energy, gradient, stress and Hessian per primitive cell. MRSF runs on a
+  cell at Γ, so use a supercell for a denser sampling. Everything out of
+  scope is refused by name (see [Scope](#scope)).
 
 State labels are 0-based within their channel: `S0` is the lowest singlet,
 `S1` the next; `T0` the lowest triplet-channel root, `T1` the next.
@@ -84,6 +85,11 @@ gxtb-rs roks ch2.xyz --multiplicity 3
 gxtb-rs roks ch2.xyz --multiplicity 3 --roks-hessian
 # ... geometry optimization on the ROKS surface
 gxtb-rs roks ch2.xyz --multiplicity 3 --opt --opt-output ch2_roks.xyz
+# ... in a field, or in a solvent
+gxtb-rs roks ch2.xyz --multiplicity 3 --efield 0,0,0.002 --roks-hessian
+gxtb-rs roks ch2.xyz --multiplicity 3 --alpb water --roks-hessian
+# ... a cell (lattice from the extended XYZ) on a 2x1x1 mesh, with its stress
+gxtb-rs roks radical_cell.xyz --multiplicity 2 --kpoints 2 1 1 --roks-stress
 
 # MRSF-g-xTB: four singlet and four triplet roots from the ROKS triplet
 gxtb-rs mrsf ethylene.xyz --multiplicity 3 --mrsf 4
@@ -97,9 +103,10 @@ gxtb-rs mrsf ethylene.xyz --multiplicity 3 --mrsf 4 --mrsf-kernel exchange --mrs
 
 | flag | meaning |
 |---|---|
-| `--roks` | the ROKS reference; on a molecule also its analytic gradient |
-| `--roks-hessian` | also the analytic ROKS Hessian and projected frequencies (needs `--roks`) |
-| `--opt --roks` | L-BFGS optimization on the ROKS energy with the ROKS gradient |
+| `--roks` | the ROKS reference and its analytic gradient |
+| `--roks-hessian` | also the analytic ROKS Hessian and projected frequencies (needs `--roks`); a molecule adds the dipole moment, the static polarizability, the atomic polar tensors and the IR intensities |
+| `--roks-stress` | also the analytic stress of a cell (needs `--roks`) |
+| `--opt --roks` | L-BFGS optimization of a molecule on the ROKS energy with the ROKS gradient |
 | `--mrsf N` | MRSF-TDA, `N` roots per channel (singlet and triplet) |
 | `--mrsf-state L` | the analytic gradient of state `L` (`S0`, `S1`, ..., `T0`, ...) |
 | `--mrsf-hessian L` | the analytic Hessian of state `L` and its projected frequencies |
@@ -173,6 +180,12 @@ ro["energy"], ro["gradient"], ro["energy_electronic"], ro["uhf_energy_electronic
 # ... and the analytic Hessian (Hartree/bohr^2, as computed, not symmetrized)
 ro = gxtb_native.roks(numbers, positions, uhf=2, hessian=True)
 ro["hessian"]["hessian"], ro["hessian"]["asymmetry"]
+# the same response gives the electric properties and the IR spectrum
+ro["dipole"], ro["polarizability"], ro["frequencies_cm"], ro["ir_intensities"]
+# a cell (bohr rows) on a k mesh: energy, gradient and stress per primitive cell
+cell = np.diag([8.0, 14.0, 14.0])
+ro = gxtb_native.roks(numbers, positions, uhf=2, cell=cell, kpoints=[2, 1, 1], stress=True)
+ro["energy"], ro["stress"], ro["translation_residual"]
 
 # MRSF-g-xTB: 4 roots per channel. uhf=0 (the default) is the singlet
 # input, uhf=2 the triplet; both run on the ROKS triplet, same states
@@ -188,12 +201,15 @@ ms["hessian"]["hessian"]                      # (3N, 3N) Hartree/bohr^2
 ```
 
 `roks` keywords: `charge`, `uhf` (unpaired electrons, default 2), `params`,
-`tolerance` (the orbital-gradient threshold, default 1e-9), `hessian`, the
-`scf_*` / `mixer` / `etemp` overrides and `solvent` / `solvent_params`.
+`tolerance` (the orbital-gradient threshold, default 1e-9), `hessian`,
+`stress`, `cell` / `pbc` / `kpoints`, `efield`, the `scf_*` / `mixer` /
+`etemp` overrides, `solvent` / `solvent_params`, `cpcmx` / `cpcmx_mode`,
+`nn_model` and `masses` (amu, for the modes).
 `mrsf` keywords: `charge`, `uhf` (0: a singlet input, the default; 2: the
 triplet), `params`, `n_states` (default 3), `kernel`,
 `coupling`, `gradient_state`, `hessian_state`, `tolerance` (Davidson
-residual). Every returned key is listed in
+residual), `cell` / `pbc`, `efield`, the `scf_*` / `mixer` overrides,
+`solvent` / `solvent_params` and `cpcmx` / `cpcmx_mode`. Every returned key is listed in
 [reference/python.md](reference.md#py-roks) and
 [#mrsf](reference.md#py-mrsf).
 
@@ -211,17 +227,22 @@ atoms = Atoms("CH2", positions=[[0, 0, 0], [0, 0.9953, 0.4128], [0, -0.9953, 0.4
 atoms.calc = GxTB(uhf=2, roks=True)
 BFGS(atoms).run(fmax=0.01)
 
-# The dict-returning getters (native atomic units, like gxtb_native)
+# The dict-returning getters (eV and angstrom; `ase_units` names each unit)
 calc = GxTB(uhf=2)
 calc.get_roks(atoms, hessian=True)
 calc.get_mrsf(atoms, n_states=4, gradient_state="S1", hessian_state="S0")
 ```
 
-`GxTB(roks=True)` produces `energy`, `free_energy` and `forces` only (no
-charges or dipole on that surface) and refuses `efield`, `excited_state`,
-`nn_model`, `cpcmx` and periodic cells. `get_mrsf` takes `uhf=0` (a singlet,
-closed shell) or `uhf=2` (the triplet), refuses any other `uhf`, and refuses
-a configured solvent, CPCM-X, NN model, `etemp` or `unrestricted`. There is no
+`GxTB(roks=True)` produces `energy`, `free_energy` and `forces`, the dipole
+moment and the polarizability of a molecule, and the stress of a cell on
+`kpts`. A molecule accepts `efield`, `solvent`, `cpcmx` and `nn_model`.
+`get_hessian()`, `get_frequencies()` and the IR part of
+`get_vibrational_spectra()` follow the same surface, and the frequencies use
+the masses set on the `Atoms` object. Charges are not produced, and
+`excited_state` is refused. `get_mrsf` takes `uhf=0` (a singlet, closed
+shell) or `uhf=2` (the triplet) and refuses any other `uhf`. It uses the
+calculator's `efield`, `solvent` and `cpcmx`, runs a periodic `Atoms` at Γ,
+and refuses an NN model, `etemp`, `unrestricted` and a k grid. There is no
 ASE calculator mode that puts forces on an MRSF state in v0.4.0: use
 `get_mrsf(..., gradient_state=...)` in your own loop.
 
@@ -275,22 +296,32 @@ branching_plane_fit}`) are test tooling in v0.4.0, used by the validation.
 
 ### Scope
 
-| | ROKS reference | ROKS gradient | ROKS Hessian | MRSF states | MRSF gradient / Hessian |
-|---|---|---|---|---|---|
-| molecule | yes | yes | yes | yes | yes |
-| Γ-point cell | yes | refused | refused | refused | refused |
-| k points, divide and conquer | refused | refused | refused | refused | refused |
-| `--etemp` (kT > 0) | restricted Mermin | yes | refused | refused | refused |
-| ALPB solvent | yes | yes | refused | yes | refused |
-| CPCM-X | yes | refused | refused | yes | refused |
-| NN shifts | yes | yes | refused | yes | refused |
-| applied E / B field | refused | refused | refused | refused | refused |
-| multiplicity | any open shell | any | any | singlet or triplet input | singlet or triplet input |
-| near-degenerate target root (< 1e-6 Eh) | — | — | — | computed | Hessian refused (warned < 1e-3 Eh) |
+| | ROKS energy | ROKS gradient | ROKS stress | ROKS Hessian | MRSF states | MRSF gradient / Hessian |
+|---|---|---|---|---|---|---|
+| molecule | yes | yes | — | yes | yes | yes |
+| Γ-point cell | yes | yes | yes | yes | yes | yes |
+| k mesh | yes | yes | yes | yes, cell-periodic displacements | refused | refused |
+| `--etemp` (kT > 0) | restricted Mermin | yes | yes | yes | refused | refused |
+| applied electric field | yes | yes | — | yes | yes | yes |
+| ALPB solvent | yes | yes | — | yes | yes | yes |
+| CPCM-X `scf`, `electrostatic` | yes | yes | — | yes | yes | yes |
+| CPCM-X `post-scf` | yes | yes | — | refused | yes | gradient only |
+| NN model | yes | yes, molecules | refused | refused | refused in Python and ASE | refused in Python and ASE |
+| divide and conquer, magnetic field | refused | refused | refused | refused | refused | refused |
+| multiplicity | any open shell | any | any | any | singlet or triplet input | singlet or triplet input |
+| near-degenerate target root (< 1e-6 Eh) | — | — | — | — | computed | Hessian refused (warned < 1e-3 Eh) |
 
-`--opt --roks` under an NN model is refused (the NN force chain is wired for
-the UHF/RHF gradient). The non-TDA MRSF (MRSF-TD) is planned for the next
-version.
+The refusals have these reasons:
+
+- **MRSF at kT > 0:** the spin-flip space needs integer closed, open and
+  virtual orbitals.
+- **NN Hessian and stress:** they need the second position derivative and the
+  strain derivative of the network.
+- **Magnetic field:** the London orbitals are complex, and both methods use
+  real shared orbitals.
+
+`--opt --roks` optimizes molecules, also under an NN model, whose shifts the
+gradient follows. The non-TDA MRSF (MRSF-TD) is planned for a later version.
 
 ### What to trust
 
@@ -322,11 +353,19 @@ version.
     UHF it started from is not the lowest UHF solution (seen on TiO). Check
     that UHF with the stability analysis (`gxtb-rs --stab`; `--stab-follow` descends to the
     stable solution; `gxtb_native.stability`) before trusting either number.
-- **Known open issue in this version:** the smeared ROKS (`kT > 0`) can stall
-  at an orbital gradient of 1e-10 .. 1e-9. The surfaces converge the ROKS to
-  1e-9, which most geometries meet; a run that does not reports the
-  reference as not converged and refuses the gradient rather than returning
-  it. The integer (`kT = 0`) ROKS is not affected.
+- **Convergence.** ROKS starts from the UHF densities, moves with the
+  Guest–Saunders Fock and finishes with a trust-region Newton method. At a
+  finite temperature the Newton step solves for orbital rotations and
+  occupation changes together, in the metric of the Fermi distribution. An
+  unconverged UHF start is accepted and reported (`uhf_converged`). A
+  smeared reference can have two minima a few 1e-8 Eh apart. A displacement
+  or a field can then change between them, which shows as a small step in
+  finite differences.
+- **The new derivatives** are tested in `tests/restricted_open_scope.rs`
+  against differences of the quantity below them. The largest errors were
+  5e-11 Eh/bohr for the molecular gradients in a field, in ALPB, in CPCM-X
+  and at kT = 0.02 Eh, 2e-9 Eh/bohr on a `[2, 1, 1]` mesh, 5e-10 Eh/bohr²
+  for the integer Hessians and 2e-8 Eh/bohr² for the thermal one.
 - **Resolved during validation (CHANGELOG):** a displaced SiH2 ROKS whose
   SOSCF found no energy-lowering step now falls back to Guest–Saunders; the
   ALPB gradient's apparent 1e-8 error was the finite-difference reference
@@ -391,6 +430,8 @@ declared molecular Hamiltonians; absolute accuracy remains experimental.
 | Quantity | Width or tensor unit | Entry points |
 |---|---|---|
 | [Hypermagnetizability](#hypermagnetizability) | Eh / Gaussian magnetic atomic unit^4 | `--hypermagnetizability`, native/ASE hypermagnetizability |
+| Nuclear derivative of the magnetizability | Gaussian magnetic a.u. per bohr | `--magnetizability-gradient`, native `magnetizability_gradient`, ASE `get_magnetizability_gradient` |
+| [Crystals in a uniform field](#crystals-in-a-uniform-field) | per primitive cell | the shared entry points with `--kpoints`, `cell=` and `kpoints=`, or ASE `kpts` |
 | [VCD and continuous ECD](#circular-dichroism) | FWHM in cm^-1 for VCD, eV for ECD | `--vcd-spectrum`, `--ecd-spectrum`, native/ASE spectrum calls |
 | [NMR spectra](#nmr-spectra) | Lorentzian FWHM in ppm | `--nmr-fwhm` (`--nmr-broadening` alias), native/ASE NMR spectrum calls |
 
@@ -406,7 +447,7 @@ signatures are in [the reference](interfaces.md#api-reference-every-feature-on-a
 
 ### Hypermagnetizability
 
-The molecular orbital tensor implemented here is
+The orbital tensor implemented here is
 
 \[
 X_{abcd}=-\left.\frac{\partial^4 E}
@@ -532,9 +573,10 @@ second-order magnetizability, maximum response residual, directional
 reconstruction residual, solve count, model, reference, convergence status,
 route and warnings. Python and ASE preserve the native magnetic units.
 
-The reference must be a converged, zero-magnetic-field molecular SCF with
-integer occupations. PBC is deferred as periodic hypermagnetizability: it needs a fourth-order
-covariant magnetic Bloch response. Finite-temperature occupation response
+The reference must be a converged, zero-magnetic-field SCF with integer
+occupations. A periodic insulator uses the route of
+[crystals in a uniform field](#crystals-in-a-uniform-field) and reports the
+tensor per primitive cell. Finite-temperature occupation response
 remains the existing metallic DFPT deferral. Nonvariational onsite settings and the
 diagnostic `DIAG_UHF_OFX_TOTAL` exchange functional are rejected explicitly.
 Finite-field SCF is used only in independent validation tests.
@@ -564,6 +606,107 @@ ASE and CLI tests. The Python magnetic tensors match the raw extension
 exactly for both model choices on closed-shell and doublet fixtures. This
 targeted result does not replace the full-suite issues recorded in
 [known issues](guide.md#known-numerical-test-failures).
+
+<a id="crystals-in-a-uniform-field"></a>
+
+### Crystals in a uniform field
+
+`--magnetizability`, `--magnetizability-gradient`, `--hypermagnetizability`,
+`--nmr-shielding`, `--mcd` and `--td-ecd-giao`, their Python functions with `cell=` and `kpoints=`, and the ASE getters on a
+periodic `Atoms` object accept an insulating crystal. The results are per
+primitive cell on the SCF mesh. The commensurate magnetic SCF of
+[response diagnostics](response-diagnostics.md) uses the same Hamiltonian at
+a finite field.
+
+#### Representation
+
+With pair-midpoint London phases every one-electron operator is
+$O_{\mu\nu}=e^{i\theta_{\mu\nu}}\tilde O_{\mu\nu}$, where
+$\theta_{\mu\nu}=\mathbf B\cdot(\mathbf R_\mu\times\mathbf R_\nu)/2c$ and
+$\tilde O$ repeats with the lattice at any field. The phases combine to
+
+\[
+(\tilde A\star\tilde C)_{\mu\nu}=\sum_\lambda \tilde A_{\mu\lambda}\tilde C_{\lambda\nu}
+\exp\!\left[\frac{i}{2c}\mathbf B\cdot(\mathbf d_{\mu\lambda}\times\mathbf d_{\lambda\nu})\right],
+\]
+
+which contains bond vectors only. No position operator and no gauge origin
+appear. The product is associative and its trace is the ordinary trace, so
+each step of a molecular derivation keeps its form with matrix products
+replaced by $\star$. The phase is expanded in powers of the field.
+
+- **Susceptibility and fourth response.** The idempotency condition
+  $P\star S\star P=fP$ fixes the occupied and empty blocks of each density
+  order, and the coupled equations fix the mixed block. The first- and
+  second-order densities determine the energy through order four.
+- **Nuclear derivative of the susceptibility.** The energy is stationary under
+  the idempotency condition with the multiplier
+  $\Lambda=(S\star P\star F+F\star P\star S)/f-F$, so $\partial\chi/\partial\mathbf R$
+  needs the densities through order two and no response to the nuclei. The bond
+  vectors in every phase move with the atoms. An atom moves together with its
+  lattice images, and the value is per primitive cell.
+  The derivation uses the associativity of $\star$, so on a coarse mesh the
+  result differs from a difference quotient of $\chi$ at the same mesh by the
+  error of the torus described below. Both converge to the same value.
+- **Shielding.** The first-order density of the uniform field is contracted
+  with the operator of a nuclear moment repeated in every primitive cell. The
+  average induced field is left out. Compare shifts between sites, since the
+  model has no core shells.
+- **Magnetic circular dichroism.** A vertical excitation has a lattice-periodic
+  transition density $(1-D\star S)\star Z\star(S\star D)$, $D=P/f$. The
+  excitation matrices, their norm and their field derivatives follow from it.
+  The dipole operator enters through its commutators, which multiply a matrix
+  by the bond vectors.
+- **Electronic circular dichroism.** The magnetic vertex of an excitation $n$ is
+
+  \[
+  M_a(n)=-\omega_n Z_n\!\cdot\!\left(U_a+\frac{K_a}{2c}\right)
+  +\frac{\omega_n}{2c}\sum_{bc}\epsilon_{abc}\sum_{m\ne n}x^b_{nm}d_c(m),
+  \qquad
+  x_{nm}=\frac{\omega_n D_n\!\cdot\![O,\mathcal R]D_m+\omega_m Z_n\!\cdot\![E,\mathcal R]Z_m}
+  {\omega_n^2-\omega_m^2}.
+  \]
+
+  $U$ is the orbital rotation of the uniform field and $K$ a product of
+  commutators of the position with the overlap and the density. $\mathcal R$
+  is the mean position of the electron and the hole. It occurs only in the
+  commutators with the excitation matrices $E$ and $O$, their derivatives with
+  respect to the wave vector of the excitation. These weigh the matrix
+  elements with bond vectors; the Coulomb sums of charges, dipoles and
+  quadrupoles are differentiated without the reciprocal zero mode, the
+  macroscopic field of a longitudinal wave. The rotatory strength
+  $\mathbf d(n)\cdot\mathbf M(n)$ is an average over orientations. A
+  degenerate level that a wave vector splits to first order also has the
+  coefficient `rotatory_derivative` of $-\partial f/\partial\omega$ for the
+  line shape $f$. Close lines can carry large opposite strengths, so compare
+  broadened spectra.
+
+On a finite mesh the bond vectors are the minimum images of the Born–von
+Kármán torus. The associativity then holds up to matrix elements at the torus
+boundary, an error that decreases exponentially with the mesh in an
+insulator. Converge the results with the mesh. The converse and
+projected-direct shieldings keep the intra-pair dipole of the orbitals in
+their orbital magnetization and so belong to a different model; their values
+differ from this route by a model difference that the mesh does not remove.
+
+#### Validation
+
+- For molecules, whose bond vectors are additive, the same code reproduces
+  the molecular magnetizability and its nuclear derivative, the
+  hypermagnetizability, the Faraday terms and the rotatory strengths.
+- `tests/pbc_magnetizability_gradient.rs` compares the nuclear derivative with
+  differences of the susceptibility as the mesh grows, and for a dilute radical.
+- `tests/pbc_uniform_field.rs` compares a dense hydrogen crystal with
+  self-consistent energies at three commensurate fluxes, and dilute crystals
+  with the molecular susceptibility and shielding.
+- `tests/pbc_mcd.rs` compares dilute crystals with the molecule, doubles the
+  cell at fixed sampling, and finds the lines among the roots of the ordinary
+  spectrum.
+- `tests/pbc_giao_ecd.rs` compares dilute crystals with the molecule, moves
+  an atom to another lattice image, doubles the cell, and refines the mesh.
+  Unit tests compare the commutators with explicit position matrices.
+- `tests/pbc_magnetic_momentum_mesh.rs` and
+  `tests/pbc_magnetic_complete_model.rs` cover the finite-field SCF.
 
 <a id="circular-dichroism"></a>
 

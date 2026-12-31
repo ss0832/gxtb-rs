@@ -76,8 +76,9 @@
 
 use crate::error::{GxtbError, Result};
 use crate::formula::diatomic::{
-    diatomic_frame_scaled_spherical_overlap, spherical_overlap_from_cartesian, spherical_shell_size,
+    DiatomicChannelScales, spherical_overlap_from_cartesian, spherical_shell_size,
 };
+use crate::formula::diatomic_projectors::channel_projectors;
 use crate::integrals::{
     AesMomentBlockCache, GeneratedSccPotential, GeneratedScfOptions, GeneratedScfState,
     apply_acp_projector_spherical_scale, pair_diatomic_scales, projector_cartesian_functions,
@@ -91,7 +92,9 @@ use crate::matrix::Matrix;
 mod aes;
 mod anisotropy;
 mod first_order;
+mod geometry;
 pub(in crate::magnetic) use anisotropy::h0_anisotropy_first;
+pub(in crate::magnetic) use geometry::{OperatorFactorAdjoints, operator_factor_gradient};
 pub(in crate::magnetic) use first_order::{FullOperatorFirstOrder, full_operator_first_order};
 
 /// The MEASURED size of the Full-minus-Peierls gap, per block family.
@@ -131,6 +134,9 @@ pub struct FullOperatorBlocks {
     /// `W^{H0}` — `H0 = prefactor ∘ S̃` with the prefactor `B`-independent, so
     /// this is `H0 + prefactor ∘ ΔS̃`.
     pub h_core: ComplexMatrix,
+    /// `ΔS̃`, the H0 scaled-overlap correction before the EHT prefactor. The
+    /// geometry gradient differentiates the prefactor and `S̃` separately.
+    pub(crate) scaled_delta: ComplexMatrix,
     /// `W^V` — the ACP projector rows.
     pub acp_rows: Option<ComplexMatrix>,
     /// Real and imaginary midpoint-referred AES operator factors.
@@ -187,13 +193,42 @@ fn overlap_delta(potential: &GeneratedSccPotential, field: [f64; 3]) -> Result<C
     Ok(out)
 }
 
-/// `Δ` of the H0 SCALED overlap `S̃`, through production's own diatomic-frame
-/// transform.
+/// The per-channel diatomic scaling `X + Σ_c (k_c − 1) P_c X P_c` of one
+/// spherical pair block, with the σ, π and δ projectors of the bond.
 ///
-/// The transform (spherical rotation into the bond frame, per-channel scaling,
-/// rotation back) is a REAL LINEAR map on the block, so it applies to the real
-/// and imaginary channels independently — which is why no complex version of
-/// it is needed. Onsite (coincident-centre) pairs are skipped because their
+/// On an axially symmetric block this is production's scaled overlap. The
+/// operator phase is not axially symmetric: at second order in the field
+/// `(u·r)²` couples the two partners of a π or δ channel. Scaling only the
+/// diagonal elements in one bond frame would then depend on the azimuth of
+/// that frame, and the energy would change when molecule and field are
+/// rotated together. The projector form has no azimuth.
+fn channel_scaled_block(
+    spherical: &Matrix,
+    left: &crate::integrals::ShellBasis,
+    right: &crate::integrals::ShellBasis,
+    scales: DiatomicChannelScales,
+) -> Result<Matrix> {
+    let scales = pair_diatomic_scales(left, right, scales);
+    let bond = std::array::from_fn(|axis| left.center[axis] - right.center[axis]);
+    let mut out = spherical.clone();
+    if let (false, Some(a), Some(b)) = (
+        scales.is_unit(),
+        channel_projectors(left.angular_momentum, bond),
+        channel_projectors(right.angular_momentum, bond),
+    ) {
+        for (channel, k) in [scales.sigma, scales.pi, scales.delta].into_iter().enumerate() {
+            let term = a[channel].value.mul(spherical)?.mul(&b[channel].value)?;
+            out.add_scaled_assign(&term, k - 1.0)?;
+        }
+    }
+    Ok(out)
+}
+
+/// `Δ` of the H0 SCALED overlap `S̃`, through the diatomic channel scaling.
+///
+/// The scaling ([`channel_scaled_block`]) is a REAL LINEAR map on the block,
+/// so it applies to the real and imaginary channels independently — which is
+/// why no complex version of it is needed. Onsite (coincident-centre) pairs are skipped because their
 /// wave vector is identically zero.
 fn scaled_overlap_delta(
     potential: &GeneratedSccPotential,
@@ -222,25 +257,14 @@ fn scaled_overlap_delta(
                 wave,
                 &OVERLAP_POWERS,
             )?;
-            let bond = [
-                left.center[0] - right.center[0],
-                left.center[1] - right.center[1],
-                left.center[2] - right.center[2],
-            ];
-            let pair_scales = pair_diatomic_scales(left, right, options.diatomic_scales);
             for (channel, cartesian) in [&blocks[0].0, &blocks[0].1].into_iter().enumerate() {
                 let spherical = spherical_overlap_from_cartesian(
                     cartesian,
                     left.angular_momentum,
                     right.angular_momentum,
                 )?;
-                let scaled = diatomic_frame_scaled_spherical_overlap(
-                    &spherical,
-                    left.angular_momentum,
-                    right.angular_momentum,
-                    bond,
-                    pair_scales,
-                )?;
+                let scaled =
+                    channel_scaled_block(&spherical, left, right, options.diatomic_scales)?;
                 let target = if channel == 0 {
                     &mut out.re
                 } else {
@@ -289,27 +313,15 @@ pub(crate) fn eht_prefactor_matrix(state: &GeneratedScfState) -> Result<Matrix> 
     crate::formula::eht_overlap_adjoint(&ones, &potential.ao_shell, &eht_shells, distances)
 }
 
-/// The ACP projector-row factors `W^V = V + ΔV`.
-///
-/// Mirrors `super::field::acp_projector_centers`'s enumeration (atom-major,
-/// then projector shell) and the row build of
-/// `integrals::build_acp_projector_overlap` — the same active-projector filter,
-/// the same `spherical_overlap_from_cartesian` + projector spherical scale, and
-/// the same row layout. The stored projector overlap's row count is asserted
-/// against the reconstruction, so a drift in either enumeration is an error
-/// rather than a silently mis-phased block.
-fn acp_projector_factors(
+/// Visit every active ACP projector shell as `(atom, l, exponent, first row)`
+/// in the production row order, and return the total row count.
+fn for_each_acp_projector_shell(
     potential: &GeneratedSccPotential,
     options: &GeneratedScfOptions,
-    stored: &Matrix,
-    field: [f64; 3],
-    first_order: bool,
-) -> Result<(ComplexMatrix, f64)> {
+    mut visit: impl FnMut(usize, usize, f64, usize) -> Result<()>,
+) -> Result<usize> {
     let view = potential.parameters.gxtb();
-    let nao = stored.ncols();
-    let mut rows = ComplexMatrix::from_real(stored.clone());
     let mut row_offset = 0usize;
-    let mut worst = 0.0_f64;
     for (atom_index, atom) in potential.molecule.atoms().iter().enumerate() {
         for projector0 in 0..crate::parameters::G_XTB_MAX_SHELLS {
             let Ok(projector) =
@@ -328,11 +340,41 @@ fn acp_projector_factors(
             {
                 continue;
             }
+            visit(atom_index, angular, projector.exponent, row_offset)?;
+            row_offset += spherical_shell_size(angular);
+        }
+    }
+    Ok(row_offset)
+}
+
+/// The ACP projector-row factors `W^V = V + ΔV`.
+///
+/// Mirrors `super::field::acp_projector_centers`'s enumeration (atom-major,
+/// then projector shell) and the row build of
+/// `integrals::build_acp_projector_overlap` — the same active-projector filter,
+/// the same `spherical_overlap_from_cartesian` + projector spherical scale, and
+/// the same row layout. The stored projector overlap's row count is asserted
+/// against the reconstruction, so a drift in either enumeration is an error
+/// rather than a silently mis-phased block.
+fn acp_projector_factors(
+    potential: &GeneratedSccPotential,
+    options: &GeneratedScfOptions,
+    stored: &Matrix,
+    field: [f64; 3],
+    first_order: bool,
+) -> Result<(ComplexMatrix, f64)> {
+    let mut rows = ComplexMatrix::from_real(stored.clone());
+    let mut worst = 0.0_f64;
+    let row_offset = for_each_acp_projector_shell(
+        potential,
+        options,
+        |atom_index, angular, exponent, row_offset| {
+            let position = potential.molecule.atoms()[atom_index].position;
             let row_count = spherical_shell_size(angular);
             let projector_functions =
-                projector_cartesian_functions(atom.position, angular, projector.exponent, 1.0);
+                projector_cartesian_functions(position, angular, exponent, 1.0);
             for shell in &potential.shells {
-                let (wave, midpoint) = pair_wave_vector(field, atom.position, shell.center);
+                let (wave, midpoint) = pair_wave_vector(field, position, shell.center);
                 if wave == [0.0; 3] {
                     continue;
                 }
@@ -383,9 +425,9 @@ fn acp_projector_factors(
                     }
                 }
             }
-            row_offset += row_count;
-        }
-    }
+            Ok(())
+        },
+    )?;
     if row_offset != stored.nrows() {
         return Err(GxtbError::InvalidInput(format!(
             "the FullOperator ACP row mirror produced {row_offset} rows but the stored projector \
@@ -394,7 +436,6 @@ fn acp_projector_factors(
             stored.nrows()
         )));
     }
-    let _ = nao;
     Ok((rows, worst))
 }
 
@@ -452,6 +493,7 @@ impl FullOperatorBlocks {
         Ok(Self {
             overlap,
             h_core,
+            scaled_delta,
             acp_rows,
             aes: aes::cache(potential, field)?,
             defect,

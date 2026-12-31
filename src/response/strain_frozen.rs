@@ -245,6 +245,85 @@ fn jet_norm<const D: usize, const O: usize, const N: usize>(v: &[Jet<D, O, N>; 3
     (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
 }
 
+/// The slot of a `Jet<D, O, N>` that receives each coefficient of a
+/// `Jet<GD, GO, GN>` carried on its first `GD` variables.
+struct Promotion<
+    const GD: usize,
+    const GO: usize,
+    const GN: usize,
+    const D: usize,
+    const O: usize,
+    const N: usize,
+>;
+
+impl<
+    const GD: usize,
+    const GO: usize,
+    const GN: usize,
+    const D: usize,
+    const O: usize,
+    const N: usize,
+> Promotion<GD, GO, GN, D, O, N>
+{
+    const SLOTS: [usize; GN] = {
+        assert!(GD <= D && GO <= O, "a promotion never drops a coefficient");
+        let mut slots = [0; GN];
+        let mut k = 0;
+        while k < GN {
+            let mut alpha = [0u8; D];
+            let mut d = 0;
+            while d < GD {
+                alpha[d] = Jet::<GD, GO, GN>::MULTI_INDEX[k][d];
+                d += 1;
+            }
+            slots[k] = match Jet::<D, O, N>::index_of(&alpha) {
+                Some(slot) => slot,
+                None => panic!("every promoted multi-index exists in the larger Jet"),
+            };
+            k += 1;
+        }
+        slots
+    };
+}
+
+/// `x` on the first `GD` variables of a larger Jet. The result carries the
+/// geometry orders `x` carries, `GO`: a slot of higher geometry order reads
+/// the product of lower-order factors only and is not a derivative.
+fn promote<
+    const GD: usize,
+    const GO: usize,
+    const GN: usize,
+    const D: usize,
+    const O: usize,
+    const N: usize,
+>(
+    x: &Jet<GD, GO, GN>,
+) -> Jet<D, O, N> {
+    let mut coefficients = [0.0; N];
+    for (&slot, &value) in Promotion::<GD, GO, GN, D, O, N>::SLOTS
+        .iter()
+        .zip(x.taylor_coefficients())
+    {
+        coefficients[slot] = value;
+    }
+    Jet::<D, O, N>::from_taylor(coefficients)
+}
+
+fn promote_matrix<
+    const GD: usize,
+    const GO: usize,
+    const GN: usize,
+    const D: usize,
+    const O: usize,
+    const N: usize,
+>(
+    m: &JetMat<Jet<GD, GO, GN>>,
+) -> JetMat<Jet<D, O, N>> {
+    m.iter()
+        .map(|row| row.iter().map(promote).collect())
+        .collect()
+}
+
 /// The image translation `n·A(t)` of a seeded geometry.
 fn translation_of<const D: usize, const O: usize, const N: usize>(
     geometry: &SeededGeometry<Jet<D, O, N>>,
@@ -609,6 +688,7 @@ impl<'a> FrozenContext<'a> {
         density: &'a Matrix,
         weighted: Matrix,
     ) -> Result<Self> {
+        crate::nn::path::require_fitted(options, molecule)?;
         // The generic frozen-energy engine: a molecule is a first-class input (home image only, no Ewald).
         let cell = molecule.cell();
         if options.iterate_qvszp_basis_charges {
@@ -1683,10 +1763,18 @@ fn shell_ipea_jet<const D: usize, const O: usize, const N: usize>(
 }
 
 /// Every charge-family sector on the seed, in `charge_stage` order.
-fn charge_family_jet<const D: usize, const O: usize, const N: usize>(
+#[allow(clippy::too_many_arguments)]
+fn charge_family_jet<
+    const GD: usize,
+    const GO: usize,
+    const GN: usize,
+    const D: usize,
+    const O: usize,
+    const N: usize,
+>(
     ctx: &FrozenContext<'_>,
     inputs: &ChargeInputs,
-    geometry: &SeededGeometry<Jet<D, O, N>>,
+    geometry: &SeededGeometry<Jet<GD, GO, GN>>,
     q_shell: &[Jet<D, O, N>],
     q_atom: &[Jet<D, O, N>],
     phase: ReciprocalPhase,
@@ -1711,7 +1799,7 @@ fn charge_family_jet<const D: usize, const O: usize, const N: usize>(
             let mu = shell_ipea_jet(
                 ipea[s].0,
                 ipea[s].1,
-                geometry.cn_h0[shell.atom_index],
+                promote(&geometry.cn_h0[shell.atom_index]),
                 inputs.ipea_legacy,
             );
             let switch = first_order_switch(q_atom[atom], kdis, kx, ks);
@@ -1726,7 +1814,7 @@ fn charge_family_jet<const D: usize, const O: usize, const N: usize>(
     if inputs.include_second || inputs.include_first_offsite || inputs.include_reference {
         let gamma = {
             let _gamma = crate::profiler::profile_scope("frozen.charge.gamma2");
-            gamma2_jet(inputs, shells, geometry, &eta, phase)?
+            promote_matrix(&gamma2_jet(inputs, shells, geometry, &eta, phase)?)
         };
         if inputs.include_first_offsite {
             let mut energy = Jet::<D, O, N>::constant(0.0);
@@ -1782,7 +1870,7 @@ fn charge_family_jet<const D: usize, const O: usize, const N: usize>(
                     .parameters
                     .shell_gamma3_shift
                     .as_ref()
-                    .map_or(Jet::<D, O, N>::constant(0.0), |delta| delta[s])
+                    .map_or(Jet::<D, O, N>::constant(0.0), |delta| promote(&delta[s]))
         })
         .collect();
     if inputs.third_onsite {
@@ -1800,7 +1888,7 @@ fn charge_family_jet<const D: usize, const O: usize, const N: usize>(
     if inputs.include_third_twobody {
         let tau = {
             let _tau = crate::profiler::profile_scope("frozen.charge.tau3");
-            tau3_jet(inputs, shells, geometry, &eta)?
+            promote_matrix(&tau3_jet(inputs, shells, geometry, &eta)?)
         };
         let mut energy = Jet::<D, O, N>::constant(0.0);
         for i in 0..nshell {
@@ -1835,9 +1923,16 @@ fn charge_family_jet<const D: usize, const O: usize, const N: usize>(
 
 /// `½ z(Q(t))ᵀ M(t) z(Q(t))` with `M_ij = Σ_T' K(|r_ij + T|, α_i(CN), α_j(CN))`
 /// (`repulsion_matrix_images` + `repulsion_matrix_energy_potential`).
-fn repulsion_energy_jet<const D: usize, const O: usize, const N: usize>(
+fn repulsion_energy_jet<
+    const GD: usize,
+    const GO: usize,
+    const GN: usize,
+    const D: usize,
+    const O: usize,
+    const N: usize,
+>(
     inputs: &RepulsionInputs,
-    geometry: &SeededGeometry<Jet<D, O, N>>,
+    geometry: &SeededGeometry<Jet<GD, GO, GN>>,
     q_atom: &[Jet<D, O, N>],
 ) -> Result<Jet<D, O, N>> {
     let nat = geometry.positions.len();
@@ -1850,7 +1945,7 @@ fn repulsion_energy_jet<const D: usize, const O: usize, const N: usize>(
     // scale.
     let alpha_scale = geometry.parameters.atom_repulsion_alpha_scale.as_deref();
     let zeff_scale = geometry.parameters.atom_repulsion_zeff_scale.as_deref();
-    let alpha: Vec<Jet<D, O, N>> = (0..nat)
+    let alpha: Vec<Jet<GD, GO, GN>> = (0..nat)
         .map(|i| {
             let value = repulsion_scaled_alpha(inputs.elements[i], geometry.cn_h0[i]).alpha;
             match alpha_scale {
@@ -1863,12 +1958,13 @@ fn repulsion_energy_jet<const D: usize, const O: usize, const N: usize>(
         .map(|i| {
             let value = repulsion_scaled_zeff(inputs.elements[i], q_atom[i]).zeff;
             match zeff_scale {
-                Some(scale) => value * scale[i],
+                Some(scale) => value * promote(&scale[i]),
                 None => value,
             }
         })
         .collect();
-    let matrix = repulsion_matrix_jet(inputs, geometry, &alpha)?;
+    let matrix: JetMat<Jet<D, O, N>> =
+        promote_matrix(&repulsion_matrix_jet(inputs, geometry, &alpha)?);
     let mut energy = Jet::<D, O, N>::constant(0.0);
     for i in 0..nat {
         let mut adjoint = Jet::<D, O, N>::constant(0.0);
@@ -1976,14 +2072,21 @@ pub(crate) fn d4_coordination_jet<const D: usize, const O: usize, const N: usize
 /// `d4srev_pairwise_scf_energy_potential_images` — plus the neutral xtb ATM
 /// triple sum of `d4_xtb_atm_energy_gradient_images`, both on the seeded
 /// geometry and the seeded D4 CN.
-fn d4_energy_jet<const D: usize, const O: usize, const N: usize>(
+fn d4_energy_jet<
+    const GD: usize,
+    const GO: usize,
+    const GN: usize,
+    const D: usize,
+    const O: usize,
+    const N: usize,
+>(
     inputs: &D4Inputs,
-    geometry: &SeededGeometry<Jet<D, O, N>>,
+    geometry: &SeededGeometry<Jet<GD, GO, GN>>,
     q_atom: &[Jet<D, O, N>],
 ) -> Result<(Jet<D, O, N>, Jet<D, O, N>)> {
     use crate::formula::d4srev::{
         d4_screened_inverse_radius, d4srev_pairwise_reference_weight_values,
-        xtb_screened_atm_energy_value,
+        xtb_screened_edge_damping_value,
     };
     const GWCUT: f64 = 1.0e-7;
     let nat = geometry.positions.len();
@@ -1992,7 +2095,7 @@ fn d4_energy_jet<const D: usize, const O: usize, const N: usize>(
     let cn = d4_coordination_jet(inputs, geometry)?;
 
     // --- SCF pairwise ------------------------------------------------------
-    let scf_translations: Vec<[Jet<D, O, N>; 3]> = inputs
+    let scf_translations: Vec<[Jet<GD, GO, GN>; 3]> = inputs
         .scf_images
         .iter()
         .map(|image| translation_of(geometry, image))
@@ -2012,14 +2115,14 @@ fn d4_energy_jet<const D: usize, const O: usize, const N: usize>(
                 .unwrap_or(0.0);
             let rdamp = (3.0 * r4r2_i * r4r2_j).sqrt();
             let weights_i = d4srev_pairwise_reference_weight_values(
-                cn[iat],
+                promote(&cn[iat]),
                 q_atom[iat],
                 &inputs.scf_tables[iat],
                 inputs.atomic_numbers[jat],
                 true,
             );
             let weights_j = d4srev_pairwise_reference_weight_values(
-                cn[jat],
+                promote(&cn[jat]),
                 q_atom[jat],
                 &inputs.scf_tables[jat],
                 inputs.atomic_numbers[iat],
@@ -2044,6 +2147,7 @@ fn d4_energy_jet<const D: usize, const O: usize, const N: usize>(
                 positions[iat][1] - positions[jat][1],
                 positions[iat][2] - positions[jat][2],
             ];
+            let mut dispersion = Jet::<GD, GO, GN>::constant(0.0);
             for (image, t) in inputs.scf_images.iter().zip(scf_translations.iter()) {
                 if iat == jat && image.is_home() {
                     continue;
@@ -2056,15 +2160,15 @@ fn d4_energy_jet<const D: usize, const O: usize, const N: usize>(
                 let inv_reff = d4_screened_inverse_radius(r, rdamp, params);
                 let inv6 = inv_reff.powi(6);
                 let inv8 = inv_reff.powi(8);
-                let dispmat_scale = -(params.base.s6 * inv6 + params.base.s8 * inv8);
-                scf_energy += dispmat_scale * c6_sum * 0.5;
+                dispersion -= params.base.s6 * inv6 + params.base.s8 * inv8;
             }
+            scf_energy += promote::<GD, GO, GN, D, O, N>(&dispersion) * c6_sum * 0.5;
         }
     }
 
     // --- ATM ---------------------------------------------------------------
-    let zero = Jet::<D, O, N>::constant(0.0);
-    let mut c6 = jet_zeros::<D, O, N>(nat, nat);
+    let zero = Jet::<GD, GO, GN>::constant(0.0);
+    let mut c6 = jet_zeros::<GD, GO, GN>(nat, nat);
     for i in 0..nat {
         for j in i..nat {
             let weights_i = d4srev_pairwise_reference_weight_values(
@@ -2081,7 +2185,7 @@ fn d4_energy_jet<const D: usize, const O: usize, const N: usize>(
                 inputs.atomic_numbers[i],
                 true,
             );
-            let mut value = Jet::<D, O, N>::constant(0.0);
+            let mut value = Jet::<GD, GO, GN>::constant(0.0);
             for (iref, wi) in weights_i.iter().enumerate() {
                 for (jref, wj) in weights_j.iter().enumerate() {
                     value += *wi * *wj * inputs.atm_ref_c6[i][j][iref][jref];
@@ -2091,98 +2195,93 @@ fn d4_energy_jet<const D: usize, const O: usize, const N: usize>(
             c6[j][i] = value;
         }
     }
-    let atm_translations: Vec<[Jet<D, O, N>; 3]> = inputs
+    // The edges `i@0 – j@n` within the cutoff: `[r², r⁻², (damping)³ r⁻³]`,
+    // listed and by image. An angle needs nothing else, so the damping is
+    // evaluated once per edge and not once per triangle.
+    type Edge<const D: usize, const O: usize, const N: usize> = [Jet<D, O, N>; 3];
+    let cutoff2 = inputs.atm_cutoff * inputs.atm_cutoff;
+    let reach = inputs
+        .atm_images
+        .iter()
+        .flat_map(|image| image.n)
+        .fold(0, |m, n| m.max(n.abs()));
+    // Differences of two images reach twice as far.
+    let side = (4 * reach + 1) as usize;
+    let slot = |n: [i32; 3]| {
+        n.iter()
+            .fold(0, |index, &x| index * side + (x + 2 * reach) as usize)
+    };
+    const NONE: u32 = u32::MAX;
+    let translations: Vec<[Jet<GD, GO, GN>; 3]> = inputs
         .atm_images
         .iter()
         .map(|image| translation_of(geometry, image))
         .collect::<Result<_>>()?;
-    let cutoff2 = inputs.atm_cutoff * inputs.atm_cutoff;
-    let mut pair_images: Vec<Vec<(usize, [Jet<D, O, N>; 3])>> = vec![Vec::new(); nat * nat];
+    let mut edges: Vec<Vec<([i32; 3], Edge<GD, GO, GN>)>> = vec![Vec::new(); nat * nat];
+    let mut by_image: Vec<Vec<u32>> = vec![Vec::new(); nat * nat];
     for i in 0..nat {
-        for j in 0..nat {
-            let rij_home = [
-                positions[j][0] - positions[i][0],
-                positions[j][1] - positions[i][1],
-                positions[j][2] - positions[i][2],
-            ];
-            let slot = &mut pair_images[i * nat + j];
-            for (t_index, image) in inputs.atm_images.iter().enumerate() {
+        for j in i..nat {
+            if c6[i][j].value() == 0.0 {
+                continue;
+            }
+            let radius = (3.0 * inputs.r4r2[i] * inputs.r4r2[j]).sqrt();
+            let index = i * nat + j;
+            by_image[index] = vec![NONE; side * side * side];
+            for (image, t) in inputs.atm_images.iter().zip(&translations) {
                 if j == i && image.is_home() {
                     continue;
                 }
-                let t = &atm_translations[t_index];
-                let dij = [rij_home[0] + t[0], rij_home[1] + t[1], rij_home[2] + t[2]];
-                let r2 = dij[0] * dij[0] + dij[1] * dij[1] + dij[2] * dij[2];
+                let d: [Jet<GD, GO, GN>; 3] =
+                    std::array::from_fn(|a| positions[j][a] - positions[i][a] + t[a]);
+                let r2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
                 if r2.value() <= 1.0e-28 || r2.value() > cutoff2 {
                     continue;
                 }
-                slot.push((t_index, dij));
+                let r = r2.sqrt();
+                let inverse = 1.0 / r2;
+                let damping = xtb_screened_edge_damping_value(r, radius, params) * inverse / r;
+                by_image[index][slot(image.n)] = edges[index].len() as u32;
+                edges[index].push((image.n, [r2, inverse, damping]));
             }
         }
     }
-    const WEIGHT: f64 = 1.0 / 6.0;
-    let mut atm_energy = Jet::<D, O, N>::constant(0.0);
+    let mut atm_energy = Jet::<GD, GO, GN>::constant(0.0);
     for i in 0..nat {
-        for j in 0..nat {
-            let ij_list = &pair_images[i * nat + j];
-            if ij_list.is_empty() {
-                continue;
-            }
-            for k in 0..nat {
-                let (c6_ij, c6_ik, c6_jk) = (c6[i][j], c6[i][k], c6[j][k]);
-                if c6_ij.value() == 0.0 || c6_ik.value() == 0.0 || c6_jk.value() == 0.0 {
+        for j in i..nat {
+            for k in j..nat {
+                let (ij, ik, jk) = (i * nat + j, i * nat + k, j * nat + k);
+                if edges[ij].is_empty() || edges[ik].is_empty() || edges[jk].is_empty() {
                     continue;
                 }
-                let ik_list = &pair_images[i * nat + k];
-                if ik_list.is_empty() {
-                    continue;
-                }
-                // c9 = −√|c6_ij c6_ik c6_jk| (`d4_three_body_c9`); the
-                // triple kernel is linear in c9, so it is evaluated at
-                // c9 = 1 and scaled by the Jet.
-                let c9 = -((c6_ij * c6_ik * c6_jk).abs().sqrt());
-                let c_ij = (3.0 * inputs.r4r2[i] * inputs.r4r2[j]).sqrt();
-                let c_jk = (3.0 * inputs.r4r2[j] * inputs.r4r2[k]).sqrt();
-                let c_ik = (3.0 * inputs.r4r2[i] * inputs.r4r2[k]).sqrt();
-                for &(t2_index, dij) in ij_list.iter() {
-                    let t2 = &atm_translations[t2_index];
-                    let rj = [
-                        positions[j][0] + t2[0],
-                        positions[j][1] + t2[1],
-                        positions[j][2] + t2[2],
-                    ];
-                    for &(t3_index, dik) in ik_list.iter() {
-                        if k == j && t3_index == t2_index {
+                let mut sum = Jet::<GD, GO, GN>::constant(0.0);
+                for (n2, a) in &edges[ij] {
+                    for (n3, b) in &edges[ik] {
+                        let n = std::array::from_fn(|axis| n3[axis] - n2[axis]);
+                        let third = by_image[jk][slot(n)];
+                        if third == NONE {
                             continue;
                         }
-                        let djk = [dik[0] - dij[0], dik[1] - dij[1], dik[2] - dij[2]];
-                        let r_jk2 = djk[0] * djk[0] + djk[1] * djk[1] + djk[2] * djk[2];
-                        if r_jk2.value() <= 1.0e-28 || r_jk2.value() > cutoff2 {
-                            continue;
-                        }
-                        let t3 = &atm_translations[t3_index];
-                        let rk = [
-                            positions[k][0] + t3[0],
-                            positions[k][1] + t3[1],
-                            positions[k][2] + t3[2],
-                        ];
-                        let unit = xtb_screened_atm_energy_value(
-                            positions[i],
-                            rj,
-                            rk,
-                            1.0,
-                            c_ij,
-                            c_jk,
-                            c_ik,
-                            params,
-                        );
-                        atm_energy += c9 * unit * WEIGHT;
+                        let c = &edges[jk][third as usize].1;
+                        let angle =
+                            (a[0] + c[0] - b[0]) * (a[0] - c[0] + b[0]) * (c[0] + b[0] - a[0]);
+                        let inverse = a[1] * b[1] * c[1];
+                        sum += a[2] * b[2] * c[2] * (0.375 * angle * inverse + 1.0);
                     }
                 }
+                // c9 = −√|c6_ij c6_ik c6_jk| (`d4_three_body_c9`), and the
+                // energy carries −c9. The ordered sum has a sixth of every
+                // order of the atoms, and equal atoms have fewer orders.
+                let orders = match (i == j, j == k) {
+                    (false, false) => 6.0,
+                    (true, true) => 1.0,
+                    _ => 3.0,
+                };
+                let c9 = (c6[i][j] * c6[i][k] * c6[j][k]).abs().sqrt();
+                atm_energy += c9 * sum * (params.base.s9 * orders / 6.0);
             }
         }
     }
-    Ok((scf_energy, atm_energy))
+    Ok((scf_energy, promote(&atm_energy)))
 }
 
 // ---------------------------------------------------------------------------
@@ -2936,12 +3035,19 @@ struct JetMoments<J> {
 
 /// `Σ_{row,col} P-weight · block[row][col]`
 /// (`contract_shell_pair_block_with_density`).
-fn contract_block_with_density<const D: usize, const O: usize, const N: usize>(
+fn contract_block_with_density<
+    const GD: usize,
+    const GO: usize,
+    const GN: usize,
+    const D: usize,
+    const O: usize,
+    const N: usize,
+>(
     left: &ShellBasis,
     right: &ShellBasis,
     density: &JetMat<Jet<D, O, N>>,
     same_shell: bool,
-    block: &JetMat<Jet<D, O, N>>,
+    block: &JetMat<Jet<GD, GO, GN>>,
 ) -> Jet<D, O, N> {
     let mut value = Jet::<D, O, N>::constant(0.0);
     for row in 0..left.ao_count {
@@ -2953,14 +3059,27 @@ fn contract_block_with_density<const D: usize, const O: usize, const N: usize>(
             } else {
                 density[ao_row][ao_col] + density[ao_col][ao_row]
             };
-            value += block[row][col] * weight;
+            value += promote::<GD, GO, GN, D, O, N>(&block[row][col]) * weight;
         }
     }
     value
 }
 
-/// The nine AES moment blocks `⟨μ|(r − o)^n|ν⟩` (spherical) of one shell
-/// pair at one right centre and one gauge origin.
+/// The powers of [`aes_moment_blocks_jet`]: the overlap, then
+/// `AES_MOMENT_POWERS` in their order.
+const AES_MOMENT_POWERS_WITH_OVERLAP: [[usize; 3]; 1 + AES_MOMENT_POWERS.len()] = {
+    let mut powers = [[0; 3]; 1 + AES_MOMENT_POWERS.len()];
+    let mut k = 0;
+    while k < AES_MOMENT_POWERS.len() {
+        powers[1 + k] = AES_MOMENT_POWERS[k];
+        k += 1;
+    }
+    powers
+};
+
+/// The spherical blocks `⟨μ|(r − o)^n|ν⟩` of one shell pair at one right
+/// centre and one gauge origin: the overlap and the nine AES moments
+/// ([`AES_MOMENT_POWERS_WITH_OVERLAP`]).
 fn aes_moment_blocks_jet<const D: usize, const O: usize, const N: usize>(
     left: &ShellBasis,
     right: &ShellBasis,
@@ -2976,11 +3095,12 @@ fn aes_moment_blocks_jet<const D: usize, const O: usize, const N: usize>(
         exponents: &right_exponents,
         coefficients: right_coefficients,
     };
-    // The nine powers from the shell-pair kernel (design §12 PERF): every
+    // The ten powers from the shell-pair kernel (design §12 PERF): every
     // Cartesian block is bit-identical to its per-function, single-power
     // build (`formula::overlap::moment_blocks_shells`).
-    let carts = moment_blocks_shells(left_shell, &right_shell, origin, &AES_MOMENT_POWERS)?;
-    let mut blocks = Vec::with_capacity(AES_MOMENT_POWERS.len());
+    let carts =
+        moment_blocks_shells(left_shell, &right_shell, origin, &AES_MOMENT_POWERS_WITH_OVERLAP)?;
+    let mut blocks = Vec::with_capacity(AES_MOMENT_POWERS_WITH_OVERLAP.len());
     for cart in &carts {
         blocks.push(spherical_block(
             cart,
@@ -2989,6 +3109,38 @@ fn aes_moment_blocks_jet<const D: usize, const O: usize, const N: usize>(
         )?);
     }
     Ok(blocks)
+}
+
+/// The nine AES moments about `o − d` from the overlap and the moments about
+/// `o` (`blocks`, in the order of [`AES_MOMENT_POWERS_WITH_OVERLAP`]). With
+/// `x' = x + d` the identities are exact polynomials,
+///
+/// ```text
+///   ⟨x'_a⟩      = ⟨x_a⟩ + d_a S
+///   ⟨x'_a x'_b⟩ = ⟨x_a x_b⟩ + d_a ⟨x_b⟩ + d_b ⟨x_a⟩ + d_a d_b S
+/// ```
+///
+/// so a second gauge origin of a shell pair costs a few products per element
+/// instead of a second pass over the primitives.
+fn moved_moment_blocks<const D: usize, const O: usize, const N: usize>(
+    blocks: &[JetMat<Jet<D, O, N>>],
+    d: [Jet<D, O, N>; 3],
+) -> Vec<JetMat<Jet<D, O, N>>> {
+    let products = AES_QUAD_ROWCOL.map(|(a, b)| d[a] * d[b]);
+    let mut moved = blocks[1..].to_vec();
+    for (row, overlaps) in blocks[0].iter().enumerate() {
+        for (col, &overlap) in overlaps.iter().enumerate() {
+            let first: [Jet<D, O, N>; 3] = std::array::from_fn(|axis| blocks[1 + axis][row][col]);
+            for axis in 0..3 {
+                moved[axis][row][col] += d[axis] * overlap;
+            }
+            for (k, &(a, b)) in AES_QUAD_ROWCOL.iter().enumerate() {
+                moved[3 + k][row][col] +=
+                    d[a] * first[b] + d[b] * first[a] + products[k] * overlap;
+            }
+        }
+    }
+    moved
 }
 
 fn add_blocks<const D: usize, const O: usize, const N: usize>(
@@ -3012,14 +3164,105 @@ enum PairMomentBlocks<J> {
     Offsite(Vec<JetMat<J>>, Vec<JetMat<J>>),
 }
 
+/// The AO-pair factors of the frozen functional, functions of the geometry
+/// alone and summed over the lattice images. They are most of the cost of one
+/// evaluation in a cell. One set on several directions serves every
+/// evaluation on a selection of them ([`Self::along`]).
+pub(crate) struct FrozenBlocks<J> {
+    overlap: JetMat<J>,
+    h0: Option<JetMat<J>>,
+    projector: Option<JetMat<J>>,
+    anisotropy: Option<JetMat<J>>,
+    /// Shell pairs in the order of [`moment_shell_pairs`].
+    moments: Option<Vec<PairMomentBlocks<J>>>,
+}
+
+impl<const AD: usize, const AO: usize, const AN: usize> FrozenBlocks<Jet<AD, AO, AN>> {
+    /// The factors on `D` variables of which variable `k` moves the geometry
+    /// along direction `directions[k]` of this set. A direction may be taken
+    /// twice.
+    pub(crate) fn along<const D: usize, const O: usize, const N: usize>(
+        &self,
+        directions: [usize; D],
+    ) -> FrozenBlocks<Jet<D, O, N>> {
+        const { assert!(O <= AO, "a selection keeps at most the order of its source") };
+        // `f(x)` at `x_v = Σ_{k: directions[k] = v} y_k`.
+        let factorial = |n: u8| (1..=n).map(f64::from).product::<f64>();
+        let slots: Vec<(usize, f64)> = Jet::<D, O, N>::MULTI_INDEX
+            .iter()
+            .map(|index| {
+                let mut source = [0u8; AD];
+                let mut weight = 1.0;
+                for (&direction, &power) in directions.iter().zip(index) {
+                    source[direction] += power;
+                    weight /= factorial(power);
+                }
+                weight *= source.iter().map(|&n| factorial(n)).product::<f64>();
+                let slot = Jet::<AD, AO, AN>::index_of(&source)
+                    .expect("a selected multi-index has at most the order of the source");
+                (slot, weight)
+            })
+            .collect();
+        let matrix = |m: &JetMat<Jet<AD, AO, AN>>| -> JetMat<Jet<D, O, N>> {
+            m.iter()
+                .map(|row| {
+                    row.iter()
+                        .map(|x| {
+                            let mut coefficients = [0.0; N];
+                            for (value, &(slot, weight)) in coefficients.iter_mut().zip(&slots) {
+                                *value = weight * x.taylor_coefficients()[slot];
+                            }
+                            Jet::from_taylor(coefficients)
+                        })
+                        .collect()
+                })
+                .collect()
+        };
+        let set = |blocks: &Vec<JetMat<Jet<AD, AO, AN>>>| blocks.iter().map(matrix).collect();
+        FrozenBlocks {
+            overlap: matrix(&self.overlap),
+            h0: self.h0.as_ref().map(matrix),
+            projector: self.projector.as_ref().map(matrix),
+            anisotropy: self.anisotropy.as_ref().map(matrix),
+            moments: self.moments.as_ref().map(|pairs| {
+                pairs
+                    .iter()
+                    .map(|pair| match pair {
+                        PairMomentBlocks::SameAtom(blocks) => {
+                            PairMomentBlocks::SameAtom(set(blocks))
+                        }
+                        PairMomentBlocks::Offsite(left, right) => {
+                            PairMomentBlocks::Offsite(set(left), set(right))
+                        }
+                    })
+                    .collect()
+            }),
+        }
+    }
+}
+
+/// The shell pairs `left ≤ right` whose moment blocks the AES reads.
+fn moment_shell_pairs(shells: usize) -> Vec<(usize, usize)> {
+    (0..shells)
+        .flat_map(|left| (left..shells).map(move |right| (left, right)))
+        .collect()
+}
+
 #[allow(clippy::too_many_arguments)]
-fn accumulate_moments<const D: usize, const O: usize, const N: usize>(
+fn accumulate_moments<
+    const GD: usize,
+    const GO: usize,
+    const GN: usize,
+    const D: usize,
+    const O: usize,
+    const N: usize,
+>(
     left: &ShellBasis,
     right: &ShellBasis,
     density: &JetMat<Jet<D, O, N>>,
     same_shell: bool,
     target_atom: usize,
-    blocks: &[JetMat<Jet<D, O, N>>],
+    blocks: &[JetMat<Jet<GD, GO, GN>>],
     partition_weight: f64,
     dipoles: &mut [[Jet<D, O, N>; 3]],
     second_moments: &mut [[[Jet<D, O, N>; 3]; 3]],
@@ -3040,28 +3283,22 @@ fn accumulate_moments<const D: usize, const O: usize, const N: usize>(
     }
 }
 
-/// The AES atomic multipoles `M(t) = (Q, μ, Θ)` at fixed `P` over the
-/// periodic Γ-folded moment blocks (`build_aes_moment_block_cache_periodic`
-/// + `build_aes_atomic_multipoles`).
-fn aes_moments_jet<const D: usize, const O: usize, const N: usize>(
+/// The gauge-summed AES moment blocks of the shell pairs `pairs`: pure
+/// functions of each pair, built in parallel (design §12 PERF).
+fn aes_pair_moments<const GD: usize, const GO: usize, const GN: usize>(
     seed: &CartesianOverlapSeed,
     inputs: &AesInputs,
-    geometry: &SeededGeometry<Jet<D, O, N>>,
-    density: &JetMat<Jet<D, O, N>>,
-    q_atom: &[Jet<D, O, N>],
-) -> Result<JetMoments<Jet<D, O, N>>> {
+    geometry: &SeededGeometry<Jet<GD, GO, GN>>,
+    pairs: &[(usize, usize)],
+) -> Result<Vec<PairMomentBlocks<Jet<GD, GO, GN>>>> {
     let shells = seed.shells();
-    let nat = geometry.positions.len();
-    let zero = Jet::<D, O, N>::constant(0.0);
-    let mut dipoles = vec![[zero; 3]; nat];
-    let mut second_moments = vec![[[zero; 3]; 3]; nat];
     let cutoff = inputs.moment_cutoff;
     let statics = seed.static_blocks();
-    let shell_exponents: Vec<Vec<Jet<D, O, N>>> = shells
+    let shell_exponents: Vec<Vec<Jet<GD, GO, GN>>> = shells
         .iter()
         .map(|shell| constant_exponents(&shell.exponents))
         .collect();
-    let shell_functions: Vec<ShellFunctions<'_, Jet<D, O, N>>> = shells
+    let shell_functions: Vec<ShellFunctions<'_, Jet<GD, GO, GN>>> = shells
         .iter()
         .enumerate()
         .map(|(s, shell)| ShellFunctions {
@@ -3071,20 +3308,17 @@ fn aes_moments_jet<const D: usize, const O: usize, const N: usize>(
             coefficients: &geometry.coefficients[s].raw,
         })
         .collect();
-    // One shell pair's gauge-summed moment blocks: a pure function of the
-    // pair, so the pairs are built in parallel a chunk at a time (design §12
-    // PERF) and ACCUMULATED below strictly in the serial loop's pair order.
     let pair_blocks = |left_index: usize,
                        right_index: usize|
-     -> Result<PairMomentBlocks<Jet<D, O, N>>> {
+     -> Result<PairMomentBlocks<Jet<GD, GO, GN>>> {
         let left = &shells[left_index];
         let right = &shells[right_index];
         let center_left = geometry.positions[left.atom_index];
         let center_right_home = geometry.positions[right.atom_index];
         let right_coefficients = &geometry.coefficients[right_index].raw;
         let image_blocks = |image: &LatticeImage| -> Result<(
-                Vec<JetMat<Jet<D, O, N>>>,
-                Vec<JetMat<Jet<D, O, N>>>,
+                Vec<JetMat<Jet<GD, GO, GN>>>,
+                Vec<JetMat<Jet<GD, GO, GN>>>,
             )> {
                 let t = translation_of(geometry, image)?;
                 let shifted = [
@@ -3109,7 +3343,7 @@ fn aes_moments_jet<const D: usize, const O: usize, const N: usize>(
                         return Ok((image_left, image_right));
                     }
                 }
-                let image_left = aes_moment_blocks_jet(
+                let mut about_left = aes_moment_blocks_jet(
                     left,
                     right,
                     &shell_functions[left_index],
@@ -3117,18 +3351,16 @@ fn aes_moments_jet<const D: usize, const O: usize, const N: usize>(
                     right_coefficients,
                     center_left,
                 )?;
-                let image_right = aes_moment_blocks_jet(
-                    left,
-                    right,
-                    &shell_functions[left_index],
-                    shifted,
-                    right_coefficients,
-                    shifted,
-                )?;
-                Ok((image_left, image_right))
+                // `r − R = (r − L) + (L − R)`.
+                let image_right = moved_moment_blocks(
+                    &about_left,
+                    std::array::from_fn(|axis| center_left[axis] - shifted[axis]),
+                );
+                about_left.remove(0);
+                Ok((about_left, image_right))
             };
-        let mut left_gauge_sum: Option<Vec<JetMat<Jet<D, O, N>>>> = None;
-        let mut right_gauge_sum: Option<Vec<JetMat<Jet<D, O, N>>>> = None;
+        let mut left_gauge_sum: Option<Vec<JetMat<Jet<GD, GO, GN>>>> = None;
+        let mut right_gauge_sum: Option<Vec<JetMat<Jet<GD, GO, GN>>>> = None;
         let mut nearest: Option<&LatticeImage> = None;
         let mut nearest_separation = f64::INFINITY;
         for image in &inputs.moment_images {
@@ -3187,52 +3419,97 @@ fn aes_moments_jet<const D: usize, const O: usize, const N: usize>(
             PairMomentBlocks::Offsite(left_sum, right_sum)
         })
     };
-    let pairs: Vec<(usize, usize)> = (0..shells.len())
-        .flat_map(|left| (left..shells.len()).map(move |right| (left, right)))
-        .collect();
-    for chunk in pairs.chunks(FROZEN_PAIR_CHUNK) {
-        use rayon::prelude::*;
-        let built: Vec<Result<PairMomentBlocks<Jet<D, O, N>>>> = chunk
-            .par_iter()
-            .map(|&(left_index, right_index)| pair_blocks(left_index, right_index))
-            .collect();
-        for (&(left_index, right_index), blocks) in chunk.iter().zip(built) {
-            let (left, right) = (&shells[left_index], &shells[right_index]);
-            match blocks? {
-                PairMomentBlocks::SameAtom(averaged) => accumulate_moments(
+    use rayon::prelude::*;
+    pairs
+        .par_iter()
+        .map(|&(left_index, right_index)| pair_blocks(left_index, right_index))
+        .collect()
+}
+
+/// The AES atomic multipoles `M(t) = (Q, μ, Θ)` at fixed `P` over the
+/// periodic Γ-folded moment blocks (`build_aes_moment_block_cache_periodic`
+/// and `build_aes_atomic_multipoles`), which are `stored` or built here a chunk
+/// at a time. They are accumulated in the order of [`moment_shell_pairs`].
+fn aes_moments_jet<
+    const GD: usize,
+    const GO: usize,
+    const GN: usize,
+    const D: usize,
+    const O: usize,
+    const N: usize,
+>(
+    seed: &CartesianOverlapSeed,
+    inputs: &AesInputs,
+    geometry: &SeededGeometry<Jet<GD, GO, GN>>,
+    density: &JetMat<Jet<D, O, N>>,
+    q_atom: &[Jet<D, O, N>],
+    stored: Option<&[PairMomentBlocks<Jet<GD, GO, GN>>]>,
+) -> Result<JetMoments<Jet<D, O, N>>> {
+    let shells = seed.shells();
+    let nat = geometry.positions.len();
+    let zero = Jet::<D, O, N>::constant(0.0);
+    let mut dipoles = vec![[zero; 3]; nat];
+    let mut second_moments = vec![[[zero; 3]; 3]; nat];
+    let pairs = moment_shell_pairs(shells.len());
+    let mut accumulate = |(left_index, right_index): (usize, usize),
+                          blocks: &PairMomentBlocks<Jet<GD, GO, GN>>| {
+        let (left, right) = (&shells[left_index], &shells[right_index]);
+        match blocks {
+            PairMomentBlocks::SameAtom(averaged) => accumulate_moments(
+                left,
+                right,
+                density,
+                left_index == right_index,
+                left.atom_index,
+                averaged,
+                1.0,
+                &mut dipoles,
+                &mut second_moments,
+            ),
+            PairMomentBlocks::Offsite(left_sum, right_sum) => {
+                accumulate_moments(
                     left,
                     right,
                     density,
-                    left_index == right_index,
+                    false,
                     left.atom_index,
-                    &averaged,
-                    1.0,
+                    left_sum,
+                    0.5,
                     &mut dipoles,
                     &mut second_moments,
-                ),
-                PairMomentBlocks::Offsite(left_sum, right_sum) => {
-                    accumulate_moments(
-                        left,
-                        right,
-                        density,
-                        false,
-                        left.atom_index,
-                        &left_sum,
-                        0.5,
-                        &mut dipoles,
-                        &mut second_moments,
-                    );
-                    accumulate_moments(
-                        left,
-                        right,
-                        density,
-                        false,
-                        right.atom_index,
-                        &right_sum,
-                        0.5,
-                        &mut dipoles,
-                        &mut second_moments,
-                    );
+                );
+                accumulate_moments(
+                    left,
+                    right,
+                    density,
+                    false,
+                    right.atom_index,
+                    right_sum,
+                    0.5,
+                    &mut dipoles,
+                    &mut second_moments,
+                );
+            }
+        }
+    };
+    match stored {
+        Some(stored) => {
+            if stored.len() != pairs.len() {
+                return Err(invalid(format!(
+                    "{} stored AES moment blocks for {} shell pairs",
+                    stored.len(),
+                    pairs.len()
+                )));
+            }
+            for (&pair, blocks) in pairs.iter().zip(stored) {
+                accumulate(pair, blocks);
+            }
+        }
+        None => {
+            for chunk in pairs.chunks(FROZEN_PAIR_CHUNK) {
+                let built = aes_pair_moments(seed, inputs, geometry, chunk)?;
+                for (&pair, blocks) in chunk.iter().zip(&built) {
+                    accumulate(pair, blocks);
                 }
             }
         }
@@ -3342,18 +3619,26 @@ fn moment_taylor_coefficient<const D: usize, const O: usize, const N: usize>(
 /// moments, its potentials against `δM(t)`, and the bilinear completion (the
 /// module docs). Also returns the identity residual
 /// `|E₀ − ½ V₀·M₀|` so the caller can gate the bilinear form.
-fn aes_energy_jet<const D: usize, const O: usize, const N: usize>(
+fn aes_energy_jet<
+    const GD: usize,
+    const GO: usize,
+    const GN: usize,
+    const D: usize,
+    const O: usize,
+    const N: usize,
+>(
     seed: &CartesianOverlapSeed,
     inputs: &AesInputs,
-    geometry: &SeededGeometry<Jet<D, O, N>>,
+    geometry: &SeededGeometry<Jet<GD, GO, GN>>,
     density: &JetMat<Jet<D, O, N>>,
     q_atom: &[Jet<D, O, N>],
     phase: ReciprocalPhase,
+    stored: Option<&[PairMomentBlocks<Jet<GD, GO, GN>>]>,
 ) -> Result<(Jet<D, O, N>, f64)> {
     let nat = geometry.positions.len();
     let moments = {
         let _moments = crate::profiler::profile_scope("frozen.aes.moments");
-        aes_moments_jet(seed, inputs, geometry, density, q_atom)?
+        aes_moments_jet(seed, inputs, geometry, density, q_atom, stored)?
     };
     let _interactions = crate::profiler::profile_scope("frozen.aes.interactions");
     // The base multipoles: the seeded moments' VALUES, with the converged
@@ -3381,29 +3666,38 @@ fn aes_energy_jet<const D: usize, const O: usize, const N: usize>(
     } else {
         base.dipole_kernel_scale = Some(scales);
     }
-    // E(t) = ½ M(t)·V(t) with V(t) = T(t)·M(t): the interaction is LINEAR in
-    // the moments, so V(t) is the sum over the Taylor coefficients M_α of the
-    // Jet moments of τ^α·(T(t)·M_α) — one Jet-geometry interaction per
-    // coefficient set, exact at every order the Jet carries (the old
-    // order-2 completion `V₀·δM + ½ δM₁ᵀT₀δM₁` is this sum truncated at 2).
-    // The base coefficient (α = 0) is the first set.
+    // E(t) = ½ M(t)ᵀ T(t) M(t) with a SYMMETRIC T: the potential T·M is the
+    // moment derivative of this quadratic form. Split the Taylor coefficients
+    // of the moments at half the Jet order, M = L + H with L the coefficients
+    // |α| ≤ O/2. H·T·H starts above the order the Jet carries, so
+    //
+    //   E = ½ L·(T L) + H·(T L) = (½ L + H)·V,   V = T(t)·L(t),
+    //
+    // and only the sets of L need an interaction: 1 + D of them instead of
+    // all N at orders 2 and 3. V is the sum over the coefficients of L of
+    // τ^α·(T(t)·M_α), one Jet-geometry interaction per set, exact at every
+    // order the Jet carries. The base coefficient (α = 0) is the first set.
     //
     // design §12 PERF: every set shares the seeded geometry, so the sets are
     // interacted in ONE call that builds the geometry-only kernels (the Ewald
     // lattice sums above all) once; each set's potential is bit-identical to
     // its own `aes_interaction`, and they are accumulated below in the order
     // the per-coefficient loop used.
+    let is_low = |alpha: &[u8; D]| {
+        2 * alpha.iter().map(|&power| usize::from(power)).sum::<usize>() <= O
+    };
     let coefficients: Vec<(usize, AesAtomicMultipoles)> = Jet::<D, O, N>::MULTI_INDEX
         .iter()
         .enumerate()
         .skip(1)
+        .filter(|(_, alpha)| is_low(alpha))
         .filter_map(|(k, alpha)| moment_taylor_coefficient(&moments, &base, alpha).map(|c| (k, c)))
         .collect();
     let mut sets: Vec<&AesAtomicMultipoles> = Vec::with_capacity(1 + coefficients.len());
     sets.push(&base);
     sets.extend(coefficients.iter().map(|(_, coefficient)| coefficient));
     let mut interactions =
-        aes_interactions::<D, O, N>(geometry, &sets, Some(&inputs.dipole_scales), false, phase)?
+        aes_interactions::<GD, GO, GN>(geometry, &sets, Some(&inputs.dipole_scales), false, phase)?
             .into_iter();
     let kernel = interactions
         .next()
@@ -3412,10 +3706,17 @@ fn aes_energy_jet<const D: usize, const O: usize, const N: usize>(
     let base_potential = kernel.values();
     let identity_residual =
         (base_potential.energy - 0.5 * contract_potential_f64(&base_potential, &base)).abs();
+    let vector = |v: &[Jet<GD, GO, GN>; 3]| -> [Jet<D, O, N>; 3] {
+        std::array::from_fn(|axis| promote(&v[axis]))
+    };
     let mut potential = JetMoments {
-        charges: kernel.charge_potential.clone(),
-        dipoles: kernel.dipole_potential.clone(),
-        quadrupoles: kernel.quadrupole_potential.clone(),
+        charges: kernel.charge_potential.iter().map(promote).collect(),
+        dipoles: kernel.dipole_potential.iter().map(vector).collect(),
+        quadrupoles: kernel
+            .quadrupole_potential
+            .iter()
+            .map(|q| std::array::from_fn(|row| vector(&q[row])))
+            .collect(),
     };
     if interactions.len() != coefficients.len() {
         return Err(invalid(format!(
@@ -3428,28 +3729,39 @@ fn aes_energy_jet<const D: usize, const O: usize, const N: usize>(
         let alpha = &Jet::<D, O, N>::MULTI_INDEX[*k];
         let tau = monomial_jet::<D, O, N>(alpha);
         for atom in 0..nat {
-            potential.charges[atom] += tau * contribution.charge_potential[atom];
+            potential.charges[atom] += tau * promote(&contribution.charge_potential[atom]);
             for axis in 0..3 {
-                potential.dipoles[atom][axis] += tau * contribution.dipole_potential[atom][axis];
+                potential.dipoles[atom][axis] +=
+                    tau * promote(&contribution.dipole_potential[atom][axis]);
                 for other in 0..3 {
                     potential.quadrupoles[atom][axis][other] +=
-                        tau * contribution.quadrupole_potential[atom][axis][other];
+                        tau * promote(&contribution.quadrupole_potential[atom][axis][other]);
                 }
             }
         }
     }
+    // ½ L + H, coefficient by coefficient.
+    let weighted = |moment: &Jet<D, O, N>| -> Jet<D, O, N> {
+        let mut c = *moment.taylor_coefficients();
+        for (value, alpha) in c.iter_mut().zip(Jet::<D, O, N>::MULTI_INDEX.iter()) {
+            if is_low(alpha) {
+                *value *= 0.5;
+            }
+        }
+        Jet::from_taylor(c)
+    };
     let mut energy = Jet::<D, O, N>::constant(0.0);
     for atom in 0..nat {
-        energy += moments.charges[atom] * potential.charges[atom];
+        energy += weighted(&moments.charges[atom]) * potential.charges[atom];
         for axis in 0..3 {
-            energy += moments.dipoles[atom][axis] * potential.dipoles[atom][axis];
+            energy += weighted(&moments.dipoles[atom][axis]) * potential.dipoles[atom][axis];
             for other in 0..3 {
-                energy += moments.quadrupoles[atom][axis][other]
+                energy += weighted(&moments.quadrupoles[atom][axis][other])
                     * potential.quadrupoles[atom][axis][other];
             }
         }
     }
-    Ok((energy * 0.5, identity_residual))
+    Ok((energy, identity_residual))
 }
 
 // ---------------------------------------------------------------------------
@@ -3519,6 +3831,7 @@ pub(crate) fn aes_cartesian_hessian_jet(
                 &density,
                 &q_atom,
                 ReciprocalPhase::General,
+                None,
             )?;
             if !(residual <= 1e-10 * energy.value().abs().max(1e-6)) {
                 return Err(invalid(format!(
@@ -3582,18 +3895,6 @@ fn aniso_fields_jet<const D: usize, const O: usize, const N: usize>(
         }
     }
     Ok(fields)
-}
-
-/// `Tr[P H_aniso(t)]`: the periodic Γ fold of `build_generated_h0_anisotropy`
-/// over Jet moment blocks (the 10 `H0_MULTIPOLE_POWERS`) and the Jet fields.
-fn aniso_energy_jet<const D: usize, const O: usize, const N: usize>(
-    ctx: &FrozenContext<'_>,
-    inputs: &AnisoInputs,
-    geometry: &SeededGeometry<Jet<D, O, N>>,
-    density: &JetMat<Jet<D, O, N>>,
-) -> Result<Jet<D, O, N>> {
-    let matrix = aniso_matrix_jet(&ctx.seed, inputs, geometry, density.len())?;
-    Ok(jet_trace_jets(density, &matrix))
 }
 
 /// `H_aniso(t)`: the Γ fold of `build_generated_h0_anisotropy` over Jet
@@ -3894,6 +4195,43 @@ impl<'a> FrozenContext<'a> {
         phase: ReciprocalPhase,
         parameter_class: Option<&str>,
     ) -> Result<FrozenEnergy<Jet<D, O, N>>> {
+        self.frozen_energy_staged(
+            geometry,
+            None,
+            geometry,
+            density,
+            spin_densities,
+            phase,
+            parameter_class,
+        )
+    }
+
+    /// [`Self::frozen_energy_selected`] with every geometry-only factor (the
+    /// matrices, the image sums, the multipole interaction) built on `factors`,
+    /// a seed of the SAME base geometry whose `GD` directions are the first
+    /// `GD` of `geometry`. The densities enter each sector through a product
+    /// or a pair function of the charges, so a seed carrying only the geometry
+    /// orders the caller reads spares the density variables the image sums.
+    ///
+    /// The coefficients of geometry order `<= GO` are those of the one-seed
+    /// functional; a coefficient of higher geometry order is NOT a derivative.
+    fn frozen_energy_staged<
+        const GD: usize,
+        const GO: usize,
+        const GN: usize,
+        const D: usize,
+        const O: usize,
+        const N: usize,
+    >(
+        &self,
+        factors: &SeededGeometry<Jet<GD, GO, GN>>,
+        blocks: Option<&FrozenBlocks<Jet<GD, GO, GN>>>,
+        geometry: &SeededGeometry<Jet<D, O, N>>,
+        density: &JetMat<Jet<D, O, N>>,
+        spin_densities: Option<(&JetMat<Jet<D, O, N>>, &JetMat<Jet<D, O, N>>)>,
+        phase: ReciprocalPhase,
+        parameter_class: Option<&str>,
+    ) -> Result<FrozenEnergy<Jet<D, O, N>>> {
         let reads = |sector| match parameter_class {
             Some("h0_selfenergy" | "h0_selfenergy_cn" | "h0_kshell") => sector == "h0",
             Some("repulsion_alpha" | "repulsion_zeff") => sector == "repulsion",
@@ -3903,6 +4241,8 @@ impl<'a> FrozenContext<'a> {
             Some("fock_cscale") => sector == "exchange",
             Some("spin_scale") => sector == "spin",
             Some("aes_dipole_scale") => matches!(sector, "aes" | "aniso"),
+            // Not a parameter: the field legs, linear in the dipole moment.
+            Some("field") => sector == "field",
             // Basis/descriptor parameters can move every sector through
             // S, CN or the EEQ charges. Unknown classes keep the full route.
             _ => true,
@@ -3930,13 +4270,13 @@ impl<'a> FrozenContext<'a> {
                 nao = self.nao
             )));
         }
-        if geometry.driver_order < O {
+        if factors.driver_order < GO || geometry.driver_order < O {
             return Err(GxtbError::NotImplemented {
                 feature: format!(
                     "an order-{O} frozen functional from a geometry whose descriptor legs are \
                      seeded exactly only to order {} (a Route-A seed, design §1.4(b), carries \
                      every order)",
-                    geometry.driver_order
+                    geometry.driver_order.min(factors.driver_order)
                 ),
                 stage: "parameter-direction frozen-Fock derivatives (design §1.4(b)/(c))"
                     .to_string(),
@@ -3949,11 +4289,20 @@ impl<'a> FrozenContext<'a> {
         // per-image pair blocks.
         let _profile = crate::profiler::profile_scope("frozen.energy_full");
         let potential = self.potential;
+        let moments = blocks.and_then(|blocks| blocks.moments.as_deref());
         let mut sectors = Vec::new();
 
         // --- S(t), H0(t), the Pulay term and the Mulliken chain. ---
-        let mut overlap =
-            jet_square_matrix(&self.seed, geometry, MatrixKind::RawOverlap, self.nao)?;
+        let matrix = |stored: Option<&JetMat<Jet<GD, GO, GN>>>,
+                      build: &dyn Fn() -> Result<JetMat<Jet<GD, GO, GN>>>| {
+            match stored {
+                Some(matrix) => Ok(promote_matrix(matrix)),
+                None => build().map(|matrix| promote_matrix(&matrix)),
+            }
+        };
+        let mut overlap: JetMat<Jet<D, O, N>> = matrix(blocks.map(|blocks| &blocks.overlap), &|| {
+            jet_square_matrix(&self.seed, factors, MatrixKind::RawOverlap, self.nao)
+        })?;
         // The production metric, not the bare fold: `integrals::cycle_build`
         // adds `overlap_diagonal_shift·I` to the raw overlap, so `S` as every
         // production energy sees it — the Mulliken chain
@@ -3972,7 +4321,9 @@ impl<'a> FrozenContext<'a> {
             }
         }
         if reads("h0") {
-            let h0 = jet_square_matrix(&self.seed, geometry, MatrixKind::H0, self.nao)?;
+            let h0 = matrix(blocks.and_then(|blocks| blocks.h0.as_ref()), &|| {
+                jet_square_matrix(&self.seed, factors, MatrixKind::H0, self.nao)
+            })?;
             sectors.push(SectorEnergy {
                 name: "h0",
                 energy: jet_trace_jets(density, &h0),
@@ -4013,6 +4364,44 @@ impl<'a> FrozenContext<'a> {
             });
         }
 
+        // --- the NN density correction: a function of the Mulliken charges
+        // and moments, which S(t) and P(t) move, and of the network's
+        // features, which move when the shifts follow the geometry.
+        if let Some(head) = potential
+            .density_head
+            .as_ref()
+            .filter(|_| reads("nn_density"))
+        {
+            let m_atom = match spin_densities {
+                Some((alpha, beta)) => {
+                    let populations = |density| {
+                        // `0 − (0 − p) = p`: the reference occupations cancel.
+                        mulliken_shell_charges_jet(
+                            &overlap,
+                            density,
+                            &potential.ao_shell,
+                            &vec![0.0; potential.reference_shell_populations.len()],
+                        )
+                    };
+                    let shells: Vec<_> = populations(beta)
+                        .into_iter()
+                        .zip(populations(alpha))
+                        .map(|(b, a)| b - a)
+                        .collect();
+                    atom_sums_jet(&shells, &potential.shell_atoms, self.nat)
+                }
+                None => vec![Jet::constant(0.0); self.nat],
+            };
+            sectors.push(SectorEnergy {
+                name: "nn_density",
+                energy: head.energy_jet(
+                    &q_atom,
+                    &m_atom,
+                    geometry.parameters.density_moves.as_ref(),
+                )?,
+            });
+        }
+
         // --- the uniform external field (molecular): the production term
         // `E = −F·[Σ_A q_A R_A + Σ_A μ_A]` with the field a Jet over the seed's
         // field legs on top of the converged base field. Linear in F and in
@@ -4030,7 +4419,8 @@ impl<'a> FrozenContext<'a> {
                 energy += -(q_atom[atom] * projection);
             }
             if let Some(aes) = &self.aes {
-                let moments = aes_moments_jet(&self.seed, aes, geometry, density, &q_atom)?;
+                let moments =
+                    aes_moments_jet(&self.seed, aes, factors, density, &q_atom, moments)?;
                 for dipole in &moments.dipoles {
                     energy += -(field[0] * dipole[0] + field[1] * dipole[1] + field[2] * dipole[2]);
                 }
@@ -4043,7 +4433,9 @@ impl<'a> FrozenContext<'a> {
 
         if let Some(acp) = self.acp.as_ref().filter(|_| reads("acp")) {
             let _sector = crate::profiler::profile_scope("frozen.sector.acp");
-            let b = jet_projector_matrix(&self.seed, geometry, self.nao)?;
+            let b = matrix(blocks.and_then(|blocks| blocks.projector.as_ref()), &|| {
+                jet_projector_matrix(&self.seed, factors, self.nao)
+            })?;
             sectors.push(SectorEnergy {
                 name: "acp",
                 energy: acp_energy_jet(&b, acp.weights.as_deref(), density),
@@ -4054,7 +4446,7 @@ impl<'a> FrozenContext<'a> {
             charge_family_jet(
                 self,
                 charge,
-                geometry,
+                factors,
                 &q_shell,
                 &q_atom,
                 phase,
@@ -4065,12 +4457,12 @@ impl<'a> FrozenContext<'a> {
             let _sector = crate::profiler::profile_scope("frozen.sector.repulsion");
             sectors.push(SectorEnergy {
                 name: "charge.repulsion",
-                energy: repulsion_energy_jet(repulsion, geometry, &q_atom)?,
+                energy: repulsion_energy_jet(repulsion, factors, &q_atom)?,
             });
         }
         if let Some(d4) = self.d4.as_ref().filter(|_| reads("d4")) {
             let _sector = crate::profiler::profile_scope("frozen.sector.d4");
-            let (scf, atm) = d4_energy_jet(d4, geometry, &q_atom)?;
+            let (scf, atm) = d4_energy_jet(d4, factors, &q_atom)?;
             sectors.push(SectorEnergy {
                 name: "charge.d4",
                 energy: scf,
@@ -4189,7 +4581,7 @@ impl<'a> FrozenContext<'a> {
         if let Some(aes) = self.aes.as_ref().filter(|_| reads("aes")) {
             let _sector = crate::profiler::profile_scope("frozen.sector.aes");
             let (energy, residual) =
-                aes_energy_jet(&self.seed, aes, geometry, density, &q_atom, phase)?;
+                aes_energy_jet(&self.seed, aes, factors, density, &q_atom, phase, moments)?;
             if !(residual <= 1.0e-10 * energy.value().abs().max(1.0e-6)) {
                 return Err(invalid(format!(
                     "the AES energy is not the bilinear form ½ V·M of its own potentials \
@@ -4203,9 +4595,20 @@ impl<'a> FrozenContext<'a> {
         }
         if let Some(aniso) = self.aniso.as_ref().filter(|_| reads("aniso")) {
             let _sector = crate::profiler::profile_scope("frozen.sector.aniso");
+            let anisotropy = matrix(blocks.and_then(|blocks| blocks.anisotropy.as_ref()), &|| {
+                aniso_matrix_jet(&self.seed, aniso, factors, self.nao)
+            })?;
             sectors.push(SectorEnergy {
                 name: "h0_anisotropy",
-                energy: aniso_energy_jet(self, aniso, geometry, density)?,
+                energy: jet_trace_jets(density, &anisotropy),
+            });
+        }
+        // The atomic energy increments of an NN model that follows the
+        // geometry: an offset no density or matrix element reads.
+        if let Some(offset) = geometry.parameters.energy_offset.filter(|_| reads("increment")) {
+            sectors.push(SectorEnergy {
+                name: "increment",
+                energy: offset,
             });
         }
         let mut total = Jet::<D, O, N>::constant(0.0);
@@ -4227,6 +4630,17 @@ impl<'a> FrozenContext<'a> {
         self.seed.disable_static_blocks();
     }
 
+    /// `∂E/∂f` of the features the density head of the shifts reads, at the
+    /// populations of a closed shell; empty without a head.
+    pub(crate) fn density_feature_slopes(&self) -> Result<Vec<f64>> {
+        let Some(head) = &self.potential.density_head else {
+            return Ok(Vec::new());
+        };
+        let charges = path_hessian::mulliken_atom_charges(self)?;
+        let slopes = head.reverse(&charges, &vec![0.0; self.nat], None, None)?;
+        Ok([slopes.scalars, slopes.rows].concat())
+    }
+
     /// Whether this context describes a molecule (no cell, home image only).
     pub(crate) fn is_molecular(&self) -> bool {
         self.cell.is_none()
@@ -4241,6 +4655,22 @@ impl<'a> FrozenContext<'a> {
         geometry: &SeededGeometry<Jet<D, O, N>>,
     ) -> Result<FrozenEnergy<Jet<D, O, N>>> {
         self.frozen_energy(geometry, ReciprocalPhase::General)
+    }
+
+    /// `−F·μ(P; R)` alone, with the derivatives of [`Self::on_seed`] along
+    /// the field legs of `geometry` and any other.
+    pub(crate) fn field_sector_on_seed<const D: usize, const O: usize, const N: usize>(
+        &self,
+        geometry: &SeededGeometry<Jet<D, O, N>>,
+    ) -> Result<FrozenEnergy<Jet<D, O, N>>> {
+        let density = jet_constant_matrix::<D, O, N>(self.density);
+        self.frozen_energy_selected(
+            geometry,
+            &density,
+            None,
+            ReciprocalPhase::General,
+            Some("field"),
+        )
     }
 
     /// [`Self::on_seed`] over a Jet-valued density (see
@@ -4331,6 +4761,93 @@ impl<'a> FrozenContext<'a> {
             Some((alpha, beta)),
             ReciprocalPhase::General,
             parameter_class,
+        )
+    }
+
+    /// The AO-pair factors of this functional on a seed of its geometry.
+    ///
+    /// # Errors
+    /// The seed errors.
+    pub(crate) fn blocks<const D: usize, const O: usize, const N: usize>(
+        &self,
+        geometry: &SeededGeometry<Jet<D, O, N>>,
+    ) -> Result<FrozenBlocks<Jet<D, O, N>>> {
+        let _scope = crate::profiler::profile_scope("frozen.blocks");
+        let seed = &self.seed;
+        Ok(FrozenBlocks {
+            overlap: jet_square_matrix(seed, geometry, MatrixKind::RawOverlap, self.nao)?,
+            h0: Some(jet_square_matrix(seed, geometry, MatrixKind::H0, self.nao)?),
+            projector: self
+                .acp
+                .as_ref()
+                .map(|_| jet_projector_matrix(seed, geometry, self.nao))
+                .transpose()?,
+            anisotropy: self
+                .aniso
+                .as_ref()
+                .map(|aniso| aniso_matrix_jet(seed, aniso, geometry, self.nao))
+                .transpose()?,
+            moments: self
+                .aes
+                .as_ref()
+                .map(|aes| {
+                    aes_pair_moments(seed, aes, geometry, &moment_shell_pairs(seed.shells().len()))
+                })
+                .transpose()?,
+        })
+    }
+
+    /// The functional with its geometry-only factors on the seed `factors`,
+    /// whose directions are the first `GD` of `geometry`, and its AO-pair
+    /// factors `blocks` on the same directions ([`Self::frozen_energy_staged`]);
+    /// `density` is the total density, and an open-shell context reads
+    /// `spin_densities` as well.
+    ///
+    /// # Errors
+    /// Seeds whose base geometries disagree, a shape mismatch, the sector
+    /// errors.
+    pub(crate) fn on_seeds<
+        const GD: usize,
+        const GO: usize,
+        const GN: usize,
+        const D: usize,
+        const O: usize,
+        const N: usize,
+    >(
+        &self,
+        factors: &SeededGeometry<Jet<GD, GO, GN>>,
+        blocks: &FrozenBlocks<Jet<GD, GO, GN>>,
+        geometry: &SeededGeometry<Jet<D, O, N>>,
+        density: &JetMat<Jet<D, O, N>>,
+        spin_densities: Option<(&JetMat<Jet<D, O, N>>, &JetMat<Jet<D, O, N>>)>,
+    ) -> Result<FrozenEnergy<Jet<D, O, N>>> {
+        if self.spin.is_some() != spin_densities.is_some() {
+            return Err(invalid(
+                "the staged frozen functional takes per-spin densities exactly on an open-shell \
+                 state"
+                    .to_string(),
+            ));
+        }
+        let same_base = factors.positions.len() == geometry.positions.len()
+            && factors
+                .positions
+                .iter()
+                .flatten()
+                .zip(geometry.positions.iter().flatten())
+                .all(|(x, y)| x.value() == y.value());
+        if !same_base {
+            return Err(invalid(
+                "the staged frozen functional needs two seeds of one geometry".to_string(),
+            ));
+        }
+        self.frozen_energy_staged(
+            factors,
+            Some(blocks),
+            geometry,
+            density,
+            spin_densities,
+            ReciprocalPhase::General,
+            None,
         )
     }
 
@@ -4445,7 +4962,8 @@ impl<'a> FrozenContext<'a> {
 
     /// The frozen functional on one Cartesian dof (`3κ + β`) and one Voigt
     /// direction of `basis` (one `Jet<2, 2, 6>`, the post-strain Cartesian
-    /// frame).
+    /// frame): one entry of [`Self::mixed_block`] at a time, for the gates.
+    #[cfg(test)]
     pub(crate) fn mixed(
         &self,
         basis: StrainBasis,
@@ -4463,6 +4981,42 @@ impl<'a> FrozenContext<'a> {
         )?;
         let geometry = self.seed.seed::<2, 2, 6>(&directions)?;
         self.frozen_energy(&geometry, ReciprocalPhase::General)
+    }
+
+    /// The whole mixed block `∂²E_frozen/∂u_{κβ}∂v_I`, `[3κ+β][I]`, of the
+    /// functional `evaluate` runs on a seed: `9 N` evaluations of one
+    /// coordinate and two strains each. Larger groups need fewer evaluations
+    /// but a Jet product grows faster than the entries it holds: on a
+    /// three-atom cell one, two and three strains per evaluation took 23.9,
+    /// 19.5 and 21.2 s for the whole relaxed-ion tensor, and three coordinates
+    /// with three strains took 31.4 s.
+    pub(crate) fn mixed_block(
+        &self,
+        basis: StrainBasis,
+        evaluate: impl Fn(&SeededGeometry<Jet<3, 2, 10>>) -> Result<FrozenEnergy<Jet<3, 2, 10>>> + Sync,
+    ) -> Result<Vec<[f64; 6]>> {
+        use rayon::prelude::*;
+        let passes = (0..9 * self.nat)
+            .into_par_iter()
+            .map(|pass| {
+                let (dof, first) = (pass / 3, 2 * (pass % 3));
+                let mut pattern = vec![[0.0; 3]; self.nat];
+                pattern[dof / 3][dof % 3] = 1.0;
+                let list = vec![
+                    Direction::Cartesian(pattern),
+                    voigt_strain_direction(basis, first, 1.0)?,
+                    voigt_strain_direction(basis, first + 1, 1.0)?,
+                ];
+                let geometry = self.seed.seed::<3, 2, 10>(&JetDirections::new(list, 2)?)?;
+                Ok(evaluate(&geometry)?.total.hessian()[0])
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let mut mixed = vec![[0.0; 6]; 3 * self.nat];
+        for (pass, row) in passes.iter().enumerate() {
+            let first = 2 * (pass % 3);
+            mixed[pass / 3][first..first + 2].copy_from_slice(&row[1..]);
+        }
+        Ok(mixed)
     }
 }
 
@@ -4521,7 +5075,7 @@ impl FrozenStrainSecondDerivative {
 /// state (derivative buffers not required — the functional reads `P`, `W` and
 /// the converged kernels only).
 ///
-/// `with_mixed` adds the `3N × 6` mixed block (18N further Jet
+/// `with_mixed` adds the `3N × 6` mixed block (9N further Jet
 /// evaluations of the whole functional).
 ///
 /// # Errors
@@ -4552,13 +5106,9 @@ pub(crate) fn frozen_strain_second_derivative_for_state(
         .collect();
     let mut mixed = Vec::new();
     if with_mixed {
-        mixed = vec![[0.0; 6]; 3 * ctx.nat];
-        for dof in 0..3 * ctx.nat {
-            for voigt in 0..6 {
-                let energy = ctx.mixed(basis, dof, voigt)?;
-                mixed[dof][voigt] = energy.total.hessian()[0][1];
-            }
-        }
+        mixed = ctx.mixed_block(basis, |geometry| {
+            ctx.frozen_energy(geometry, ReciprocalPhase::General)
+        })?;
     }
     Ok(FrozenStrainSecondDerivative {
         basis,
@@ -4638,7 +5188,7 @@ fn assemble(
     for voigt in 0..6 {
         basis.shear_weight(voigt)?;
     }
-    let mut scf_options = options.clone();
+    let mut scf_options = crate::nn::path::fitted(options, molecule)?;
     scf_options.include_derivative_buffers = true;
     let (point, mut generated) =
         calculator.calculate_with_generated_state(molecule, scf_options.clone())?;
@@ -4781,29 +5331,64 @@ impl Assembled {
         basis: StrainBasis,
         frame: MixedDerivativeFrame,
     ) -> Result<InternalStrain> {
-        let natoms = self.forces.len();
-        let mut frame_correction = vec![[0.0; 6]; 3 * natoms];
-        for (atom, force) in self.forces.iter().enumerate() {
-            for beta in 0..3 {
-                for voigt in 0..6 {
-                    frame_correction[3 * atom + beta][voigt] =
-                        MixedDerivativeFrame::affine_force_correction(basis, voigt, beta, *force)?;
-                }
+        post_strain_internal_strain(
+            self.lambda_post.clone(),
+            &self.forces,
+            basis,
+            frame,
+            self.response.converged(),
+            self.response.warnings().to_vec(),
+            self.response.provenance,
+        )
+    }
+}
+
+/// An analytic `Λ` assembled in the post-strain Cartesian frame, with its
+/// reference forces' frame-correction table, converted to `frame`. Shared by
+/// the restricted assembly and the open-shell one
+/// (`strain_response_uhf::relaxed_ion_elastic_blocks_unrestricted`).
+pub(crate) fn post_strain_internal_strain(
+    lambda_post: Vec<[f64; 6]>,
+    forces: &[[f64; 3]],
+    basis: StrainBasis,
+    frame: MixedDerivativeFrame,
+    converged: bool,
+    warnings: Vec<String>,
+    provenance: Provenance,
+) -> Result<InternalStrain> {
+    let mut frame_correction = vec![[0.0; 6]; 3 * forces.len()];
+    for (atom, force) in forces.iter().enumerate() {
+        for beta in 0..3 {
+            for voigt in 0..6 {
+                frame_correction[3 * atom + beta][voigt] =
+                    MixedDerivativeFrame::affine_force_correction(basis, voigt, beta, *force)?;
             }
         }
-        let post = InternalStrain {
-            lambda: self.lambda_post.clone(),
-            route: InternalStrainRoute::Analytic,
-            frame: MixedDerivativeFrame::PostStrainCartesian,
-            basis,
-            base_forces: self.forces.clone(),
-            frame_correction,
-            converged: self.response.converged(),
-            warnings: self.response.warnings().to_vec(),
-            provenance: self.response.provenance,
-        };
-        post.in_frame(frame)
     }
+    let post = InternalStrain {
+        lambda: lambda_post,
+        route: InternalStrainRoute::Analytic,
+        frame: MixedDerivativeFrame::PostStrainCartesian,
+        basis,
+        base_forces: forces.to_vec(),
+        frame_correction,
+        converged,
+        warnings,
+        provenance,
+    };
+    post.in_frame(frame)
+}
+
+/// The closed-shell `Λ` in the post-strain Cartesian frame (the raw
+/// `lambda_post`), for the open-shell twin gate.
+#[cfg(test)]
+pub(crate) fn analytic_lambda_post(
+    calculator: &GxtbCalculator,
+    molecule: &Molecule,
+    options: &GeneratedScfOptions,
+    solver: &ResponseSolverConfig,
+) -> Result<Vec<[f64; 6]>> {
+    Ok(assemble(calculator, molecule, options, StrainBasis::Engineering, solver, true)?.lambda_post)
 }
 
 /// The analytic clamped-ion elastic tensor of design §7:
@@ -4832,7 +5417,7 @@ impl Assembled {
 /// (distorted NaCl) and `1.510e-7` (ideal NaCl) — a hundredfold inside the
 /// bound, with NO tolerance loosened. The analytic side never moved; its
 /// interchange asymmetry is `9.439e-15`. `docs/development.md` (§strain response) carries
-/// the two hypotheses that were killed by measurement on the way.
+/// the two hypotheses that were ruled out by measurement on the way.
 ///
 /// Wired since the strain response wiring wave: [`crate::elastic::analytic_elastic_constants`]
 /// is the production `--elastic` route for closed-shell cells, with the
@@ -4868,6 +5453,18 @@ pub fn analytic_internal_strain_report(
     strain_options: &InternalStrainOptions,
     solver: &ResponseSolverConfig,
 ) -> Result<InternalStrain> {
+    if matches!(
+        options.reference_class_for(molecule),
+        crate::integrals::ReferenceClass::Unrestricted { .. }
+    ) {
+        return super::strain_response_uhf::internal_strain_unrestricted(
+            calculator,
+            molecule,
+            options,
+            strain_options,
+            solver,
+        );
+    }
     assemble(
         calculator,
         molecule,
@@ -6579,6 +7176,102 @@ mod tests {
              {worst_prediction:.3e} Eh, so the composition relation \
              `g_I(a) = Σ_ab Ψ'_ab (E^(I)(1 + a E^(J)))_ab` is not what the probes do"
         );
+    }
+
+    /// Every entry of the grouped mixed block is the entry its own
+    /// one-coordinate, one-strain Jet holds.
+    #[test]
+    fn the_mixed_block_holds_every_single_coordinate_and_strain_entry() {
+        let calculator = calculator();
+        let crystal = distorted_nacl();
+        let options = scf();
+        let (generated, density) = converged(&calculator, &crystal, &options);
+        let ctx = FrozenContext::gather(&calculator, &crystal, &options, &generated, &density)
+            .expect("context");
+        // The tensor basis differs from the engineering one in the shears.
+        let basis = StrainBasis::Tensor;
+        let block = ctx
+            .mixed_block(basis, |geometry| ctx.frozen_energy(geometry, ReciprocalPhase::General))
+            .expect("mixed block");
+        assert_eq!(block.len(), 3 * crystal.len());
+        for (dof, row) in block.iter().enumerate() {
+            for (voigt, &value) in row.iter().enumerate() {
+                let single = ctx.mixed(basis, dof, voigt).expect("mixed").total.hessian()[0][1];
+                assert!(
+                    (value - single).abs() <= 1.0e-11,
+                    "[{dof}][{voigt}]: {value:e} vs {single:e}"
+                );
+                assert!(single.abs() > 1.0e-6, "[{dof}][{voigt}] is vacuous: {single:e}");
+            }
+        }
+    }
+
+    /// The moments about the right centre taken from those about the left one
+    /// are the moments integrated about the right centre: every shell pair,
+    /// the home image and lattice images up to the cutoff, every power and
+    /// every Taylor coefficient.
+    #[test]
+    fn moved_moment_blocks_are_the_moments_about_the_other_centre() {
+        let calculator = calculator();
+        let crystal = distorted_nacl();
+        let options = scf();
+        let (generated, density) = converged(&calculator, &crystal, &options);
+        let ctx = FrozenContext::gather(&calculator, &crystal, &options, &generated, &density)
+            .expect("context");
+        let mut list = Vec::new();
+        for axis in 0..3 {
+            let mut pattern = vec![[0.0; 3]; crystal.len()];
+            pattern[1][axis] = 1.0;
+            list.push(Direction::Cartesian(pattern));
+        }
+        for voigt in [0, 3, 5] {
+            list.push(voigt_strain_direction(StrainBasis::Engineering, voigt, 1.0).expect("dir"));
+        }
+        let directions = JetDirections::new(list, 2).expect("directions");
+        let geometry = ctx.seed.seed::<6, 2, 28>(&directions).expect("seed");
+        let shells = ctx.seed.shells();
+        let images = &ctx.aes.as_ref().expect("AES inputs").moment_images;
+        let far = images.len() - 1;
+        let mut largest_order = 0;
+        let mut largest = [0.0_f64; 9];
+        for (l, r) in moment_shell_pairs(shells.len()) {
+            let (left, right) = (&shells[l], &shells[r]);
+            largest_order = largest_order.max(left.angular_momentum + right.angular_momentum);
+            let exponents = constant_exponents(&left.exponents);
+            let function = ShellFunctions {
+                angular_momentum: left.angular_momentum,
+                center: geometry.positions[left.atom_index],
+                exponents: &exponents,
+                coefficients: &geometry.coefficients[l].raw,
+            };
+            for image in [&images[0], &images[1], &images[far / 2], &images[far]] {
+                let t = translation_of(&geometry, image).expect("translation");
+                let home = geometry.positions[right.atom_index];
+                let centre: [StrainJet; 3] = std::array::from_fn(|axis| home[axis] + t[axis]);
+                let blocks = |origin| {
+                    let coefficients = &geometry.coefficients[r].raw;
+                    aes_moment_blocks_jet(left, right, &function, centre, coefficients, origin)
+                        .expect("blocks")
+                };
+                let origin = geometry.positions[left.atom_index];
+                let moved = moved_moment_blocks(
+                    &blocks(origin),
+                    std::array::from_fn(|axis| origin[axis] - centre[axis]),
+                );
+                let direct = blocks(centre);
+                assert_eq!(moved.len(), 9);
+                for (power, (a, b)) in moved.iter().zip(&direct[1..]).enumerate() {
+                    for (x, y) in a.iter().flatten().zip(b.iter().flatten()) {
+                        for (u, v) in x.taylor_coefficients().iter().zip(y.taylor_coefficients()) {
+                            largest[power] = largest[power].max(v.abs());
+                            assert!((u - v).abs() <= 1.0e-11, "({l}, {r}) {power}: {u:e} {v:e}");
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(largest_order, 4, "the fixture holds d shells");
+        assert!(largest.iter().all(|&value| value > 0.1), "{largest:?}");
     }
 
     /// Gate 4: the MIXED block `∂²E_frozen/∂u∂v`, sector by sector, against

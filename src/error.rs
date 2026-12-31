@@ -213,7 +213,6 @@ mod not_implemented_stage_audit {
         ),
         ("dfpt/ground_state.rs", include_str!("dfpt/ground_state.rs")),
         ("dfpt/kernel_q.rs", include_str!("dfpt/kernel_q.rs")),
-        ("dfpt/solve_q.rs", include_str!("dfpt/solve_q.rs")),
         (
             "integrals/cycle_build.rs",
             include_str!("integrals/cycle_build.rs"),
@@ -228,45 +227,36 @@ mod not_implemented_stage_audit {
         ("integrals/roks.rs", include_str!("integrals/roks.rs")),
         ("response/mrsf/tda.rs", include_str!("response/mrsf/tda.rs")),
         (
-            "response/mrsf/gradient.rs",
-            include_str!("response/mrsf/gradient.rs"),
+            "cli/restricted_open.rs",
+            include_str!("cli/restricted_open.rs"),
         ),
         (
-            "response/mrsf/hessian.rs",
-            include_str!("response/mrsf/hessian.rs"),
+            "integrals/roks/periodic.rs",
+            include_str!("integrals/roks/periodic.rs"),
+        ),
+        (
+            "spin/generalized_ks/mod.rs",
+            include_str!("spin/generalized_ks/mod.rs"),
         ),
         ("jet/builder.rs", include_str!("jet/builder.rs")),
         ("jet/seed.rs", include_str!("jet/seed.rs")),
         (
-            "magnetic/commensurate.rs",
-            include_str!("magnetic/commensurate.rs"),
-        ),
-        ("magnetic/field.rs", include_str!("magnetic/field.rs")),
-        ("magnetic/ecd.rs", include_str!("magnetic/ecd.rs")),
-        (
-            "magnetic/hypermagnetizability.rs",
-            include_str!("magnetic/hypermagnetizability.rs"),
-        ),
-        ("magnetic/mcd.rs", include_str!("magnetic/mcd.rs")),
-        ("magnetic/periodic.rs", include_str!("magnetic/periodic.rs")),
-        (
-            "magnetic/shielding.rs",
-            include_str!("magnetic/shielding.rs"),
+            "magnetic/magnetizability_gradient.rs",
+            include_str!("magnetic/magnetizability_gradient.rs"),
         ),
         (
-            "magnetic/susceptibility.rs",
-            include_str!("magnetic/susceptibility.rs"),
-        ),
-        (
-            "magnetic/synthetic_tb.rs",
-            include_str!("magnetic/synthetic_tb.rs"),
+            "response/time_odd_exchange.rs",
+            include_str!("response/time_odd_exchange.rs"),
         ),
         ("multipole.rs", include_str!("multipole.rs")),
         ("xafs.rs", include_str!("xafs.rs")),
-        ("nn/adjoint_jet.rs", include_str!("nn/adjoint_jet.rs")),
+        ("nn/density.rs", include_str!("nn/density.rs")),
+        ("nn/following.rs", include_str!("nn/following.rs")),
         ("nn/force_training.rs", include_str!("nn/force_training.rs")),
         ("nn/hessian.rs", include_str!("nn/hessian.rs")),
         ("nn/model/tangent.rs", include_str!("nn/model/tangent.rs")),
+        ("nn/path.rs", include_str!("nn/path.rs")),
+        ("nn/path_hessian.rs", include_str!("nn/path_hessian.rs")),
         ("nn/train.rs", include_str!("nn/train.rs")),
         ("optimizer.rs", include_str!("optimizer.rs")),
         ("periodic/reduced.rs", include_str!("periodic/reduced.rs")),
@@ -282,14 +272,6 @@ mod not_implemented_stage_audit {
             include_str!("response/cubic_force.rs"),
         ),
         (
-            "magnetic/commensurate/self_consistent.rs",
-            include_str!("magnetic/commensurate/self_consistent.rs"),
-        ),
-        (
-            "response/diagnostic_magnetic.rs",
-            include_str!("response/diagnostic_magnetic.rs"),
-        ),
-        (
             "response/dynamic_beta.rs",
             include_str!("response/dynamic_beta.rs"),
         ),
@@ -300,19 +282,6 @@ mod not_implemented_stage_audit {
         (
             "response/dynamic_polarizability.rs",
             include_str!("response/dynamic_polarizability.rs"),
-        ),
-        (
-            "response/excited_optimize.rs",
-            include_str!("response/excited_optimize.rs"),
-        ),
-        (
-            "response/excited_hessian.rs",
-            include_str!("response/excited_hessian.rs"),
-        ),
-        ("response/gradient.rs", include_str!("response/gradient.rs")),
-        (
-            "response/polarizability.rs",
-            include_str!("response/polarizability.rs"),
         ),
         (
             "response/spinor_polarizability.rs",
@@ -327,6 +296,10 @@ mod not_implemented_stage_audit {
         // a typed `NotImplemented`, so the ledger audit must see the file or
         // the stage literal goes unchecked.
         ("response/pauli.rs", include_str!("response/pauli.rs")),
+        (
+            "response/lanczos_spectrum.rs",
+            include_str!("response/lanczos_spectrum.rs"),
+        ),
         (
             "response/kernel_jet.rs",
             include_str!("response/kernel_jet.rs"),
@@ -351,6 +324,10 @@ mod not_implemented_stage_audit {
             include_str!("response/orbital_response.rs"),
         ),
         (
+            "response/mesh_reference.rs",
+            include_str!("response/mesh_reference.rs"),
+        ),
+        (
             "response/hyperpolarizability.rs",
             include_str!("response/hyperpolarizability.rs"),
         ),
@@ -372,10 +349,6 @@ mod not_implemented_stage_audit {
         ),
         ("response/solver.rs", include_str!("response/solver.rs")),
         (
-            "response/stability.rs",
-            include_str!("response/stability.rs"),
-        ),
-        (
             "response/strain_frozen.rs",
             include_str!("response/strain_frozen.rs"),
         ),
@@ -384,22 +357,16 @@ mod not_implemented_stage_audit {
             include_str!("response/strain_response.rs"),
         ),
         (
+            "response/strain_response_uhf.rs",
+            include_str!("response/strain_response_uhf.rs"),
+        ),
+        (
+            "response/cubic_force_uhf_mixed.rs",
+            include_str!("response/cubic_force_uhf_mixed.rs"),
+        ),
+        (
             "response/taylor_response.rs",
             include_str!("response/taylor_response.rs"),
-        ),
-        (
-            "response/td_response.rs",
-            include_str!("response/td_response.rs"),
-        ),
-        // PRE-EXISTING GAP, closed: these three construct typed
-        // deferrals (the CPCM-X restoration term, the open-shell frozen-kernel engine) and were never listed, so
-        // `every_not_implemented_source_is_scanned` — the walk that exists
-        // precisely because a hand-kept list rots — was red on them before
-        // this change touched anything.
-        ("solvation/cosmors.rs", include_str!("solvation/cosmors.rs")),
-        (
-            "solvation/cpcmx_post.rs",
-            include_str!("solvation/cpcmx_post.rs"),
         ),
         (
             "solvation/cpcmx_post_electric.rs",
@@ -424,10 +391,6 @@ mod not_implemented_stage_audit {
             include_str!("response/geometry_density.rs"),
         ),
         (
-            "solvation/quadratic_jet.rs",
-            include_str!("solvation/quadratic_jet.rs"),
-        ),
-        (
             "virtual_orbitals/derivatives/basis.rs",
             include_str!("virtual_orbitals/derivatives/basis.rs"),
         ),
@@ -435,7 +398,6 @@ mod not_implemented_stage_audit {
             "virtual_orbitals/derivatives/ionic.rs",
             include_str!("virtual_orbitals/derivatives/ionic.rs"),
         ),
-        ("solvation/smd.rs", include_str!("solvation/smd.rs")),
         ("spin/collinear.rs", include_str!("spin/collinear.rs")),
         ("spin/angular.rs", include_str!("spin/angular.rs")),
         ("spin/slater.rs", include_str!("spin/slater.rs")),
@@ -782,6 +744,10 @@ fn caller() -> GxtbError {
             // must be skipped rather than mis-read.
             if !source.contains("fn not_implemented(") {
                 stages.extend(call_stage_literals(source, "not_implemented("));
+            }
+            // A closure that wraps one `NotImplemented` and takes its stage.
+            if source.contains("let refuse = |stage: &str|") {
+                stages.extend(call_stage_literals(source, "refuse("));
             }
             assert!(
                 !stages.is_empty(),

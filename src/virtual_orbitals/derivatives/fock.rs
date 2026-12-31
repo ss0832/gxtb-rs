@@ -14,7 +14,7 @@ use crate::formula::CoulombShell;
 use crate::matrix::Matrix;
 use crate::virtual_orbitals::{
     ecp,
-    gaussians::{Integrals, PackedRepulsion, Term, pair_index},
+    gaussians::{Integrals, PackedRepulsion, Term, pack_rows, pair_index},
 };
 use crate::{Molecule, Result};
 use rayon::prelude::*;
@@ -48,15 +48,13 @@ impl FockGeometry {
 
     pub fn packed_repulsion(&self) -> Result<PackedRepulsion> {
         // Every entry is visited only once when building the dense operator.
-        let rows = (0..self.pairs.len())
-            .into_par_iter()
-            .map(|ij| {
-                (0..=ij)
-                    .map(|kl| (self.repulsion_derivative)(&self.pairs[ij], &self.pairs[kl]))
-                    .collect::<Result<Vec<_>>>()
-            })
-            .collect::<Result<Vec<_>>>()?;
-        PackedRepulsion::from_values(self.overlap.nrows(), rows.into_iter().flatten().collect())
+        let pairs = self.pairs.len();
+        let len = pairs * (pairs + 1) / 2;
+        let mut values = crate::memory::reserve("the packed integral derivatives", len)?;
+        pack_rows(&mut values, len, pairs, |ij, kl| {
+            (self.repulsion_derivative)(&self.pairs[ij], &self.pairs[kl])
+        })?;
+        PackedRepulsion::from_values(self.overlap.nrows(), values)
     }
 
     /// Share physical ERI derivatives between the Coulomb and exchange

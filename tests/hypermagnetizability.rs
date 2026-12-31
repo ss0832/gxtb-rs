@@ -322,20 +322,17 @@ fn magnetic_fourth_refuses_inapplicable_references_and_controls() {
         hypermagnetizability_with_config(&mut state, &o, model, &config),
         Err(GxtbError::InvalidInput(_))
     ));
-    let periodic = Molecule::new(
-        vec![Atom {
-            atomic_number: 2,
-            position: [0.0; 3],
-        }],
-        0,
-    )
-    .unwrap()
-    .with_cell(
-        gxtb_rs::periodic::Lattice::new([[10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0]])
+    let periodic = water().with_cell(
+        gxtb_rs::periodic::Lattice::new([[12.0, 0.0, 0.0], [0.0, 12.0, 0.0], [0.0, 0.0, 12.0]])
             .unwrap(),
     );
     let mut state = calculator.generate_scf_state(&periodic, o.clone()).unwrap();
-    assert!(
-        matches!(hypermagnetizability(&mut state,&o,model),Err(GxtbError::NotImplemented {stage,..}) if stage=="periodic hypermagnetizability")
-    );
+    let cell = hypermagnetizability(&mut state, &o, model).unwrap();
+    let direct = gxtb_rs::magnetic::periodic::periodic_hypermagnetizability(
+        &state,
+        &gxtb_rs::magnetic::periodic::UniformFieldOptions::default(),
+    )
+    .unwrap();
+    assert!(cell.converged && cell.max_abs > 0.0);
+    assert_eq!((cell.tensor, cell.magnetizability), (direct.tensor, direct.chi));
 }

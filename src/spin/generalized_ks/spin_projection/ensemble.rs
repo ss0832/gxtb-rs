@@ -6,16 +6,13 @@
 //! [Klich](https://arxiv.org/abs/cond-mat/0209642). Number projection
 //! extracts its z^N coefficient before the SU(2) character integral.
 
-use super::super::{
-    invalid,
-    nuclear::{spatial_operator, spin_rotation_generator},
-};
+use super::super::{invalid, nuclear::spin_rotation_generator};
 use super::{TotalSpinAnalysis, TotalSpinWeight, adjoint, mul, spinor_spin_weights};
 use crate::error::Result;
 use crate::magnetic::quadrature::gauss_legendre;
 use crate::matrix::Matrix;
 use crate::scf::thermal::fermi_pair;
-use crate::spin::noncollinear::{SpinorFermiState, SpinorOrbitals};
+use crate::spin::noncollinear::{SpinorFermiState, SpinorOrbitals, spatial_operator};
 use faer::{Mat, c64};
 use std::f64::consts::{PI, TAU};
 

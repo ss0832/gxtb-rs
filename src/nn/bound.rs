@@ -17,7 +17,7 @@
 //!
 //!  * **Bounding.** `|B| < s` keeps a parameter inside a physically sensible
 //!    window no matter what the network emits, including during early training
-//!    when it emits nonsense. Without it a single bad step can produce a
+//!    when it emits out-of-range values. Without it a single bad step can produce a
 //!    parameter that makes the SCF diverge, and the training run dies rather
 //!    than recovering.
 //!  * **Identity initialization.** `c = 1e-4` — the paper's inner scale — makes

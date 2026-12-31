@@ -22,9 +22,9 @@
 //! rotation of [`super::dk_sternheimer`], whose module docs derive it from
 //! `⟨ψ_m|r|ψ_n⟩ = i⟨u_m|∂_k u_n⟩` and give the table of which sign / adjoint
 //! combinations the Hermiticity assert can and cannot exclude. The two
-//! signs are pinned by two DIFFERENT gates: Hermiticity kills the mixed
+//! signs are pinned by two DIFFERENT gates: Hermiticity removes the mixed
 //! combinations (a dropped ket-cell phase, a flipped covariant sign), and the
-//! representative-independence gate below kills the remaining mirror.
+//! representative-independence gate below removes the remaining mirror.
 //!
 //! The full production right-hand side is
 //!
@@ -1238,6 +1238,10 @@ pub struct DisplacementColumns {
     pub fock: Vec<Matrix>,
     /// `∂S/∂R` per supercell coordinate.
     pub overlap: Vec<Matrix>,
+    /// `Σ_A ∂D_A/∂R` at the fixed density per supercell coordinate when NN
+    /// shifts follow the structure; without them the state's own buffers
+    /// hold it.
+    pub(super) atomic_dipoles: Option<Vec<[f64; 3]>>,
     /// [`Provenance::Analytic`], or the retired the periodic AES F_R FD row's step under the
     /// `DIAG_PERIODIC_AES_FR_FD` switch
     /// (`response::cubic_force::periodic_aes_fd_rows`).
@@ -1287,9 +1291,29 @@ impl DisplacementColumns {
         Ok(Self {
             fock,
             overlap,
+            atomic_dipoles: following_atomic_dipoles(
+                calculator, molecule, options, generated, density,
+            )?,
             provenance,
         })
     }
+}
+
+/// [`DisplacementColumns::atomic_dipoles`].
+pub(super) fn following_atomic_dipoles(
+    calculator: &GxtbCalculator,
+    molecule: &Molecule,
+    options: &GeneratedScfOptions,
+    generated: &GeneratedScfState,
+    density: &Matrix,
+) -> Result<Option<Vec<[f64; 3]>>> {
+    if options.nn_path().is_none() || !aes_channel_active(generated) {
+        return Ok(None);
+    }
+    crate::nn::path_hessian::atomic_dipole_columns(
+        calculator, molecule, options, generated, density,
+    )
+    .map(Some)
 }
 
 /// Whether the production field Fock carries the AES atomic-dipole channel
@@ -1323,6 +1347,9 @@ pub(super) fn aes_channel_active(generated: &GeneratedScfState) -> bool {
 /// `Tr(P F^{AES}_α) = −Σ_A μ^{AES}_{A,α}` and the limit of the retired
 /// cell-preserving FD row are gated in the tests.
 ///
+/// NN shifts that follow the structure move the moments as well; `following`
+/// then holds the whole sum per supercell coordinate.
+///
 /// # Errors
 /// AES active but the state carries no derivative buffers
 /// (`include_derivative_buffers = false`), or a buffer of the wrong length.
@@ -1330,8 +1357,17 @@ pub(super) fn aes_field_frozen_derivative(
     generated: &GeneratedScfState,
     primitive_atoms: usize,
     cells: usize,
+    following: Option<&[[f64; 3]]>,
 ) -> Result<Vec<[f64; 3]>> {
     let mut out = vec![[0.0f64; 3]; 3 * primitive_atoms];
+    if let Some(columns) = following {
+        for (coordinate, column) in columns.iter().enumerate() {
+            for (value, x) in out[coordinate % (3 * primitive_atoms)].iter_mut().zip(column) {
+                *value += x / cells as f64;
+            }
+        }
+        return Ok(out);
+    }
     if !aes_channel_active(generated) {
         return Ok(out);
     }
@@ -1598,7 +1634,12 @@ pub fn born_effective_charges_with_columns(
     // `−Tr(P ∂F^{AES}_α/∂u_κβ) / N_cells` (all images of κ moved together),
     // in closed form from the frozen AES multipole derivatives. Zero when the
     // channel is absent.
-    let aes_frozen = aes_field_frozen_derivative(generated, primitive_atoms, cells)?;
+    let aes_frozen = aes_field_frozen_derivative(
+        generated,
+        primitive_atoms,
+        cells,
+        columns.atomic_dipoles.as_deref(),
+    )?;
 
     // `Ω_α` as amplitudes, for the ⟨Ω, U⟩_g contraction.
     let operator_amplitudes: Vec<Amplitude<c64>> = (0..3)
@@ -3248,7 +3289,7 @@ mod tests {
             }
 
             let analytic =
-                aes_field_frozen_derivative(&state, primitive_atoms, cells).expect("closed form");
+                aes_field_frozen_derivative(&state, primitive_atoms, cells, None).expect("closed form");
             let mut worst = 0.0f64;
             let mut scale = 0.0f64;
             let mut worst_ratio_miss = 0.0f64;

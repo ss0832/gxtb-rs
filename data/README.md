@@ -12,6 +12,9 @@
   have separate xtb, CPCM-X and numsa sources; the
   [0.4.10 review](../docs/license-and-code-provenance-review.md) records their
   comparison and the corrected source transcriptions.
+- `nn/nn-xtb.gxnn` is the NN-xTB model that `--nn bundled` selects, compiled
+  into the library. Its training data, licences and measured errors are in
+  [the NN-xTB documentation](../docs/nn-xtb.md#the-bundled-model).
 - `water.xyz` is a small CLI validation input in Angstrom.
 - Oracle references (official g-xTB energies, gradients and the parity-case inputs) live in [`validation/oracle/`](../validation/oracle/README.md).
 

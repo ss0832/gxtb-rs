@@ -14,6 +14,16 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 
+fn limit_bytes(mebibytes: Option<u64>) -> PyResult<Option<u64>> {
+    mebibytes
+        .map(|n| {
+            n.checked_mul(1 << 20).ok_or_else(|| {
+                PyValueError::new_err("memory_limit_mib exceeds the 64-bit byte range")
+            })
+        })
+        .transpose()
+}
+
 fn setup(
     numbers: &PyReadonlyArray1<'_, i64>,
     positions: &PyReadonlyArray2<'_, f64>,
@@ -25,6 +35,7 @@ fn setup(
     max_l: usize,
     ion_multiplicity: Option<u8>,
     metric_cutoff: f64,
+    memory_limit_mib: Option<u64>,
     params: Option<String>,
     scf_max_cycles: Option<usize>,
     scf_energy_tol: Option<f64>,
@@ -32,6 +43,9 @@ fn setup(
     scf_residual_tol: Option<f64>,
     mixer: Option<String>,
     etemp: Option<f64>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<(
     crate::GxtbCalculator,
     crate::Molecule,
@@ -58,6 +72,9 @@ fn setup(
         etemp,
         None,
         None,
+        keep_degenerate_state,
+        saddle_check.clone(),
+        descend_saddle,
     )?;
     let opts = IonicVirtualOptions {
         shells,
@@ -66,12 +83,13 @@ fn setup(
         max_l,
         ion_multiplicity,
         metric_cutoff,
+        memory_limit_bytes: limit_bytes(memory_limit_mib)?,
     };
     Ok((calc, mol, scf, opts))
 }
 
 #[pyfunction]
-#[pyo3(signature=(numbers, positions, *, root=0, parent_orthogonal=true, coordinates=None, charge=0, uhf=0, shells=4, largest_exponent=0.25, ratio=3.0, max_l=1, ion_multiplicity=None, metric_cutoff=1e-9, params=None, scf_max_cycles=None, scf_energy_tol=None, scf_density_tol=None, scf_residual_tol=None, mixer=None, etemp=None, response_max_iterations=None, response_tolerance=None))]
+#[pyo3(signature=(numbers, positions, *, root=0, parent_orthogonal=true, coordinates=None, charge=0, uhf=0, shells=4, largest_exponent=0.25, ratio=3.0, max_l=1, ion_multiplicity=None, metric_cutoff=1e-9, memory_limit_mib=None, params=None, scf_max_cycles=None, scf_energy_tol=None, scf_density_tol=None, scf_residual_tol=None, mixer=None, etemp=None, response_max_iterations=None, response_tolerance=None, keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
 pub(super) fn ionic_energy_gradient<'py>(
     py: Python<'py>,
     numbers: PyReadonlyArray1<'py, i64>,
@@ -87,6 +105,7 @@ pub(super) fn ionic_energy_gradient<'py>(
     max_l: usize,
     ion_multiplicity: Option<u8>,
     metric_cutoff: f64,
+    memory_limit_mib: Option<u64>,
     params: Option<String>,
     scf_max_cycles: Option<usize>,
     scf_energy_tol: Option<f64>,
@@ -96,6 +115,9 @@ pub(super) fn ionic_energy_gradient<'py>(
     etemp: Option<f64>,
     response_max_iterations: Option<usize>,
     response_tolerance: Option<f64>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     let (calc, mol, scf, options) = setup(
         &numbers,
@@ -108,6 +130,7 @@ pub(super) fn ionic_energy_gradient<'py>(
         max_l,
         ion_multiplicity,
         metric_cutoff,
+        memory_limit_mib,
         params,
         scf_max_cycles,
         scf_energy_tol,
@@ -115,6 +138,9 @@ pub(super) fn ionic_energy_gradient<'py>(
         scf_residual_tol,
         mixer,
         etemp,
+        keep_degenerate_state,
+        saddle_check.clone(),
+        descend_saddle,
     )?;
     let solver = super::response_solver_config(super::ResponseSolverOverrides {
         max_iterations: response_max_iterations,
@@ -168,6 +194,9 @@ pub(super) fn ionic_energy_gradient<'py>(
         "excitation_gradient_eh_per_bohr",
         PyArray1::from_vec(py, r.excitation_gradient),
     )?;
+    out.set_item("discarded_metric_directions", r.discarded_metric_directions)?;
+    // Infinite when no direction is discarded; Python receives inf.
+    out.set_item("metric_cutoff_margin", r.metric_cutoff_margin)?;
     out.set_item("provenance", "analytic")?;
     set_solve_report(
         py,
@@ -180,7 +209,7 @@ pub(super) fn ionic_energy_gradient<'py>(
 }
 
 #[pyfunction]
-#[pyo3(signature=(numbers, positions, *, root=0, parent_orthogonal=true, coordinates=None, charge=0, uhf=0, shells=4, largest_exponent=0.25, ratio=3.0, max_l=1, ion_multiplicity=None, metric_cutoff=1e-9, params=None, scf_max_cycles=None, scf_energy_tol=None, scf_density_tol=None, scf_residual_tol=None, mixer=None, etemp=None, response_max_iterations=None, response_tolerance=None))]
+#[pyo3(signature=(numbers, positions, *, root=0, parent_orthogonal=true, coordinates=None, charge=0, uhf=0, shells=4, largest_exponent=0.25, ratio=3.0, max_l=1, ion_multiplicity=None, metric_cutoff=1e-9, memory_limit_mib=None, params=None, scf_max_cycles=None, scf_energy_tol=None, scf_density_tol=None, scf_residual_tol=None, mixer=None, etemp=None, response_max_iterations=None, response_tolerance=None, keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
 pub(super) fn ionic_energy_hessian<'py>(
     py: Python<'py>,
     numbers: PyReadonlyArray1<'py, i64>,
@@ -196,6 +225,7 @@ pub(super) fn ionic_energy_hessian<'py>(
     max_l: usize,
     ion_multiplicity: Option<u8>,
     metric_cutoff: f64,
+    memory_limit_mib: Option<u64>,
     params: Option<String>,
     scf_max_cycles: Option<usize>,
     scf_energy_tol: Option<f64>,
@@ -205,6 +235,9 @@ pub(super) fn ionic_energy_hessian<'py>(
     etemp: Option<f64>,
     response_max_iterations: Option<usize>,
     response_tolerance: Option<f64>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     let (calc, mol, scf, options) = setup(
         &numbers,
@@ -217,6 +250,7 @@ pub(super) fn ionic_energy_hessian<'py>(
         max_l,
         ion_multiplicity,
         metric_cutoff,
+        memory_limit_mib,
         params,
         scf_max_cycles,
         scf_energy_tol,
@@ -224,6 +258,9 @@ pub(super) fn ionic_energy_hessian<'py>(
         scf_residual_tol,
         mixer,
         etemp,
+        keep_degenerate_state,
+        saddle_check.clone(),
+        descend_saddle,
     )?;
     let solver = super::response_solver_config(super::ResponseSolverOverrides {
         max_iterations: response_max_iterations,
@@ -294,7 +331,7 @@ pub(super) fn ionic_energy_hessian<'py>(
 }
 
 #[pyfunction]
-#[pyo3(signature=(numbers, positions, *, charge=0, uhf=0, shells=4, largest_exponent=0.25, ratio=3.0, max_l=1, ion_multiplicity=None, metric_cutoff=1e-9, params=None, scf_max_cycles=None, scf_energy_tol=None, scf_density_tol=None, scf_residual_tol=None, mixer=None, etemp=None))]
+#[pyo3(signature=(numbers, positions, *, charge=0, uhf=0, shells=4, largest_exponent=0.25, ratio=3.0, max_l=1, ion_multiplicity=None, metric_cutoff=1e-9, memory_limit_mib=None, params=None, scf_max_cycles=None, scf_energy_tol=None, scf_density_tol=None, scf_residual_tol=None, mixer=None, etemp=None, keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
 pub(super) fn ionic_virtual_orbitals<'py>(
     py: Python<'py>,
     numbers: PyReadonlyArray1<'py, i64>,
@@ -307,6 +344,7 @@ pub(super) fn ionic_virtual_orbitals<'py>(
     max_l: usize,
     ion_multiplicity: Option<u8>,
     metric_cutoff: f64,
+    memory_limit_mib: Option<u64>,
     params: Option<String>,
     scf_max_cycles: Option<usize>,
     scf_energy_tol: Option<f64>,
@@ -314,6 +352,9 @@ pub(super) fn ionic_virtual_orbitals<'py>(
     scf_residual_tol: Option<f64>,
     mixer: Option<String>,
     etemp: Option<f64>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     let (calc, mol, scf, opts) = setup(
         &numbers,
@@ -326,6 +367,7 @@ pub(super) fn ionic_virtual_orbitals<'py>(
         max_l,
         ion_multiplicity,
         metric_cutoff,
+        memory_limit_mib,
         params,
         scf_max_cycles,
         scf_energy_tol,
@@ -333,6 +375,9 @@ pub(super) fn ionic_virtual_orbitals<'py>(
         scf_residual_tol,
         mixer,
         etemp,
+        keep_degenerate_state,
+        saddle_check.clone(),
+        descend_saddle,
     )?;
     let (result, warnings) = capture_solver_warnings(|| {
         crate::virtual_orbitals::ionic_virtual_orbitals(&calc, &mol, &scf, &opts)
@@ -387,7 +432,7 @@ pub(super) fn ionic_virtual_orbitals<'py>(
 }
 
 #[pyfunction]
-#[pyo3(signature=(numbers, positions, *, n_states=5, charge=0, uhf=0, shells=4, largest_exponent=0.25, ratio=3.0, max_l=1, ion_multiplicity=None, metric_cutoff=1e-9, params=None, scf_max_cycles=None, scf_energy_tol=None, scf_density_tol=None, scf_residual_tol=None, mixer=None, etemp=None))]
+#[pyo3(signature=(numbers, positions, *, n_states=5, charge=0, uhf=0, shells=4, largest_exponent=0.25, ratio=3.0, max_l=1, ion_multiplicity=None, metric_cutoff=1e-9, memory_limit_mib=None, params=None, scf_max_cycles=None, scf_energy_tol=None, scf_density_tol=None, scf_residual_tol=None, mixer=None, etemp=None, keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
 pub(super) fn ionic_parent_excitations<'py>(
     py: Python<'py>,
     numbers: PyReadonlyArray1<'py, i64>,
@@ -401,6 +446,7 @@ pub(super) fn ionic_parent_excitations<'py>(
     max_l: usize,
     ion_multiplicity: Option<u8>,
     metric_cutoff: f64,
+    memory_limit_mib: Option<u64>,
     params: Option<String>,
     scf_max_cycles: Option<usize>,
     scf_energy_tol: Option<f64>,
@@ -408,6 +454,9 @@ pub(super) fn ionic_parent_excitations<'py>(
     scf_residual_tol: Option<f64>,
     mixer: Option<String>,
     etemp: Option<f64>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     if n_states == 0 {
         return Err(PyValueError::new_err(
@@ -425,6 +474,7 @@ pub(super) fn ionic_parent_excitations<'py>(
         max_l,
         ion_multiplicity,
         metric_cutoff,
+        memory_limit_mib,
         params,
         scf_max_cycles,
         scf_energy_tol,
@@ -432,6 +482,9 @@ pub(super) fn ionic_parent_excitations<'py>(
         scf_residual_tol,
         mixer,
         etemp,
+        keep_degenerate_state,
+        saddle_check.clone(),
+        descend_saddle,
     )?;
     let (result, warnings) = capture_solver_warnings(|| {
         crate::virtual_orbitals::ionic_parent_excitations(&calc, &mol, &scf, &opts, n_states)
@@ -460,7 +513,7 @@ pub(super) fn ionic_parent_excitations<'py>(
 }
 
 #[pyfunction]
-#[pyo3(signature=(numbers, positions, *, n_states=5, charge=0, uhf=0, shells=4, largest_exponent=0.25, ratio=3.0, max_l=1, ion_multiplicity=None, metric_cutoff=1e-9, params=None, scf_max_cycles=None, scf_energy_tol=None, scf_density_tol=None, scf_residual_tol=None, mixer=None, etemp=None))]
+#[pyo3(signature=(numbers, positions, *, n_states=5, charge=0, uhf=0, shells=4, largest_exponent=0.25, ratio=3.0, max_l=1, ion_multiplicity=None, metric_cutoff=1e-9, memory_limit_mib=None, params=None, scf_max_cycles=None, scf_energy_tol=None, scf_density_tol=None, scf_residual_tol=None, mixer=None, etemp=None, keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
 pub(super) fn ionic_attachment_excitations<'py>(
     py: Python<'py>,
     numbers: PyReadonlyArray1<'py, i64>,
@@ -474,6 +527,7 @@ pub(super) fn ionic_attachment_excitations<'py>(
     max_l: usize,
     ion_multiplicity: Option<u8>,
     metric_cutoff: f64,
+    memory_limit_mib: Option<u64>,
     params: Option<String>,
     scf_max_cycles: Option<usize>,
     scf_energy_tol: Option<f64>,
@@ -481,6 +535,9 @@ pub(super) fn ionic_attachment_excitations<'py>(
     scf_residual_tol: Option<f64>,
     mixer: Option<String>,
     etemp: Option<f64>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     if n_states == 0 {
         return Err(PyValueError::new_err(
@@ -498,6 +555,7 @@ pub(super) fn ionic_attachment_excitations<'py>(
         max_l,
         ion_multiplicity,
         metric_cutoff,
+        memory_limit_mib,
         params,
         scf_max_cycles,
         scf_energy_tol,
@@ -505,6 +563,9 @@ pub(super) fn ionic_attachment_excitations<'py>(
         scf_residual_tol,
         mixer,
         etemp,
+        keep_degenerate_state,
+        saddle_check.clone(),
+        descend_saddle,
     )?;
     let (result, warnings) = capture_solver_warnings(|| {
         let orbitals = crate::virtual_orbitals::ionic_virtual_orbitals(&calc, &mol, &scf, &opts)?;
@@ -549,7 +610,7 @@ pub(super) fn ionic_attachment_excitations<'py>(
 }
 
 #[pyfunction]
-#[pyo3(signature=(numbers, positions, *, root=None, method="rpa", coordinates=None, charge=0, uhf=0, shells=4, largest_exponent=0.25, ratio=3.0, max_l=1, metric_cutoff=1e-9, params=None, scf_max_cycles=None, scf_energy_tol=None, scf_density_tol=None, scf_residual_tol=None, mixer=None, etemp=None))]
+#[pyo3(signature=(numbers, positions, *, root=None, method="rpa", coordinates=None, charge=0, uhf=0, shells=4, largest_exponent=0.25, ratio=3.0, max_l=1, metric_cutoff=1e-9, memory_limit_mib=None, params=None, scf_max_cycles=None, scf_energy_tol=None, scf_density_tol=None, scf_residual_tol=None, mixer=None, etemp=None, keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
 pub(super) fn extended_energy_gradient<'py>(
     py: Python<'py>,
     numbers: PyReadonlyArray1<'py, i64>,
@@ -564,6 +625,7 @@ pub(super) fn extended_energy_gradient<'py>(
     ratio: f64,
     max_l: usize,
     metric_cutoff: f64,
+    memory_limit_mib: Option<u64>,
     params: Option<String>,
     scf_max_cycles: Option<usize>,
     scf_energy_tol: Option<f64>,
@@ -571,6 +633,9 @@ pub(super) fn extended_energy_gradient<'py>(
     scf_residual_tol: Option<f64>,
     mixer: Option<String>,
     etemp: Option<f64>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     use crate::virtual_orbitals::extended::{extended_excited_gradient, extended_ground_gradient};
     let (calc, mol, scf, _) = setup(
@@ -584,6 +649,7 @@ pub(super) fn extended_energy_gradient<'py>(
         max_l,
         None,
         metric_cutoff,
+        memory_limit_mib,
         params,
         scf_max_cycles,
         scf_energy_tol,
@@ -591,6 +657,9 @@ pub(super) fn extended_energy_gradient<'py>(
         scf_residual_tol,
         mixer,
         etemp,
+        keep_degenerate_state,
+        saddle_check.clone(),
+        descend_saddle,
     )?;
     let options = ExtendedTdOptions {
         shells,
@@ -600,6 +669,7 @@ pub(super) fn extended_energy_gradient<'py>(
         metric_cutoff,
         states: root.map_or(1, |i| i.saturating_add(1)),
         method: extended_td_method(method)?,
+        memory_limit_bytes: limit_bytes(memory_limit_mib)?,
     };
     let (result, warnings) = capture_solver_warnings(|| {
         if let Some(root) = root {
@@ -672,7 +742,7 @@ pub(super) fn extended_energy_gradient<'py>(
 }
 
 #[pyfunction]
-#[pyo3(signature=(numbers, positions, *, root=None, method="rpa", coordinates=None, charge=0, uhf=0, shells=4, largest_exponent=0.25, ratio=3.0, max_l=1, metric_cutoff=1e-9, params=None, scf_max_cycles=None, scf_energy_tol=None, scf_density_tol=None, scf_residual_tol=None, mixer=None, etemp=None, response_max_iterations=None, response_tolerance=None))]
+#[pyo3(signature=(numbers, positions, *, root=None, method="rpa", coordinates=None, charge=0, uhf=0, shells=4, largest_exponent=0.25, ratio=3.0, max_l=1, metric_cutoff=1e-9, memory_limit_mib=None, params=None, scf_max_cycles=None, scf_energy_tol=None, scf_density_tol=None, scf_residual_tol=None, mixer=None, etemp=None, response_max_iterations=None, response_tolerance=None, keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
 pub(super) fn extended_energy_hessian<'py>(
     py: Python<'py>,
     numbers: PyReadonlyArray1<'py, i64>,
@@ -687,6 +757,7 @@ pub(super) fn extended_energy_hessian<'py>(
     ratio: f64,
     max_l: usize,
     metric_cutoff: f64,
+    memory_limit_mib: Option<u64>,
     params: Option<String>,
     scf_max_cycles: Option<usize>,
     scf_energy_tol: Option<f64>,
@@ -696,6 +767,9 @@ pub(super) fn extended_energy_hessian<'py>(
     etemp: Option<f64>,
     response_max_iterations: Option<usize>,
     response_tolerance: Option<f64>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     use crate::virtual_orbitals::extended::{extended_excited_hessian, extended_ground_hessian};
     let (calc, mol, scf, _) = setup(
@@ -709,6 +783,7 @@ pub(super) fn extended_energy_hessian<'py>(
         max_l,
         None,
         metric_cutoff,
+        memory_limit_mib,
         params,
         scf_max_cycles,
         scf_energy_tol,
@@ -716,6 +791,9 @@ pub(super) fn extended_energy_hessian<'py>(
         scf_residual_tol,
         mixer,
         etemp,
+        keep_degenerate_state,
+        saddle_check.clone(),
+        descend_saddle,
     )?;
     let options = ExtendedTdOptions {
         shells,
@@ -725,6 +803,7 @@ pub(super) fn extended_energy_hessian<'py>(
         metric_cutoff,
         states: root.map_or(1, |i| i.saturating_add(1)),
         method: extended_td_method(method)?,
+        memory_limit_bytes: limit_bytes(memory_limit_mib)?,
     };
     let solver = super::response_solver_config(super::ResponseSolverOverrides {
         max_iterations: response_max_iterations,
@@ -825,7 +904,7 @@ fn extended_td_method(method: &str) -> PyResult<TdMethod> {
 }
 
 #[pyfunction]
-#[pyo3(signature=(numbers, positions, *, n_states=8, method="rpa", charge=0, uhf=0, shells=4, largest_exponent=0.25, ratio=3.0, max_l=1, metric_cutoff=1e-9, params=None, scf_max_cycles=None, scf_energy_tol=None, scf_density_tol=None, scf_residual_tol=None, mixer=None, etemp=None, frequencies_hartree=None))]
+#[pyo3(signature=(numbers, positions, *, n_states=8, method="rpa", charge=0, uhf=0, shells=4, largest_exponent=0.25, ratio=3.0, max_l=1, metric_cutoff=1e-9, memory_limit_mib=None, params=None, scf_max_cycles=None, scf_energy_tol=None, scf_density_tol=None, scf_residual_tol=None, mixer=None, etemp=None, frequencies_hartree=None, keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
 pub(super) fn extended_excitations<'py>(
     py: Python<'py>,
     numbers: PyReadonlyArray1<'py, i64>,
@@ -839,6 +918,7 @@ pub(super) fn extended_excitations<'py>(
     ratio: f64,
     max_l: usize,
     metric_cutoff: f64,
+    memory_limit_mib: Option<u64>,
     params: Option<String>,
     scf_max_cycles: Option<usize>,
     scf_energy_tol: Option<f64>,
@@ -847,6 +927,9 @@ pub(super) fn extended_excitations<'py>(
     mixer: Option<String>,
     etemp: Option<f64>,
     frequencies_hartree: Option<Vec<f64>>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     let td_method = extended_td_method(method)?;
     let (calc, mol, scf, _) = setup(
@@ -860,6 +943,7 @@ pub(super) fn extended_excitations<'py>(
         max_l,
         None,
         metric_cutoff,
+        memory_limit_mib,
         params,
         scf_max_cycles,
         scf_energy_tol,
@@ -867,6 +951,9 @@ pub(super) fn extended_excitations<'py>(
         scf_residual_tol,
         mixer,
         etemp,
+        keep_degenerate_state,
+        saddle_check.clone(),
+        descend_saddle,
     )?;
     let options = ExtendedTdOptions {
         shells,
@@ -876,6 +963,7 @@ pub(super) fn extended_excitations<'py>(
         metric_cutoff,
         states: n_states,
         method: td_method,
+        memory_limit_bytes: limit_bytes(memory_limit_mib)?,
     };
     let (result, warnings) = capture_solver_warnings(|| {
         crate::virtual_orbitals::extended::extended_excitations(&calc, &mol, &scf, &options)
@@ -950,7 +1038,7 @@ pub(super) fn extended_excitations<'py>(
 }
 
 #[pyfunction]
-#[pyo3(signature=(numbers, positions, *, n_multiplets=8, charge=0, uhf=1, shells=4, largest_exponent=0.25, ratio=3.0, max_l=1, metric_cutoff=1e-9, params=None, scf_max_cycles=None, scf_energy_tol=None, scf_density_tol=None, scf_residual_tol=None, mixer=None, etemp=None))]
+#[pyo3(signature=(numbers, positions, *, n_multiplets=8, charge=0, uhf=1, shells=4, largest_exponent=0.25, ratio=3.0, max_l=1, metric_cutoff=1e-9, memory_limit_mib=None, params=None, scf_max_cycles=None, scf_energy_tol=None, scf_density_tol=None, scf_residual_tol=None, mixer=None, etemp=None, keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
 pub(super) fn ionic_spin_orbit_excitations<'py>(
     py: Python<'py>,
     numbers: PyReadonlyArray1<'py, i64>,
@@ -963,6 +1051,7 @@ pub(super) fn ionic_spin_orbit_excitations<'py>(
     ratio: f64,
     max_l: usize,
     metric_cutoff: f64,
+    memory_limit_mib: Option<u64>,
     params: Option<String>,
     scf_max_cycles: Option<usize>,
     scf_energy_tol: Option<f64>,
@@ -970,6 +1059,9 @@ pub(super) fn ionic_spin_orbit_excitations<'py>(
     scf_residual_tol: Option<f64>,
     mixer: Option<String>,
     etemp: Option<f64>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     let (calc, mol, scf, options) = setup(
         &numbers,
@@ -982,6 +1074,7 @@ pub(super) fn ionic_spin_orbit_excitations<'py>(
         max_l,
         None,
         metric_cutoff,
+        memory_limit_mib,
         params,
         scf_max_cycles,
         scf_energy_tol,
@@ -989,6 +1082,9 @@ pub(super) fn ionic_spin_orbit_excitations<'py>(
         scf_residual_tol,
         mixer,
         etemp,
+        keep_degenerate_state,
+        saddle_check.clone(),
+        descend_saddle,
     )?;
     let (result, warnings) = capture_solver_warnings(|| {
         crate::virtual_orbitals::ionic_spin_orbit_excitations(
@@ -1039,8 +1135,111 @@ pub(super) fn ionic_spin_orbit_excitations<'py>(
     Ok(out)
 }
 
+/// Two-component attachment levels and absorption lines of a molecule with
+/// Fr, Ra or Lr semilocal spin-orbit cores (doublet parent, closed-shell ion).
 #[pyfunction]
-#[pyo3(signature=(numbers, positions, *, n_multiplets=8, temperature_kelvin=300.0, charge=0, uhf=1, shells=4, largest_exponent=0.25, ratio=3.0, max_l=1, metric_cutoff=1e-9, params=None, scf_max_cycles=None, scf_energy_tol=None, scf_density_tol=None, scf_residual_tol=None, mixer=None, etemp=None))]
+#[pyo3(signature=(numbers, positions, *, n_levels=6, charge=0, uhf=1, shells=4, largest_exponent=0.25, ratio=3.0, max_l=1, metric_cutoff=1e-9, memory_limit_mib=None, params=None, scf_max_cycles=None, scf_energy_tol=None, scf_density_tol=None, scf_residual_tol=None, mixer=None, etemp=None, keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
+pub(super) fn ionic_two_component_excitations<'py>(
+    py: Python<'py>,
+    numbers: PyReadonlyArray1<'py, i64>,
+    positions: PyReadonlyArray2<'py, f64>,
+    n_levels: usize,
+    charge: i32,
+    uhf: u8,
+    shells: usize,
+    largest_exponent: f64,
+    ratio: f64,
+    max_l: usize,
+    metric_cutoff: f64,
+    memory_limit_mib: Option<u64>,
+    params: Option<String>,
+    scf_max_cycles: Option<usize>,
+    scf_energy_tol: Option<f64>,
+    scf_density_tol: Option<f64>,
+    scf_residual_tol: Option<f64>,
+    mixer: Option<String>,
+    etemp: Option<f64>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
+) -> PyResult<Bound<'py, PyDict>> {
+    let (calc, mol, scf, options) = setup(
+        &numbers,
+        &positions,
+        charge,
+        uhf,
+        shells,
+        largest_exponent,
+        ratio,
+        max_l,
+        None,
+        metric_cutoff,
+        memory_limit_mib,
+        params,
+        scf_max_cycles,
+        scf_energy_tol,
+        scf_density_tol,
+        scf_residual_tol,
+        mixer,
+        etemp,
+        keep_degenerate_state,
+        saddle_check.clone(),
+        descend_saddle,
+    )?;
+    let (result, warnings) = capture_solver_warnings(|| {
+        crate::virtual_orbitals::ionic_two_component_excitations(
+            &calc, &mol, &scf, &options, n_levels,
+        )
+    });
+    let result = result.map_err(to_py_err)?;
+    let out = PyDict::new(py);
+    out.set_item("ionization_hartree", result.ionization_hartree)?;
+    out.set_item(
+        "scalar_orbital_energies_hartree",
+        &result.scalar_orbital_energies_hartree,
+    )?;
+    let levels = PyList::empty(py);
+    for level in &result.levels {
+        let value = PyDict::new(py);
+        value.set_item("energy_hartree", level.energy_hartree)?;
+        value.set_item("degeneracy", level.degeneracy)?;
+        value.set_item("dominant_scalar_root", level.dominant_scalar_root)?;
+        value.set_item("dominant_scalar_weight", level.dominant_scalar_weight)?;
+        levels.append(value)?;
+    }
+    out.set_item("levels", levels)?;
+    let lines = PyList::empty(py);
+    for line in &result.lines {
+        let value = PyDict::new(py);
+        value.set_item("final_level", line.final_level)?;
+        value.set_item("excitation_energy_hartree", line.excitation_energy_hartree)?;
+        value.set_item("oscillator_strength", line.oscillator_strength)?;
+        value.set_item("line_strength_e2_bohr2", line.line_strength_e2_bohr2)?;
+        lines.append(value)?;
+    }
+    out.set_item("lines", lines)?;
+    out.set_item("spin_orbit_atoms", &result.spin_orbit_atoms)?;
+    out.set_item("max_level_spread_hartree", result.max_level_spread_hartree)?;
+    out.set_item(
+        "max_eigen_residual_hartree",
+        result.max_eigen_residual_hartree,
+    )?;
+    out.set_item(
+        "discarded_metric_directions",
+        result.discarded_metric_directions,
+    )?;
+    set_solve_report(
+        py,
+        Some(&out),
+        Some(true),
+        Some(result.max_scf_residual),
+        &warnings,
+    )?;
+    Ok(out)
+}
+
+#[pyfunction]
+#[pyo3(signature=(numbers, positions, *, n_multiplets=8, temperature_kelvin=300.0, charge=0, uhf=1, shells=4, largest_exponent=0.25, ratio=3.0, max_l=1, metric_cutoff=1e-9, memory_limit_mib=None, params=None, scf_max_cycles=None, scf_energy_tol=None, scf_density_tol=None, scf_residual_tol=None, mixer=None, etemp=None, keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
 pub(super) fn ionic_mcd_curie<'py>(
     py: Python<'py>,
     numbers: PyReadonlyArray1<'py, i64>,
@@ -1054,6 +1253,7 @@ pub(super) fn ionic_mcd_curie<'py>(
     ratio: f64,
     max_l: usize,
     metric_cutoff: f64,
+    memory_limit_mib: Option<u64>,
     params: Option<String>,
     scf_max_cycles: Option<usize>,
     scf_energy_tol: Option<f64>,
@@ -1061,6 +1261,9 @@ pub(super) fn ionic_mcd_curie<'py>(
     scf_residual_tol: Option<f64>,
     mixer: Option<String>,
     etemp: Option<f64>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     let (calculator, molecule, scf, options) = setup(
         &numbers,
@@ -1073,6 +1276,7 @@ pub(super) fn ionic_mcd_curie<'py>(
         max_l,
         None,
         metric_cutoff,
+        memory_limit_mib,
         params,
         scf_max_cycles,
         scf_energy_tol,
@@ -1080,6 +1284,9 @@ pub(super) fn ionic_mcd_curie<'py>(
         scf_residual_tol,
         mixer,
         etemp,
+        keep_degenerate_state,
+        saddle_check.clone(),
+        descend_saddle,
     )?;
     let (result, warnings) = capture_solver_warnings(|| {
         crate::magnetic::faraday_curie_with_options(

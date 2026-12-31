@@ -162,7 +162,8 @@ pub fn force_constants_from_supercell_hessian(
 /// The production route: analytic Γ Hessian of the BvK supercell → `Φ(Δ)`.
 /// One SCF + one analytic Hessian, exact for every commensurate `q` (the
 /// supercell-folding identity — see the module docs for why no per-q solver
-/// exists here). Closed-shell periodic only, enforced by `analytic_hessian`.
+/// exists here). An open shell takes its reference on the k-point mesh of the
+/// torus, so that the averaged blocks are copies of one another.
 pub fn force_constants_from_supercell(
     calculator: &crate::calculator::GxtbCalculator,
     primitive: &Molecule,
@@ -173,7 +174,11 @@ pub fn force_constants_from_supercell(
     // periodic property has a total to attribute its children against.
     let _profile = crate::profiler::profile_scope("phonon.force_constants_supercell");
     let supercell = crate::phonon::supercell::build_supercell(primitive, replication)?;
-    let options = tightened_scf(scf_options);
+    let options = crate::dfpt::ground_state::bloch_reference_options(
+        &supercell.molecule,
+        replication,
+        tightened_scf(scf_options),
+    );
     // `analytic_hessian_report`, not `analytic_hessian`: the latter drops the
     // CPHF verdict, and every phonon report downstream needs it (design §2.2).
     let report =
@@ -223,7 +228,7 @@ pub fn acoustic_sum_rule_residual(fc: &ForceConstants) -> f64 {
                         sum += block[(row, 3 * kp + beta)];
                     }
                 }
-                // total_cmp: a NaN entry must POISON the measurement rather
+                // total_cmp: a NaN entry must carry through to the measurement rather
                 // than be swallowed by `f64::max`.
                 if sum.abs().total_cmp(&worst).is_gt() {
                     worst = sum.abs();
@@ -396,7 +401,7 @@ fn symmetrize_force_constant_pairs(fc: &mut ForceConstants) -> f64 {
                             let a = fc.blocks[delta][(row, column)];
                             let b = fc.blocks[inverse][(column, row)];
                             // total_cmp, not f64::max: a NaN block entry must
-                            // POISON the measurement (max would swallow it and
+                            // carry through to the measurement (max would swallow it and
                             // let the ≤1e-8 suite gate pass on corrupt data).
                             let asymmetry = (a - b).abs();
                             if asymmetry.total_cmp(&removed).is_gt() {

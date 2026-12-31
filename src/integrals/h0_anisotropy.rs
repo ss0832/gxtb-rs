@@ -11,7 +11,7 @@ use super::*;
 /// matrix-level strain derivative
 /// ([`periodic_h0_anisotropy_strain_derivatives`]) must enumerate the SAME
 /// (pair, image) set, and the strain code's doc asserts that identity — a
-/// second copy would let the assertion rot silently.
+/// second copy would let the assertion go out of date silently.
 pub(crate) const H0_ANISOTROPY_IMAGE_CUTOFF: f64 = 25.0;
 
 pub(crate) fn validate_generated_h0_anisotropy(
@@ -267,6 +267,7 @@ pub(crate) fn build_generated_h0_anisotropy_into(
         separate_passes,
     };
 
+    let first_cell = molecule.len() / sink.cells();
     let mut merge = |contribution: H0PairContribution| {
         let left = &shells[contribution.left_index];
         let right = &shells[contribution.right_index];
@@ -317,91 +318,48 @@ pub(crate) fn build_generated_h0_anisotropy_into(
     // translation invariance for same-atom image pairs; the shift-vector
     // derivative is zero there), and the atom-field derivatives fold over
     // images in term_parameters.
-    if let Some(cell) = molecule.cell() {
-        // Overlap-type multipole blocks (Gaussian decay); 25 bohr keeps every
-        // non-negligible image pair (see PERIODIC_OVERLAP_CUTOFF).
-        let centers: Vec<[f64; 3]> = shells.iter().map(|shell| shell.center).collect();
-        let images = crate::periodic::lattice_translations_within(
-            cell,
-            H0_ANISOTROPY_IMAGE_CUTOFF,
-            crate::periodic::neighbors::pair_margin_positions(cell, &centers),
-        )?;
-        // One item per (shell pair, contributing image). The per-item block
-        // + derivative builds are the O(pairs·images·components) cost, so
-        // they run in parallel (read-only `context`) and merge IN ITEM ORDER
-        // — deterministic, identical to the former sequential fold.
-        enum H0AnisoItem {
-            Onsite {
-                left: usize,
-                right: usize,
-            },
-            Offsite {
-                left: usize,
-                right: usize,
-                translation: [f64; 3],
-            },
-        }
-        let mut items = Vec::new();
-        for left_index in 0..shells.len() {
-            for right_index in left_index..shells.len() {
-                let same_atom = shells[left_index].atom_index == shells[right_index].atom_index;
-                for image in &images {
-                    if image.is_home() && same_atom {
-                        items.push(H0AnisoItem::Onsite {
-                            left: left_index,
-                            right: right_index,
-                        });
-                        continue;
-                    }
-                    let t = image.translation;
-                    let separation: f64 = (0..3)
-                        .map(|axis| {
-                            let d = shells[left_index].center[axis]
-                                - (shells[right_index].center[axis] + t[axis]);
-                            d * d
-                        })
-                        .sum::<f64>()
-                        .sqrt();
-                    if separation > H0_ANISOTROPY_IMAGE_CUTOFF {
-                        continue;
-                    }
-                    items.push(H0AnisoItem::Offsite {
-                        left: left_index,
-                        right: right_index,
-                        translation: t,
-                    });
-                }
-            }
-        }
-        crate::profiler::record_batch(
-            "h0aniso.periodic_items",
-            items.len() as u64,
-            std::time::Duration::ZERO,
-        );
-        for chunk in items.chunks(64) {
+    let kernel_images = super::image_folds::kernel_images(molecule.cell(), |cell| {
+        anisotropy_images(shells, cell)
+    })?
+    .filter(|_| !separate_passes);
+    let general_route = kernel_images.is_none();
+    let images = match (kernel_images, molecule.cell()) {
+        (Some(images), _) => Some(images),
+        (None, Some(cell)) => Some(anisotropy_images(shells, cell)?),
+        (None, None) => None,
+    };
+    if let Some(images) = images {
+        let cutoff = if molecule.cell().is_some() {
+            H0_ANISOTROPY_IMAGE_CUTOFF
+        } else {
+            f64::INFINITY
+        };
+        let pairs: Vec<(usize, usize)> = (0..shells.len())
+            .filter(|&left| shells[left].atom_index < first_cell)
+            .flat_map(|left| (left..shells.len()).map(move |right| (left, right)))
+            .collect();
+        // One contribution per pair where the images fold in the image
+        // kernels, one per image otherwise; merged in pair order.
+        for chunk in pairs.chunks(64) {
             let compute_scope = crate::profiler::profile_scope("h0aniso.compute");
             let contributions = chunk
                 .par_iter()
-                .map(|item| match item {
-                    H0AnisoItem::Onsite { left, right } => {
-                        h0_onsite_pair_contribution(&context, *left, *right)
+                .map(|&(left, right)| {
+                    let items = pair_anisotropy_items(shells, &images, cutoff, left, right);
+                    if !general_route
+                        && let Some(folded) = fold_pair_contribution(&context, &items)?
+                    {
+                        return Ok(vec![folded]);
                     }
-                    H0AnisoItem::Offsite {
-                        left,
-                        right,
-                        translation,
-                    } => {
-                        let mut shifted = shells[*right].clone();
-                        for axis in 0..3 {
-                            shifted.center[axis] += translation[axis];
-                        }
-                        h0_offsite_pair_contribution_with_right(&context, *left, *right, &shifted)
-                    }
+                    items
+                        .iter()
+                        .map(|item| item.contribution(&context))
+                        .collect()
                 })
                 .collect::<Result<Vec<_>>>()?;
             drop(compute_scope);
             let _merge_scope = crate::profiler::profile_scope("h0aniso.merge");
-            contributions.into_iter().for_each(&mut merge);
+            contributions.into_iter().flatten().for_each(&mut merge);
         }
         // `merge`'s borrow of the sink ended at its last use above.
         if linear {
@@ -450,6 +408,219 @@ pub(crate) fn build_generated_h0_anisotropy_into(
     }
 
     Ok(matrix)
+}
+
+/// One term of the periodic anisotropy fold: a shell pair and the lattice
+/// image of its right shell. The home pairs of one atom keep the molecular
+/// onsite path; every other pair takes the offsite path.
+pub(crate) struct H0AnisotropyItem {
+    pub(crate) left: usize,
+    pub(crate) right: usize,
+    pub(crate) image: [i32; 3],
+    translation: [f64; 3],
+    onsite: bool,
+}
+
+impl H0AnisotropyItem {
+    fn contribution(&self, context: &H0PairContext<'_>) -> Result<H0PairContribution> {
+        if self.onsite {
+            return h0_onsite_pair_contribution(context, self.left, self.right);
+        }
+        let mut shifted = context.shells[self.right].clone();
+        for axis in 0..3 {
+            shifted.center[axis] += self.translation[axis];
+        }
+        h0_offsite_pair_contribution_with_right(context, self.left, self.right, &shifted)
+    }
+}
+
+/// The contribution of one pair with its images summed in the image kernels.
+/// `items` are all the terms of the pair; the onsite formula `−F · D` is the
+/// offsite one `−½ (F_A · D_A + F_B · D_B)` for two shells on one atom.
+fn fold_pair_contribution(
+    context: &H0PairContext<'_>,
+    items: &[H0AnisotropyItem],
+) -> Result<Option<H0PairContribution>> {
+    let Some(first) = items.first() else {
+        return Ok(None);
+    };
+    let (left, right) = (&context.shells[first.left], &context.shells[first.right]);
+    let options = context.options;
+    let derivatives = options.include_derivative_buffers;
+    let atoms = [left.atom_index, right.atom_index];
+    let responses = if derivatives {
+        super::image_folds::response_sets(
+            left,
+            right,
+            options.initial_charge_derivatives.is_some(),
+            false,
+        )
+    } else {
+        [None; 4]
+    };
+    let Some(super::image_folds::FoldedAnisotropy { operator, dipoles }) =
+        super::image_folds::fold_anisotropy(
+            left,
+            right,
+            atoms.map(|atom| context.atom_fields[atom]),
+            &responses,
+            super::image_folds::Motion::centre(derivatives && atoms[0] != atoms[1]),
+            items.iter().map(|item| {
+                std::array::from_fn(|axis| {
+                    left.center[axis] - right.center[axis] - item.translation[axis]
+                })
+            }),
+        )
+    else {
+        return Ok(None);
+    };
+    let mut contribution = H0PairContribution {
+        left_index: first.left,
+        right_index: first.right,
+        base: operator.value.clone(),
+        derivative_blocks: Vec::new(),
+        chain_blocks: Vec::new(),
+    };
+    if !derivatives {
+        return Ok(Some(contribution));
+    }
+    if context.linear {
+        if let Some(direct) = &operator.direct {
+            for (axis, block) in direct.iter().enumerate() {
+                let blocks = &mut contribution.derivative_blocks;
+                blocks.push((3 * atoms[0] + axis, block.clone()));
+                blocks.push((3 * atoms[1] + axis, block.scaled(-1.0)));
+            }
+        }
+        contribution.chain_blocks = operator.chains(atoms);
+        for (atom, dipole) in atoms.into_iter().zip(&dipoles) {
+            for (a, block) in dipole.iter().enumerate() {
+                contribution
+                    .chain_blocks
+                    .push((ChainKey::Field(atom, a), block.scaled(-0.5)));
+            }
+        }
+        return Ok(Some(contribution));
+    }
+    for component in 0..context.component_count {
+        let (moved_atom, axis) = (component / 3, component % 3);
+        let scalars = [
+            response_scalar_dq(left, moved_atom, axis, options),
+            response_scalar_dcn(left, moved_atom, axis, context.coordination_derivatives),
+            response_scalar_dq(right, moved_atom, axis, options),
+            response_scalar_dcn(right, moved_atom, axis, context.coordination_derivatives),
+        ];
+        let mut block = operator
+            .component(moved_atom, axis, atoms, scalars)?
+            .unwrap_or_else(|| Matrix::zeros(left.ao_count, right.ao_count));
+        for (atom, dipole) in atoms.into_iter().zip(&dipoles) {
+            let field = context.atom_field_derivatives[component][atom];
+            for (dipole, field) in dipole.iter().zip(field) {
+                if field != 0.0 {
+                    block.add_scaled_assign(dipole, -0.5 * field)?;
+                }
+            }
+        }
+        if block.max_abs() > 0.0 {
+            contribution.derivative_blocks.push((component, block));
+        }
+    }
+    Ok(Some(contribution))
+}
+
+/// The lattice images of the anisotropy fold.
+fn anisotropy_images(
+    shells: &[ShellBasis],
+    cell: &crate::periodic::Lattice,
+) -> Result<Vec<crate::periodic::LatticeImage>> {
+    // Overlap-type multipole blocks (Gaussian decay); 25 bohr keeps every
+    // non-negligible image pair (see PERIODIC_OVERLAP_CUTOFF).
+    let centers: Vec<[f64; 3]> = shells.iter().map(|shell| shell.center).collect();
+    crate::periodic::lattice_translations_within(
+        cell,
+        H0_ANISOTROPY_IMAGE_CUTOFF,
+        crate::periodic::neighbors::pair_margin_positions(cell, &centers),
+    )
+}
+
+/// The terms of one shell pair: the home pair and the images within
+/// `cutoff`.
+fn pair_anisotropy_items(
+    shells: &[ShellBasis],
+    images: &[crate::periodic::LatticeImage],
+    cutoff: f64,
+    left: usize,
+    right: usize,
+) -> Vec<H0AnisotropyItem> {
+    let same_atom = shells[left].atom_index == shells[right].atom_index;
+    let mut items = Vec::new();
+    for image in images {
+        let translation = image.translation;
+        let onsite = image.is_home() && same_atom;
+        if !onsite {
+            let separation: f64 = (0..3)
+                .map(|axis| {
+                    let d = shells[left].center[axis]
+                        - (shells[right].center[axis] + translation[axis]);
+                    d * d
+                })
+                .sum::<f64>()
+                .sqrt();
+            if separation > cutoff {
+                continue;
+            }
+        }
+        items.push(H0AnisotropyItem {
+            left,
+            right,
+            image: image.n,
+            translation,
+            onsite,
+        });
+    }
+    items
+}
+
+/// The unfolded blocks of the periodic generated anisotropy, one per shell
+/// pair `left <= right` and lattice image. Summing them over the images gives
+/// the matrix of [`build_generated_h0_anisotropy`]; the caller may weight each
+/// image first, as a magnetic translation does.
+pub(crate) fn periodic_h0_anisotropy_image_blocks(
+    view: &GxtbParameterView<'_>,
+    molecule: &Molecule,
+    shells: &[ShellBasis],
+    options: &GeneratedScfOptions,
+) -> Result<Vec<(H0AnisotropyItem, Matrix)>> {
+    use rayon::prelude::*;
+    let cell = molecule.cell().ok_or_else(|| {
+        GxtbError::InvalidInput("anisotropy image blocks need a periodic cell".into())
+    })?;
+    let pair_parameters = build_h0_anisotropy_pair_parameters(molecule, view)?;
+    let atom_fields = build_h0_anisotropy_atom_fields(molecule, &pair_parameters)?;
+    let context = H0PairContext {
+        shells,
+        atom_fields: &atom_fields,
+        atom_field_derivatives: &[],
+        coordination_derivatives: &[],
+        options,
+        component_count: 0,
+        linear: false,
+        separate_passes: false,
+    };
+    let images = anisotropy_images(shells, cell)?;
+    let items: Vec<_> = (0..shells.len())
+        .flat_map(|left| (left..shells.len()).map(move |right| (left, right)))
+        .flat_map(|(left, right)| {
+            pair_anisotropy_items(shells, &images, H0_ANISOTROPY_IMAGE_CUTOFF, left, right)
+        })
+        .collect();
+    items
+        .into_par_iter()
+        .map(|item| {
+            let block = item.contribution(&context)?.base;
+            Ok((item, block))
+        })
+        .collect()
 }
 
 /// The q-vSZP response terms of a pair in linear mode: each transformed
@@ -1375,237 +1546,60 @@ pub(crate) fn periodic_h0_anisotropy_strain_stress(
     let field_strain =
         build_h0_anisotropy_atom_field_strain_derivatives(molecule, &pair_parameters)?;
 
-    // Identical (pair, image) enumeration to the production operator build in
-    // [`build_generated_h0_anisotropy`] — same 25-bohr cutoff, same margin,
-    // same onsite/offsite routing — so every block the operator folds has its
-    // strain leg here and nothing else.
-    let centers_list: Vec<[f64; 3]> = shells.iter().map(|shell| shell.center).collect();
-    let images = crate::periodic::lattice_translations_within(
-        cell,
-        H0_ANISOTROPY_IMAGE_CUTOFF,
-        crate::periodic::neighbors::pair_margin_positions(cell, &centers_list),
-    )?;
-    struct StrainItem {
-        left: usize,
-        right: usize,
-        /// `None` = the onsite (same atom, home image) path.
-        translation: Option<[f64; 3]>,
-    }
-    let mut items = Vec::new();
-    for left_index in 0..shells.len() {
-        for right_index in left_index..shells.len() {
-            let same_atom = shells[left_index].atom_index == shells[right_index].atom_index;
-            for image in &images {
-                if image.is_home() && same_atom {
-                    items.push(StrainItem {
-                        left: left_index,
-                        right: right_index,
-                        translation: None,
-                    });
-                    continue;
-                }
-                let t = image.translation;
-                let separation: f64 = (0..3)
-                    .map(|axis| {
-                        let d = shells[left_index].center[axis]
-                            - (shells[right_index].center[axis] + t[axis]);
-                        d * d
-                    })
-                    .sum::<f64>()
-                    .sqrt();
-                if separation > H0_ANISOTROPY_IMAGE_CUTOFF {
-                    continue;
-                }
-                items.push(StrainItem {
-                    left: left_index,
-                    right: right_index,
-                    translation: Some(t),
-                });
-            }
-        }
-    }
-
-    // Density-contracted block trace with the production symmetric-add weight
-    // (`add_symmetric_block` adds the transpose to the mirror block unless the
-    // AO offsets coincide, and the density is symmetric).
-    let block_trace = |left: &ShellBasis, right: &ShellBasis, block: &Matrix| -> f64 {
-        let weight = if left.ao_offset == right.ao_offset {
-            1.0
-        } else {
-            2.0
-        };
-        let mut acc = 0.0;
-        for i in 0..left.ao_count {
-            for j in 0..right.ao_count {
-                acc += density[(left.ao_offset + i, right.ao_offset + j)] * block[(i, j)];
-            }
-        }
-        weight * acc
+    // The terms of the operator build, so every block it folds has its strain
+    // leg here and nothing else.
+    let images = anisotropy_images(shells, cell)?;
+    let chains = super::image_folds::StrainChains {
+        charge: Some(q_strain),
+        coordination: cn_strain,
     };
-    // Overlap + dipole scalars of one (optional) response block.
-    let response_scalars = |left: &ShellBasis,
-                            right: &ShellBasis,
-                            block: &Option<H0RawMultipoleBlock>|
-     -> Option<[f64; 4]> {
-        block.as_ref().map(|b| {
-            [
-                block_trace(left, right, &b.overlap),
-                block_trace(left, right, &b.dipole[0]),
-                block_trace(left, right, &b.dipole[1]),
-                block_trace(left, right, &b.dipole[2]),
-            ]
-        })
-    };
-
-    let partials = items
-        .par_iter()
-        .map(|item| -> Result<[[f64; 3]; 3]> {
-            let mut local = [[0.0f64; 3]; 3];
-            let left = &shells[item.left];
-            let atom_a = left.atom_index;
-            let Some(translation) = item.translation else {
-                // ONSITE: `e = −Σ_ax F_A[ax]·m_dip[ax]`. All three centers ride
-                // one home atom (`u = 0`), so the position channel is zero and
-                // only the field-strain and coefficient-response legs survive.
-                let right = &shells[item.right];
-                let (raw, responses) =
-                    build_h0_pair_blocks_with_dq(left, right, left.center, true, true)?;
-                let m_dip = [
-                    block_trace(left, right, &raw.dipole[0]),
-                    block_trace(left, right, &raw.dipole[1]),
-                    block_trace(left, right, &raw.dipole[2]),
-                ];
-                let v_left_dq = response_scalars(left, right, &responses.left_dq);
-                let v_left_dcn = response_scalars(left, right, &responses.left_dcn);
-                let v_right_dq = response_scalars(left, right, &responses.right_dq);
-                let v_right_dcn = response_scalars(left, right, &responses.right_dcn);
-                let field = atom_fields[atom_a];
-                let dfield = &field_strain[atom_a];
-                for (a, local_row) in local.iter_mut().enumerate() {
-                    for (b, slot) in local_row.iter_mut().enumerate() {
-                        let s_q = q_strain[atom_a][a][b];
-                        let s_cn = cn_strain[atom_a][a][b];
-                        let mut acc = 0.0;
-                        for ax in 0..3 {
-                            let mut dm = 0.0;
-                            if let Some(v) = &v_left_dq {
-                                dm += v[1 + ax] * s_q;
-                            }
-                            if let Some(v) = &v_left_dcn {
-                                dm += v[1 + ax] * s_cn;
-                            }
-                            if let Some(v) = &v_right_dq {
-                                dm += v[1 + ax] * s_q;
-                            }
-                            if let Some(v) = &v_right_dcn {
-                                dm += v[1 + ax] * s_cn;
-                            }
-                            acc -= dfield[ax][a][b] * m_dip[ax] + field[ax] * dm;
-                        }
-                        *slot += acc;
-                    }
-                }
-                return Ok(local);
+    let pairs: Vec<_> = (0..shells.len())
+        .flat_map(|left| (left..shells.len()).map(move |right| (left, right)))
+        .collect();
+    let legs = pairs
+        .into_par_iter()
+        .map(|(left_index, right_index)| {
+            let pair = [&shells[left_index], &shells[right_index]];
+            let [left, right] = pair;
+            let atoms = pair.map(|shell| shell.atom_index);
+            let items = pair_anisotropy_items(
+                shells,
+                &images,
+                H0_ANISOTROPY_IMAGE_CUTOFF,
+                left_index,
+                right_index,
+            );
+            let Some(super::image_folds::FoldedAnisotropy { operator, dipoles }) =
+                super::image_folds::fold_anisotropy(
+                    left,
+                    right,
+                    atoms.map(|atom| atom_fields[atom]),
+                    &super::image_folds::response_sets(left, right, true, false),
+                    super::image_folds::Motion::Strain,
+                    items.iter().map(|item| {
+                        std::array::from_fn(|axis| {
+                            left.center[axis] - right.center[axis] - item.translation[axis]
+                        })
+                    }),
+                )
+            else {
+                return Err(super::periodic_band::invalid_shell(pair));
             };
-            // OFFSITE (distinct atoms AND same-atom image pairs): shift the
-            // right shell exactly like the operator fold (home atom index
-            // preserved so the fields and foundations stay home-indexed).
-            let mut right = shells[item.right].clone();
-            for axis in 0..3 {
-                right.center[axis] += translation[axis];
-            }
-            let atom_b = right.atom_index;
-            let origin = left.center;
-            let u = [
-                right.center[0] - left.center[0],
-                right.center[1] - left.center[1],
-                right.center[2] - left.center[2],
-            ];
-            let shift = [-u[0], -u[1], -u[2]];
-            let (raw, responses) = build_h0_pair_blocks_with_dq(left, &right, origin, true, true)?;
-            let centers = h0_raw_multipole_center_derivative_blocks(left, &right, origin)?;
-            let m_ov = block_trace(left, &right, &raw.overlap);
-            let m_dip = [
-                block_trace(left, &right, &raw.dipole[0]),
-                block_trace(left, &right, &raw.dipole[1]),
-                block_trace(left, &right, &raw.dipole[2]),
-            ];
-            // `t_p[γ] = ∂m_p/∂u_γ`: the RIGHT-center derivative blocks (the
-            // left-center + origin family is exactly their negative by
-            // translation invariance and never needs contracting).
-            let mut t_ov = [0.0; 3];
-            let mut t_dip = [[0.0; 3]; 3];
-            for gamma in 0..3 {
-                t_ov[gamma] = block_trace(left, &right, &centers.right[gamma].overlap);
-                for ax in 0..3 {
-                    t_dip[gamma][ax] = block_trace(left, &right, &centers.right[gamma].dipole[ax]);
-                }
-            }
-            let v_left_dq = response_scalars(left, &right, &responses.left_dq);
-            let v_left_dcn = response_scalars(left, &right, &responses.left_dcn);
-            let v_right_dq = response_scalars(left, &right, &responses.right_dq);
-            let v_right_dcn = response_scalars(left, &right, &responses.right_dcn);
-            let f_a = atom_fields[atom_a];
-            let f_b = atom_fields[atom_b];
-            let df_a = &field_strain[atom_a];
-            let df_b = &field_strain[atom_b];
-            for (a, local_row) in local.iter_mut().enumerate() {
-                for (b, slot) in local_row.iter_mut().enumerate() {
-                    let s_l_q = q_strain[atom_a][a][b];
-                    let s_l_cn = cn_strain[atom_a][a][b];
-                    let s_r_q = q_strain[atom_b][a][b];
-                    let s_r_cn = cn_strain[atom_b][a][b];
-                    let response_channel = |power: usize| -> f64 {
-                        let mut dm = 0.0;
-                        if let Some(v) = &v_left_dq {
-                            dm += v[power] * s_l_q;
-                        }
-                        if let Some(v) = &v_left_dcn {
-                            dm += v[power] * s_l_cn;
-                        }
-                        if let Some(v) = &v_right_dq {
-                            dm += v[power] * s_r_q;
-                        }
-                        if let Some(v) = &v_right_dcn {
-                            dm += v[power] * s_r_cn;
-                        }
-                        dm
-                    };
-                    let dm_ov = t_ov[a] * u[b] + response_channel(0);
-                    let mut acc = 0.0;
-                    for ax in 0..3 {
-                        let dm_dip = t_dip[a][ax] * u[b] + response_channel(1 + ax);
-                        let dshift = if ax == a { shift[b] } else { 0.0 };
-                        acc += df_a[ax][a][b] * m_dip[ax]
-                            + f_a[ax] * dm_dip
-                            + df_b[ax][a][b] * (m_dip[ax] + m_ov * shift[ax])
-                            + f_b[ax] * (dm_dip + dm_ov * shift[ax] + m_ov * dshift);
+            let weight = if left_index == right_index { 1.0 } else { 2.0 };
+            let trace = |block: &Matrix| weight * super::periodic_band::block_trace(density, pair, block);
+            let mut leg = operator.strain_components(atoms, chains)?.each_ref().map(trace);
+            for (atom, dipole) in atoms.into_iter().zip(&dipoles) {
+                for (block, strain) in dipole.iter().zip(&field_strain[atom]) {
+                    let moment = -0.5 * trace(block);
+                    for (component, value) in leg.iter_mut().enumerate() {
+                        *value += moment * strain[component / 3][component % 3];
                     }
-                    *slot += -0.5 * acc;
                 }
             }
-            Ok(local)
+            Ok(leg)
         })
-        .collect::<Result<Vec<[[f64; 3]; 3]>>>()?;
-    // ORDERED, not `try_reduce`: `f64` addition is not associative, so the
-    // grouping of this sum is part of its value, and a work-stealing reduction
-    // groups by thread count and load. Collecting in item order and summing
-    // serially makes the result depend only on the item enumeration. The
-    // serial tail is one 3x3 add per item; the cost of this function is the
-    // integral work inside the map.
-    let raw_virial = {
-        let mut total = [[0.0f64; 3]; 3];
-        for partial in &partials {
-            for (total_row, partial_row) in total.iter_mut().zip(partial.iter()) {
-                for (total_slot, partial_slot) in total_row.iter_mut().zip(partial_row.iter()) {
-                    *total_slot += *partial_slot;
-                }
-            }
-        }
-        total
-    };
-
-    Ok(raw_virial)
+        .collect::<Result<Vec<[f64; 9]>>>()?;
+    Ok(super::periodic_band::sum_strain_legs(&legs))
 }
 
 /// FULLY-ANALYTIC MATRIX-LEVEL strain derivative of the periodic
@@ -2139,7 +2133,7 @@ mod tests {
     }
 
     /// Same-binary production cost of the fused pair pass: `GE_XYZ` molecule,
-    /// default streamed E+G, median of three per mode (one warmup), no
+    /// streamed E+G on the general route, median of three per mode (one warmup), no
     /// profiler. The separate-passes mode uses the same pair-unit scheduling,
     /// isolating the table-sharing change. Energies must agree to the bit.
     #[test]
@@ -2166,12 +2160,12 @@ mod tests {
             let (result, _, _) = if separate_passes {
                 separate(|| {
                     black_box(
-                        crate::streamed_gradient(&calculator, &molecule, options.clone()).unwrap(),
+                        crate::integrals::with_general_route(|| crate::streamed_gradient(&calculator, &molecule, options.clone())).unwrap(),
                     )
                 })
             } else {
                 black_box(
-                    crate::streamed_gradient(&calculator, &molecule, options.clone()).unwrap(),
+                    crate::integrals::with_general_route(|| crate::streamed_gradient(&calculator, &molecule, options.clone())).unwrap(),
                 )
             };
             (t.elapsed().as_secs_f64(), result.energy.total())

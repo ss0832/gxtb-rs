@@ -190,7 +190,9 @@ def test_python_api_td_and_polarizability():
     exc = atoms.calc.get_excitations(n_states=3)
     assert float(np.max(np.abs(np.asarray(exc["energies_ev"]) - td_plain["energies_ev"]))) < 1e-8
     tensor_ase = atoms.calc.get_polarizability()
-    assert float(np.max(np.abs(np.asarray(tensor_ase) - tensor))) < 1e-10
+    # The ASE polarizability is a polarizability VOLUME in angstrom^3 (0.5.1
+    # unit boundary): alpha (bohr^3 in atomic units) times Bohr^3.
+    assert float(np.max(np.abs(np.asarray(tensor_ase) - tensor * Bohr**3))) < 1e-10 * Bohr**3
 
     # Excited-state PES: energy = E0 + omega_1 (eV), forces from the analytic
     # total gradient.
@@ -271,27 +273,33 @@ def test_python_api_periodic():
     assert float(np.abs(stress[:3]).max()) > 1e-8
 
     # Periodic Γ-BvK TD (velocity gauge): finite excitation energies; the
-    # length gauge is zeroed under PBC; gradient_state/efield are rejected.
+    # length gauge is zeroed under PBC; an efield is rejected.
     td = gxtb_native.excitations(numbers, pos_bohr, cell=cell_bohr, n_states=3, params=_PARAMS)
     assert td["energies"].shape == (3,)
     assert np.all(td["energies"] > 0.0)
     assert np.all(np.isfinite(td["energies"]))
     assert np.all(td["oscillator_strengths"] == 0.0)
     assert np.all(td["oscillator_strengths_velocity"] >= 0.0)
-    # The two refusals are DIFFERENT kinds (design §15(h2)), and each is asserted
-    # as its own. The periodic excited-state gradient is a stage-owned gap --
-    # a typed NotImplemented naming the excited-state Hessian, which `to_py_err` raises as
-    # NotImplementedError -- while a finite field on a cell is a statement
-    # about the INPUT (the periodic field is a d/dk perturbation) and stays
-    # ValueError. This check used to expect ValueError from both; it never
-    # ran while the file's imports were dead, so it went stale unseen.
+    # The excited-state gradient is the derivative of the excitation energy. The
+    # extrapolated differences leave about 1e-8 Eh/bohr.
     import pytest
 
-    with pytest.raises(NotImplementedError, match="the excited-state Hessian"):
-        gxtb_native.excitations(
-            numbers, pos_bohr, cell=cell_bohr, n_states=2, params=_PARAMS,
-            gradient_state=1,
+    def excited(y, **options):
+        moved = pos_bohr.copy()
+        moved[1, 1] += y
+        return gxtb_native.excitations(
+            numbers, moved, cell=cell_bohr, n_states=1, params=_PARAMS,
+            scf_energy_tol=1e-11, scf_density_tol=1e-9, **options,
         )
+
+    def central(step):
+        return (excited(step)["energies"][0] - excited(-step)["energies"][0]) / (2 * step)
+
+    gradient = excited(0.0, gradient_state=1)["excited_gradient"]["excitation_gradient"]
+    numeric = (4 * central(1e-3) - central(2e-3)) / 3
+    assert abs(numeric - gradient[1, 1]) < 1e-6
+    # A finite field on a cell is a statement about the input (the periodic
+    # field is a d/dk perturbation).
     with pytest.raises(ValueError, match="not part of the periodic SCF"):
         gxtb_native.excitations(
             numbers, pos_bohr, cell=cell_bohr, n_states=2, params=_PARAMS,

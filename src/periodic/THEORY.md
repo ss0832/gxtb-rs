@@ -35,7 +35,7 @@ Decided in Phase 0 by asymptotic analysis of the production kernels
 | 4th-order | onsite only | unchanged |
 | First-order onsite switch | onsite (atomic q) | unchanged (q from periodic Mulliken) |
 | Repulsion | exponential kernels, production cutoff 50 bohr | real-space images |
-| D4 two-body / ATM | `1/r⁶`, `1/r⁹` — absolutely convergent | real-space images (cutoffs 95/25 bohr as molecular) |
+| D4 two-body / ATM | `1/r⁶`, `1/r⁹` — absolutely convergent | real-space images; pairs up to 60 bohr and triangle edges up to 25 bohr are kept, then faded out to 70 and 32 bohr with a C⁴ switch (`formula::d4srev::fade`) |
 | CN (g-xTB erf 25 bohr, D4 erf 40 bohr) | erf counting — short-ranged | real-space images incl. self-image |
 | Overlap S, H0/EHT | Gaussian overlap decay | real-space image blocks `S(T), H0(T)` (§6) |
 | Exchange MFX/OFX/VSH | short-range screened | real-space blocks `F_x(T)` from `P(T)` (§7) |
@@ -165,7 +165,21 @@ the Fock build stays supercell-sized — per-primitive-cell block-compressed
 assembly (exchange as torus convolutions `F_x(T) = Σ_{T'} …`, charge maps as
 `m ∘ S(T)`) is the later optimization phase (5c). Only Γ-centered grids are
 valid here; MP even grids are phase-twisted supercells (complex torus
-blocks) and are rejected. Closed shell only until spin-polarized PBC.
+blocks) and are rejected.
+
+**Open shell.** The two spin Focks are assembled on the same supercell and each
+is split per k on its own, with one Fermi level per channel, so that `N_α` and
+`N_β` of the supercell are conserved separately:
+`P_σ(T) = Σ_k w_k Re[e^{−ik·T} Σ_n f_σnk C_σnk C_σnkᴴ]`. The energy-weighted
+density of the Pulay term is `W = Σ_σ S⁻¹ F_σ P_σ`, which holds for any
+occupation, a level shared by `±k` at the Fermi energy included. Every other
+term of the forces and the stress is that of the open-shell supercell
+(`tests/kpoints_open_shell.rs`). A mesh imposes the translations of the
+primitive cell on both spin densities. An open-shell mesh SCF is checked for a
+saddle of the energy at the supercell's Γ point, whose rotations also mix k
+points, and restarted from the mean of a lower state over the translations
+(`response/mesh_reference.rs`); a lower state that breaks the translations is
+reported in a warning.
 
 ## 7. Exchange under periodicity
 
@@ -1017,7 +1031,7 @@ the stored buffer brings it to **`1.1e-6`**.
 
 ★ **A broken FD reference nearly buried the result — and the API let it
 happen.** Before that reference was fixed, every probe rung read `~3e-1` and
-the picture looked hopeless. The fault was that `numerical_hessian`
+no route agreed. The fault was that `numerical_hessian`
 differentiates the analytic gradient, so it requires
 `include_derivative_buffers = true`, and the probe passed `false` — producing a
 reference whose largest element was 28% off. What exposed it was the control
@@ -1080,7 +1094,7 @@ still reads `5.5e-6`.** The order of these fixes is the methodological lesson:
 periodizing the two-body alone made the total worse (`2.6e-4 → 5.1e-4`, its
 error had been partially cancelling), periodizing ATM barely moved it
 (`5.1e-4 → 5.3e-4`, the `F_R` channel dominated), and only the third fix
-brought it to `5.5e-6`. At every intermediate step the total was misleading;
+brought it to `5.5e-6`. At every intermediate step the total did not show the error;
 the per-term gates were not.
 
 ### 10.4.9 The operator-valued sectors, and closing the Γ Hessian
@@ -1220,7 +1234,7 @@ state**. The converged folded `S_Γ`/`F_Γ` give the real
   `aes_atomic_multipole_energy_potential_periodic` (Nymand–Linse multipole
   Ewald, `fock_second_order_only = true`, matching the SCF Fock);
 - **D4**: the charge Jacobian-vector product sums the same images as the D4
-  SCF charge potential (60-bohr cutoff, `iat == jat && home` skip); molecules
+  SCF charge potential (`D4_SCF_PAIR_CUTOFF`, `iat == jat && home` skip); molecules
   use a single home image (unbounded cutoff) → bit-identical to the former
   loop.
 
@@ -1233,7 +1247,7 @@ periodic for free.
 `Σ_T ⟨μ@0|∇|ν@T⟩ = −Σ_T ⟨ν@0|∇|μ@T⟩` over the ±T image set, so the
 antisymmetric mirror stays exact, exactly like the band builder's
 `M_rl(T) = M_lr(−T)ᵀ`). The length-gauge transition dipoles and oscillator
-strengths are zeroed (not filled with home-only garbage), and `f_vel` is the
+strengths are zeroed (not filled with home-only values), and `f_vel` is the
 meaningful periodic intensity.
 
 **Gates.** (a) `analytic_full_kernel_matches_fd_reference_periodic` — the
@@ -1254,8 +1268,10 @@ state, all folded q sectors) is the natural extension of the Γ-BvK engine.
 
 ## 12. References
 
-- Periodic GFN1-xTB: *A Generalized Ewald Partitioning Scheme for the
-  Klopman–Ohno Function*, JCTC 2024 (PMC11866747) — canonical math
+- A. Buccheri, R. Li, J. E. Deustua, S. M. Moosavi, P. J. Bygrave and
+  F. R. Manby, *Periodic GFN1-xTB Tight Binding: A Generalized Ewald
+  Partitioning Scheme for the Klopman–Ohno Function*, J. Chem. Theory
+  Comput. **21**, 1615 (2025), 10.1021/acs.jctc.4c01234 — canonical math
   reference for this method family (its R⁻³ machinery not needed here, §2).
 - Ewald, Ann. Phys. 369, 253 (1921); Toukmaji & Board, CPC 95, 73 (1996).
 - Williams, Acta Cryst. A27, 452 (1971) — generalized (R⁻ⁿ) Ewald.
@@ -1274,7 +1290,8 @@ state, all folded q sectors) is the natural extension of the Γ-BvK engine.
 `Lattice` carries a per-axis `Periodicity` mask (`T T T` bulk, `T T F` slab,
 `T F F` chain; the all-`F` mask is a molecule and is expressed as "no cell").
 The implementation splits into an exact part (§13.1), an approximate part
-that is measured and gated (§13.2–13.3), and the derivatives (§13.4).
+that is measured and gated (§13.2–13.3), the derivatives (§13.4) and the
+term that makes a polar slab right (§13.5).
 
 ### 13.1 Exact: real-space lattice sums image only the periodic axes
 
@@ -1311,7 +1328,8 @@ in the reciprocal half — an `O(erfc(α L_vac))` error that is neither the bulk
 nor the slab. The masked SR halves of §13.1 then mean that the stack copies
 interact through the bare `1/r` (multipole) kernels of the Ewald part; that
 interaction is exactly what §13.3 bounds, so the computed energy is
-`E_slab + E_stack − E_depol` with both spurious terms quantified.
+`E_slab + E_stack` (for a chain also `− E_depol`) with the spurious terms
+quantified.
 
 **(ii) What the stack adds — slab.** With in-plane cell `(a_p, a_q)`, area
 `A = |a_p × a_q|`, normal `n̂`, perpendicular height `h = V/A`, the 2D lattice
@@ -1347,15 +1365,8 @@ in-plane `|G| = 2π/a_max`.
 condition by the Yeh–Berkowitz/Smith term: `E_3D = E_slab − 2π M_⊥²/V`,
 `M_⊥ = n̂·(Σ q_i r_i + Σ μ_i)` the cell dipole along the normal. It is
 independent of the vacuum except through `V = A h`, so it decays only as
-`1/L_vac`: no practical vacuum converges a polar slab. Making it right needs
-the correction in the energy, the SCC Fock potential
-(`∂E/∂q_A = (4π/V) M_⊥ (n̂·R_A)`), the AES dipole potential
-(`∂E/∂μ_A = (4π/V) M_⊥ n̂`), the forces and the CPSCF kernel (a rank-one
-`M⊗M` term) consistently — none of which is implemented; a polar slab is
-therefore refused (§13.3). The estimate `2π M_⊥²/V` is the leading term; the
-self-consistent polarization by the compensating field `−4π M_⊥/V` adds
-`O(1/L²)`, which is why the polar-slab sweep in `tests/pbc_reduced_periodicity.rs`
-is fitted as `E∞ + c/L + d/L²` and only `c` is compared with `2π M_⊥²/A`.
+`1/L_vac`: no practical vacuum converges a polar slab. The sum of a slab
+therefore contains the missing term as part of its kernel (§13.5).
 
 **(iv) What the stack adds — chain.** Chain along `â = a/|a|`, transverse
 replica lattice `W_n = n_u w_u + n_v w_v` (`w` the transverse projections of
@@ -1403,10 +1414,11 @@ approach `d_n = ρ_n − 2Δ`. The 1D lattice potential is
 * Charged slab/chain → `InvalidInput` before the SCF (the 3D neutralizing
   background would fill the vacuum; a charged slab has infinite Coulomb energy
   per cell — a different model, not an approximation of the requested one).
-* After the SCF, with the converged Mulliken charges and AES multipoles:
-  `2π|M_⊥|²/V > tol` → `NotImplemented` (the Ewald structure-factor route, quoting `|M_⊥|` and the
-  missing energy); `B_exp + B_alg > tol` → `InvalidInput` quoting the bound
-  and the vacuum thickness that would bring it under the tolerance
+* After the SCF, with the converged Mulliken charges and AES multipoles: for a
+  chain `2π|M_⊥|²/V > tol` → `NotImplemented` (the Ewald structure-factor
+  route, quoting `|M_⊥|` and the missing energy); for both
+  `B_exp + B_alg > tol` → `InvalidInput` quoting the bound and the vacuum
+  thickness that would bring it under the tolerance
   (`L + ln(B_exp/tol)/G_min`, `L (B_alg/tol)^{1/4}`).
 * The estimate/bound is printed by the CLI (`stack.*` lines) and echoed under
   `--scf-verbose`, so the interaction energy a vacuum sweep converges is
@@ -1417,8 +1429,8 @@ approach `d_n = ρ_n − 2Δ`. The 1D lattice potential is
   `L`; the `T T T` cell with a 200-bohr vacuum agrees with the `T T F`
   declaration (two code paths, one physics) to the measured level; a
   non-polar water chain residual sits under `B_exp + B_alg` and follows the
-  `1/L⁴` law between its far points; a polar monolayer fitted `1/L`
-  coefficient matches `2π M_⊥²/A`; and each sweep is shown to be
+  `1/L⁴` law between its far points; the fitted `1/L` coefficient of the plain
+  stack of a polar monolayer matches the term the slab contains; and each sweep is shown to be
   non-vacuous (the smallest-vacuum residual is orders above the SCF floor).
   The measured numbers are recorded in the CHANGELOG entry.
 
@@ -1447,3 +1459,54 @@ Hessians, phonons (`--phonons N1 N2 1`), TD: they run on the same masked
 sums and bulk Ewald as the energy and are consistent with it; the §13.3 gate
 applies to their SCF too. Replication along a vacuum axis is refused by
 `supercell`.
+
+### 13.5 The slab dipole term
+
+For a neutral slab the plane-averaged (`G_∥ = 0`) part of the 3D sum is, for
+`|z| < h`,
+
+```
+Γ_3D(z) = −(2π/A) ( |z| − z²/h − h/6 ) ,        Γ_slab(z) = −(2π/A) |z| .
+```
+
+The two differ by the constant `πh/(3A)`, which a neutral slab does not see,
+and by `(2π/V) z²`, the field of the uniform background of §3 together with
+the field between the copies. So every pair of a slab, a site with itself
+included, gets
+
+```
+K(r) = −(2π/V) (n̂·r)² ,     ∂_a K = −(4π/V)(n̂·r) n_a ,     ∂_a∂_b K = −(4π/V) n_a n_b ,
+```
+
+and no higher derivative. `½ Σ_ij q_i q_j K(r_ij) = (2π/V)[M_⊥² − Q Σ_i q_i z_i²]`
+is the Yeh–Berkowitz energy for `Q = 0`. Three properties follow from using
+the pair kernel instead of the energy of the cell dipole:
+
+* Every channel follows by the rule it already has. AES builds its long range
+  from `∂Γ` and `∂∂Γ` times its amplitudes, so `μ` and `Θ` need no formula of
+  their own; the Fock potential, the CPSCF kernel, the forces and all higher
+  derivatives come out of the kernels they came out of before.
+* It does not depend on the origin.
+* The potential of a neutral slab equals that of the 2D sum itself:
+  `±2πM_⊥/A` far above and below, so orbital energies are measured from the
+  middle of the two vacuum levels, and the levels differ by `4πM_⊥/A`
+  (`StackElectrostatics::vacuum_potential_step`).
+
+Under a strain the atoms, the normal and the volume move:
+`∂(n̂·r)/∂ε_ab = (n̂·r) n_a n_b`, `∂n_c/∂ε_ab = n_c n_a n_b − δ_cb n_a`, hence
+`∂K/∂ε_ab = K (2 n_a n_b − δ_ab)`; the Jet lift of §3 recomputes `n̂` and `V`
+from the seeded rows.
+
+`K` is not periodic along the normal. It takes the separation of the atoms as
+they are given, not the representative the bulk sum may shift by a cell; the
+short-range sums do the same (§13.1), and copies that overlap are refused.
+
+At `q ≠ 0` in the plane the zero mode is not summed: a phonon or response at a
+commensurate `q` is computed on the supercell, where the phases cancel
+`Σ_R e^{iq·R} K`. The first moments that the optical rotation of a crystal
+needs leave the zero mode out and with it `K`.
+
+Tests: the kernels against an independent two-dimensional Ewald sum, their
+derivatives by position and strain, the matrix-free sum (`periodic::ewald`,
+`periodic::ewald_matfree`); vacuum, axis, side and place of the slab, forces,
+stress, Hessian and third derivatives (`tests/pbc_polar_slab.rs`).

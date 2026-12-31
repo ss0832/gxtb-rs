@@ -6,7 +6,7 @@ use crate::spin::ZetaModel;
 use crate::spin::generalized_ks::{
     GksDerivativeOrder, MolecularGksResult, molecular_gks, molecular_gks_hessian,
     molecular_gks_hessian_with_soc, molecular_gks_with_soc, periodic_gks,
-    periodic_gks_orbital_magnetization,
+    periodic_gks_orbital_magnetization, periodic_gks_with_stress,
 };
 use crate::spin::noncollinear::SpinRotation;
 use crate::{GeneratedScfOptions, GxtbCalculator, GxtbError, Molecule, Result};
@@ -17,6 +17,8 @@ pub(super) struct Request {
     pub rotations: Vec<SpinRotation>,
     pub spin_weights: bool,
     pub spin_orbit: bool,
+    pub stress: bool,
+    pub follow_instabilities: bool,
     pub orbital_magnetization: bool,
     pub orbital_chemical_potential: Option<f64>,
 }
@@ -45,7 +47,7 @@ impl Request {
             ));
         }
         if self.orbital_magnetization
-            && (self.order.is_some_and(|order| order > 0) || self.spin_weights)
+            && (self.order.is_some_and(|order| order > 0) || self.spin_weights || self.stress)
         {
             return Err(GxtbError::InvalidInput(
                 "--gks-orbital-magnetization is a separate periodic result from geometry derivatives or spin weights".into(),
@@ -54,6 +56,11 @@ impl Request {
         if self.order.is_none() && !self.rotations.is_empty() {
             return Err(GxtbError::InvalidInput(
                 "--gks-spin requires a GKS calculation".into(),
+            ));
+        }
+        if self.order.is_none() && self.follow_instabilities {
+            return Err(GxtbError::InvalidInput(
+                "--gks-follow-instabilities requires a GKS calculation".into(),
             ));
         }
         if self.order.is_none() && self.spin_weights {
@@ -79,6 +86,14 @@ impl Request {
         let Some(order) = self.order else {
             return Ok(());
         };
+        if self.stress {
+            return Err(GxtbError::InvalidInput(
+                "--gks-stress needs a periodic cell".into(),
+            ));
+        }
+        let mut options = options.clone();
+        options.scf.follow_spinor_instabilities = self.follow_instabilities;
+        let options = &options;
         let seed = (!self.rotations.is_empty()).then_some(self.rotations.as_slice());
         let soc_model = soc_model.filter(|_| self.spin_orbit);
         if order == 2 {
@@ -119,6 +134,15 @@ impl Request {
                 result.asymmetry
             );
             print_hessian(&result.matrix);
+            if let Some(electric) = &result.electric {
+                super::restricted_open::print_electric(
+                    "GKS",
+                    molecule,
+                    &result.matrix,
+                    electric,
+                    options.electric_field,
+                )?;
+            }
         } else {
             let result = match soc_model {
                 Some(model) => molecular_gks_with_soc(
@@ -136,13 +160,38 @@ impl Request {
         Ok(())
     }
 
+    /// The variational free energy and its gradient: the surface `--opt`
+    /// descends when a GKS calculation is requested.
+    pub fn surface(
+        &self,
+        calculator: &GxtbCalculator,
+        molecule: &Molecule,
+        options: &GeneratedScfOptions,
+        soc_model: Option<&ZetaModel>,
+    ) -> Result<(f64, Vec<[f64; 3]>)> {
+        let seed = (!self.rotations.is_empty()).then_some(self.rotations.as_slice());
+        let mut options = options.clone();
+        options.scf.follow_spinor_instabilities = self.follow_instabilities;
+        let result = match soc_model.filter(|_| self.spin_orbit) {
+            Some(model) => {
+                molecular_gks_with_soc(calculator, molecule, options, seed, true, model)?
+            }
+            None => molecular_gks(calculator, molecule, options, seed, true)?,
+        };
+        let gradient = result.gradient.ok_or_else(|| {
+            GxtbError::InvalidInput("the GKS surface returned no gradient".into())
+        })?;
+        Ok((result.energy.free_energy(), gradient))
+    }
+
     pub fn report_periodic(
         &self,
         calculator: &GxtbCalculator,
         primitive: &Molecule,
-        options: GeneratedScfOptions,
+        mut options: GeneratedScfOptions,
         soc_model: Option<&ZetaModel>,
     ) -> Result<()> {
+        options.scf.follow_spinor_instabilities = self.follow_instabilities;
         let order = match self.order {
             Some(2) => GksDerivativeOrder::Hessian,
             Some(1) => GksDerivativeOrder::Gradient,
@@ -184,7 +233,12 @@ impl Request {
             }
             return Ok(());
         }
-        let result = periodic_gks(
+        let evaluate = if self.stress {
+            periodic_gks_with_stress
+        } else {
+            periodic_gks
+        };
+        let result = evaluate(
             calculator,
             primitive,
             options,
@@ -204,6 +258,12 @@ impl Request {
             result.replicas,
             result.gradient.as_deref(),
         )?;
+        if let Some(stress) = result.stress {
+            println!("# GKS analytic stress (1/V) dA/d(strain) (Eh/bohr^3)");
+            for [x, y, z] in stress {
+                println!("{x:+.15e} {y:+.15e} {z:+.15e}");
+            }
+        }
         let bands = result
             .supercell
             .spinor
@@ -320,6 +380,21 @@ fn print_reference(
     }
     println!("GKS converged: {}", result.spinor.converged);
     println!("GKS SCF cycles: {}", result.spinor.cycles);
+    if let Some(stability) = result.spinor.stability {
+        println!(
+            "GKS lowest curvature ({}): {:+.6e}; instabilities followed: {}",
+            if result.spinor.thermal.is_some() {
+                "dimensionless"
+            } else {
+                "Eh"
+            },
+            stability.lowest_curvature,
+            stability.descents
+        );
+    }
+    for warning in &result.spinor.warnings {
+        println!("WARNING [gks] {warning}");
+    }
     println!("# GKS shell magnetization (electron)");
     for [x, y, z] in result
         .spinor

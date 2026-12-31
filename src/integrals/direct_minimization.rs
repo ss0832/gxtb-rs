@@ -1067,6 +1067,75 @@ pub(crate) fn steihaug_toint(
     Ok((s, hs))
 }
 
+/// [`steihaug_toint`] in the inner product `⟨a, b⟩ = Σ w a b`, `w ≥ 0`: the
+/// coupled orbital and occupation problem of a Mermin free energy, whose
+/// variables are level shifts weighted by the Fermi slope. A component of
+/// vanishing weight moves no density and is still followed, so no division by
+/// a slope occurs anywhere.
+pub(crate) fn weighted_newton_step(
+    gradient: &[f64],
+    diagonal: &[f64],
+    weights: &[f64],
+    trust: f64,
+    mut action: impl FnMut(&[f64]) -> Result<Vec<f64>>,
+) -> Result<(Vec<f64>, Vec<f64>)> {
+    let dot = |a: &[f64], b: &[f64]| weighted_dot(weights, a, b);
+    let precondition =
+        |r: &[f64]| -> Vec<f64> { r.iter().zip(diagonal).map(|(v, d)| v / d).collect() };
+    let mut step = vec![0.0; gradient.len()];
+    let mut image = vec![0.0; gradient.len()];
+    let mut residual: Vec<f64> = gradient.iter().map(|g| -g).collect();
+    let start = dot(&residual, &residual).sqrt();
+    // The forcing term keeps the outer convergence superlinear.
+    let target = start * start.clamp(1.0e-4, 0.1);
+    let mut z = precondition(&residual);
+    let mut p = z.clone();
+    let mut rz = dot(&residual, &z);
+    for _ in 0..SOSCF_MAX_CG {
+        if !(rz > 0.0) {
+            break;
+        }
+        let hp = action(&p)?;
+        let curvature = dot(&p, &hp);
+        let (pp, sp, ss) = (dot(&p, &p), dot(&step, &p), dot(&step, &step));
+        let boundary = (-sp
+            + (sp * sp + pp * (trust * trust - ss).max(0.0))
+                .max(0.0)
+                .sqrt())
+            / pp;
+        let newton = if curvature > 0.0 {
+            rz / curvature
+        } else {
+            f64::INFINITY
+        };
+        let alpha = newton.min(boundary);
+        for k in 0..step.len() {
+            step[k] += alpha * p[k];
+            image[k] += alpha * hp[k];
+            residual[k] -= alpha * hp[k];
+        }
+        if newton >= boundary || dot(&residual, &residual).sqrt() <= target {
+            break;
+        }
+        z = precondition(&residual);
+        let next = dot(&residual, &z);
+        let beta = next / rz;
+        rz = next;
+        for k in 0..p.len() {
+            p[k] = z[k] + beta * p[k];
+        }
+    }
+    Ok((step, image))
+}
+
+pub(crate) fn weighted_dot(weights: &[f64], a: &[f64], b: &[f64]) -> f64 {
+    a.iter()
+        .zip(b)
+        .zip(weights)
+        .map(|((x, y), w)| w * x * y)
+        .sum()
+}
+
 /// One SOSCF iteration (theory §29.4): Steihaug–Toint truncated conjugate
 /// gradients on the Newton equation inside the trust region, with the
 /// actual-versus-predicted ratio updating the radius.
@@ -1243,13 +1312,15 @@ pub(crate) fn run_generated_direct_minimization(
 }
 
 /// The unrestricted direct-minimization SCF (same routing as the restricted
-/// one; DC runs one step per spin at occupancy 1, each against its own count).
+/// one; DC runs one step per spin at occupancy 1, each against its own count;
+/// a mesh in `kpoints` takes the auxiliary engine at every temperature).
 pub(crate) fn run_generated_unrestricted_direct_minimization(
     input: &UnrestrictedScfInput,
     potential: &mut GeneratedSccPotential,
     options: &ScfOptions,
     initial_variables: GeneratedSccVariables,
     plan: DirectPlan,
+    kpoints: Option<&KpointSpec>,
 ) -> Result<UnrestrictedScfResult> {
     let n = input.h_core.nrows();
     let (mut alpha, mut beta) = match (&input.initial_alpha_density, &input.initial_beta_density) {
@@ -1298,6 +1369,31 @@ pub(crate) fn run_generated_unrestricted_direct_minimization(
                 outcome.converged,
                 outcome.history,
                 dc_steps,
+            )
+        } else if let Some(spec) = kpoints {
+            let mut map = super::direct_aux::UnrestrictedKpointMap {
+                input,
+                potential: &mut *potential,
+                metric: super::kscf::PreparedKpointMetric::new(&input.overlap, spec)?,
+                kt,
+            };
+            let outcome = super::direct_aux::minimize_auxiliary(
+                &mut map,
+                &input.overlap,
+                options,
+                plan,
+                vec![alpha, beta],
+                &initial_variables,
+            )?;
+            let point = outcome.point;
+            (
+                point.densities,
+                point.focks,
+                point.energy,
+                outcome.cycles,
+                outcome.converged,
+                outcome.history,
+                None,
             )
         } else if kt > 0.0 {
             let mut map = super::direct_aux::UnrestrictedFermiMap {
@@ -1361,8 +1457,8 @@ pub(crate) fn run_generated_unrestricted_direct_minimization(
     };
     let total = summed_spin_density(&alpha, &beta)?;
     let variables = potential.scc_variables_from_density(&total)?;
-    let eigen_context = crate::scf::GeneralizedEigenContext::new(&input.overlap)?;
-    finalize_generated_unrestricted_result_with(
+    let filling = OrbitalFilling::new(&input.overlap, kpoints)?;
+    finalize_generated_unrestricted_result(
         input,
         potential,
         alpha,
@@ -1371,7 +1467,7 @@ pub(crate) fn run_generated_unrestricted_direct_minimization(
         cycles,
         converged,
         history,
-        Some(&eigen_context),
+        &filling,
         Some((alpha_fock, beta_fock, energy)),
         dc_steps,
     )
@@ -1410,7 +1506,7 @@ pub(crate) fn run_generated_kpoint_direct_minimization(
     )?;
     let mut point = outcome.point;
     let fock = point.focks.remove(0);
-    let (_, bands) = map.metric.density_step(&fock, input.electrons, kt)?;
+    let (_, bands) = map.metric.density_step(&fock, input.electrons, 2, kt)?;
     let orbital_energies = {
         let mut all: Vec<f64> = bands.band_energies.iter().flatten().copied().collect();
         all.sort_by(f64::total_cmp);

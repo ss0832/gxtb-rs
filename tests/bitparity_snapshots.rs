@@ -22,6 +22,7 @@
 //! Baselines live in `tests/bitparity/<fixture>.hex`: one f64 per line as a
 //! 16-digit lowercase hex of the IEEE-754 bit pattern (diffable, exact).
 
+use gxtb_rs::matrix::Matrix;
 use gxtb_rs::molecule::{Atom, CoordinateUnit, Molecule};
 use gxtb_rs::periodic::Lattice;
 use gxtb_rs::scf::{generalized_symmetric_eigen, spin_density_from_orbitals};
@@ -85,10 +86,12 @@ fn water_kpoint_supercell() -> (Molecule, [usize; 3]) {
     (molecule, grid)
 }
 
-/// Collect the converged-state signature of one fixture as a flat f64 list.
-fn snapshot(fixture: &str) -> Vec<f64> {
-    let store = ParameterStore::from_path("data/parameters").expect("parameters");
-    let calculator = GxtbCalculator::new(store);
+fn calculator() -> GxtbCalculator {
+    GxtbCalculator::new(ParameterStore::from_path("data/parameters").expect("parameters"))
+}
+
+/// The structure and the settings of one fixture.
+fn fixture_input(fixture: &str) -> (Molecule, GeneratedScfOptions) {
     let mut options = GeneratedScfOptions::default();
     let molecule = match fixture {
         "water_rhf" => water(),
@@ -108,6 +111,13 @@ fn snapshot(fixture: &str) -> Vec<f64> {
         }
         other => panic!("unknown fixture {other}"),
     };
+    (molecule, options)
+}
+
+/// Collect the converged-state signature of one fixture as a flat f64 list.
+fn snapshot(fixture: &str) -> Vec<f64> {
+    let calculator = calculator();
+    let (molecule, options) = fixture_input(fixture);
     let density_tolerance = options.scf.density_tolerance;
     let generated = calculator
         .generate_scf_state(&molecule, options)
@@ -248,4 +258,105 @@ fn bitparity_water_crystal_gamma() {
 #[test]
 fn bitparity_water_kpoint_211() {
     check_fixture("water_kpoint_211");
+}
+
+fn stored(fixture: &str) -> Vec<f64> {
+    let path = baseline_dir().join(format!("{fixture}.hex"));
+    decode(&std::fs::read_to_string(path).expect("read baseline"))
+}
+
+/// The stored states are stationary: `F P S` is symmetric for every spin. The
+/// largest asymmetry of the present files is 5.9e-7; the open-shell file kept
+/// from before 0.5.0 had 9.2e-6 and moved to the present state when the SCF
+/// was restarted from it.
+#[test]
+fn the_stored_states_are_stationary() {
+    let calculator = calculator();
+    for fixture in
+        ["water_rhf", "water_rhf_legacy", "water_crystal_gamma", "cobaltocene_uhf"]
+    {
+        let (molecule, mut options) = fixture_input(fixture);
+        options.include_derivative_buffers = false;
+        let generated = calculator.generate_scf_state(&molecule, options).expect("SCF");
+        let overlap = generated.electronic_state.overlap.expect("overlap");
+        let n = overlap.nrows();
+        let values = stored(fixture);
+        let matrices = &values[molecule.len()..];
+        // Density, then Fock; an open shell stores total, alpha and beta of both.
+        let pairs: &[(usize, usize)] = match matrices.len() / (n * n) {
+            2 => &[(0, 1)],
+            6 => &[(1, 4), (2, 5)],
+            other => panic!("{fixture}: {other} stored matrices"),
+        };
+        for &(density, fock) in pairs {
+            let matrix = |index: usize| {
+                let mut out = Matrix::zeros(n, n);
+                for row in 0..n {
+                    for col in 0..n {
+                        out[(row, col)] = matrices[(index * n + row) * n + col];
+                    }
+                }
+                out
+            };
+            let product = matrix(fock).mul(&matrix(density)).unwrap().mul(&overlap).unwrap();
+            let asymmetry = product.sub(&product.transpose()).unwrap().max_abs();
+            println!("{fixture} {density}: {asymmetry:.2e}");
+            assert!(asymmetry < 1.0e-6, "{fixture}: F P S is asymmetric by {asymmetry:.2e}");
+        }
+    }
+}
+
+/// The stored charges against an SCF converged a million times further. The
+/// default thresholds leave 3.3e-10, 3.6e-10 and, on the k-point grid, 7.7e-10;
+/// former files were 9.7e-10, 8.2e-10 and 1.08e-9 away.
+#[test]
+fn the_stored_charges_are_near_the_converged_limit() {
+    for (fixture, largest) in
+        [("water_rhf", 6.0e-10), ("water_crystal_gamma", 6.0e-10), ("water_kpoint_211", 9.0e-10)]
+    {
+        let (molecule, mut options) = fixture_input(fixture);
+        let default = calculator().generate_scf_state(&molecule, options.clone()).expect("SCF");
+        options.include_derivative_buffers = false;
+        let default = default.electronic_state.atomic_charges.expect("charges");
+        options.scf.energy_tolerance = 1.0e-12;
+        options.scf.density_tolerance = 1.0e-11;
+        options.scf.residual_tolerance = 1.0e-11;
+        options.scf.max_cycles = options.scf.max_cycles.max(400);
+        let generated = calculator().generate_scf_state(&molecule, options).expect("SCF");
+        let charges = generated.electronic_state.atomic_charges.expect("charges");
+        let distance = |values: &[f64]| {
+            values
+                .iter()
+                .zip(&charges)
+                .fold(0.0_f64, |largest, (a, b)| largest.max((a - b).abs()))
+        };
+        println!("{fixture}: this build {:.2e}", distance(&default));
+        let distance = distance(&stored(fixture));
+        println!("{fixture}: {distance:.2e}");
+        assert!(distance < largest, "{fixture}: {distance:.2e}");
+    }
+}
+
+/// The default open-shell SCF of cobaltocene stays in the solution of the
+/// reference program, whose energy its `.engrad` file holds. A second-order
+/// minimizer finds another solution 0.27 Eh lower.
+#[test]
+fn cobaltocene_stays_in_the_solution_of_the_reference_program() {
+    let text = include_str!("../validation/oracle/parity_cases/metallocenes/cobaltocene.engrad");
+    let mut lines = text.lines().skip_while(|line| !line.contains("total energy"));
+    let reference: f64 = lines.nth(2).expect("energy line").trim().parse().expect("energy");
+    let (molecule, mut options) = fixture_input("cobaltocene_uhf");
+    options.include_derivative_buffers = false;
+    let energy = |options| {
+        let (result, _) =
+            calculator().calculate_with_generated_state(&molecule, options).expect("SCF");
+        result.energy.total()
+    };
+    let default = energy(options.clone());
+    println!("default - reference {:.2e}", default - reference);
+    assert!((default - reference).abs() < 1.0e-6, "{default} {reference}");
+    options.scf.mixer = Some(gxtb_rs::accel::MixerKind::AdiisCdiisSoscf);
+    let lower = energy(options);
+    println!("second order - reference {:.6}", lower - reference);
+    assert!(lower < reference - 0.2, "{lower} {reference}");
 }

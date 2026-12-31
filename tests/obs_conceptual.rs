@@ -917,7 +917,7 @@ fn an_unconverged_scf_reaches_every_route_as_converged_false_and_unconverged_pro
     let calculator = calculator();
     let molecule = water();
 
-    // `permit_unconverged_scf` is what makes the crippled state EXIST: with
+    // `permit_unconverged_scf` is what makes the unconverged state EXIST: with
     // the default `false` the driver refuses outright, which is a different
     // (and also correct) behaviour. Routes 1 and 3 take a state the caller
     // already holds, so it is the caller who opts into an unconverged one —
@@ -929,14 +929,14 @@ fn an_unconverged_scf_reaches_every_route_as_converged_false_and_unconverged_pro
         options
     };
 
-    // Route 3 (cold) and route 1 (warm) read one crippled state each.
+    // Route 3 (cold) and route 1 (warm) read one unconverged state each.
     for (label, options) in [
         ("frozen-orbital", cripple(cold_options())),
         ("grand-canonical", cripple(smeared_options(6.3336e-2))),
     ] {
         let generated = calculator
             .generate_scf_state(&molecule, options.clone())
-            .expect("the crippled SCF must still RETURN a state");
+            .expect("the unconverged SCF must still RETURN a state");
         let report = if label == "frozen-orbital" {
             frozen_orbital_descriptors(&generated, &options)
         } else {

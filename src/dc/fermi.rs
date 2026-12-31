@@ -35,7 +35,7 @@
 //!   2 k_B T ln(1−f) → −∞
 //! ```
 //!
-//! and poison every downstream energy. Deep levels are the NORMAL case for any
+//! and make every downstream energy non-finite. Deep levels are the NORMAL case for any
 //! molecule with core-like valence orbitals, so this is reached immediately,
 //! not in a corner. Both quantities are therefore evaluated through
 //! [`softplus`], which is exact in both tails.

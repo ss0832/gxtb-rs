@@ -277,7 +277,7 @@ fn for_descreening_pair(
             if distance < 1.0e-12 {
                 // Coincident atoms: the Fortran has no guard here and produces
                 // NaN. Skipping is the only defensible answer — a zero-distance
-                // pair is a broken geometry, and poisoning every downstream
+                // pair is a broken geometry, and passing it to every downstream
                 // energy with NaN diagnoses it worse than not contributing.
                 continue;
             }

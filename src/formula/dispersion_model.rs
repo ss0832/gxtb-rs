@@ -29,8 +29,8 @@ use crate::formula::d4srev::{
     D4ElementReferenceTable, D4ModelUpdateOptions, D4SRevParameters, D4ThreeBodyTriple,
     D4TwoBodyPair, d4_update_model_from_references, d4_xtb_atm_energy_gradient,
     d4_xtb_atm_energy_gradient_images, d4_xtb_atm_stress_images, d4srev_pairwise_c6_matrices,
-    d4srev_pairwise_scf_energy_potential, d4srev_pairwise_scf_energy_potential_images,
-    d4srev_pairwise_stress_images,
+    d4srev_pairwise_scf_energy_potential, d4srev_pairwise_stress_images,
+    pair_images::{D4PairImageSums, atom_tables},
 };
 use crate::molecule::Molecule;
 use crate::periodic::LatticeImage;
@@ -38,17 +38,25 @@ use crate::profiler;
 
 /// Periodic 2-body D4 real-space cutoff (bohr) for the SCF pairwise piece.
 /// The 2-body dispersion is 1/r⁶(+1/r⁸) but the shell sum still carries a
-/// ~2e-7 tail between 40 and 60 bohr for a molecular crystal, so 60 is kept
-/// for faithfulness (this term is <20 ms anyway — the ATM three-body is the
-/// periodic-D4 hotspot).
-pub(crate) const D4_SCF_PAIR_CUTOFF: f64 = 60.0;
+/// ~2e-7 tail between 40 and 60 bohr for a molecular crystal, so every pair up
+/// to 60 is kept as it is and those beyond fade out (`d4srev::fade`).
+pub(crate) const D4_SCF_PAIR_CUTOFF: f64 = crate::formula::d4srev::fade::PAIR_FADE.end;
 
-/// Periodic 3-body (ATM) real-space triple cutoff (bohr) — the tblite
-/// `realspace_cutoff(disp3 = 25)` value. Shared by the periodic ATM ENERGY
+/// The image sums of the SCF two-body energy of one geometry; a molecule has
+/// the home image.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ScfPairImages {
+    lattice: Option<crate::periodic::Lattice>,
+    sums: D4PairImageSums,
+}
+
+/// Periodic 3-body (ATM) real-space triple cutoff (bohr): edges up to 25, the
+/// tblite `realspace_cutoff(disp3 = 25)` value, are kept as they are and those
+/// beyond fade out (`d4srev::fade`). Shared by the periodic ATM ENERGY
 /// path and its frozen-density Hessian so the two differentiate the SAME
 /// triple set (the single-convention ownership work single-source discipline); `DIAG_D4_TRIPLE_CUTOFF_PBC`
 /// overrides both.
-pub(crate) const D4_ATM_TRIPLE_CUTOFF: f64 = 25.0;
+pub(crate) const D4_ATM_TRIPLE_CUTOFF: f64 = crate::formula::d4srev::fade::TRIPLE_FADE.end;
 
 /// The charge-dependent SCF contribution of a dispersion model, as consumed by
 /// the SCF Fock build (energy + per-atom charge potential) and by the post-SCF
@@ -271,6 +279,86 @@ pub struct D4SRevBundle {
 }
 
 impl D4SRevBundle {
+    /// The image sums of the SCF two-body energy at the geometry of
+    /// `molecule`; [`Self::summed_scf_contribution`] takes them for any
+    /// charges.
+    pub(crate) fn scf_pair_images(&self, molecule: &Molecule) -> Result<ScfPairImages> {
+        let positions: Vec<[f64; 3]> = molecule.atoms().iter().map(|atom| atom.position).collect();
+        let (images, cutoff) = match molecule.cell() {
+            Some(cell) => (
+                crate::periodic::lattice_translations_within(
+                    cell,
+                    D4_SCF_PAIR_CUTOFF,
+                    crate::periodic::pair_margin(cell, molecule.atoms()),
+                )?,
+                D4_SCF_PAIR_CUTOFF,
+            ),
+            None => {
+                // Every pair of the molecule: twice the largest distance from
+                // the first atom bounds them all.
+                let reach = positions
+                    .iter()
+                    .map(|r| {
+                        let d: [f64; 3] = std::array::from_fn(|x| r[x] - positions[0][x]);
+                        crate::molecule::dot(d, d).sqrt()
+                    })
+                    .fold(0.0, f64::max);
+                (crate::periodic::HOME_IMAGE.to_vec(), 1.0 + 2.0 * reach)
+            }
+        };
+        let tables = atom_tables(
+            &molecule.atomic_numbers(),
+            self.reference_tables_required()?,
+        )?;
+        Ok(ScfPairImages {
+            lattice: molecule.cell().cloned(),
+            sums: D4PairImageSums::new(
+                &positions,
+                &tables,
+                self.parameters,
+                &images,
+                cutoff,
+            )?,
+        })
+    }
+
+    /// [`DispersionModel::scf_contribution`] on image sums that are at hand;
+    /// sums of another geometry are replaced.
+    pub(crate) fn summed_scf_contribution(
+        &self,
+        images: &ScfPairImages,
+        molecule: &Molecule,
+        atomic_charges: &[f64],
+        coordination_numbers: &[f64],
+    ) -> Result<DispersionScfContribution> {
+        let tables = atom_tables(
+            &molecule.atomic_numbers(),
+            self.reference_tables_required()?,
+        )?;
+        let positions: Vec<[f64; 3]> = molecule.atoms().iter().map(|atom| atom.position).collect();
+        let rebuilt;
+        let images = if molecule.cell() == images.lattice.as_ref()
+            && images.sums.serves(&positions, &tables, self.parameters)
+        {
+            images
+        } else {
+            rebuilt = self.scf_pair_images(molecule)?;
+            &rebuilt
+        };
+        let result = images.sums.energy_potential(
+            &tables,
+            atomic_charges,
+            coordination_numbers,
+            self.frequencies_required()?,
+        )?;
+        Ok(DispersionScfContribution {
+            energy: result.energy,
+            charge_potential: result.charge_potential,
+            cn_adjoint: result.cn_adjoint,
+            gradient: result.gradient,
+        })
+    }
+
     /// A bundle carrying only the damping/scaling parameters (every other
     /// field absent) — the base for struct-update construction.
     pub fn from_parameters(parameters: D4SRevParameters) -> Self {
@@ -311,29 +399,19 @@ impl DispersionModel for D4SRevBundle {
         let reference_tables = self.reference_tables_required()?;
         let positions: Vec<[f64; 3]> = molecule.atoms().iter().map(|atom| atom.position).collect();
         // PBC: the Fock must carry the SAME image-summed D4 charge potential
-        // as the assembly energy (60-bohr pair cutoff), or the converged
+        // as the assembly energy (`D4_SCF_PAIR_CUTOFF`), or the converged
         // density is not a stationary point of the assembled energy and the
         // analytic force inherits an uncancelled first-order density response
         // (caught by the total-force FD gate as a ~1/L⁶ dispersion-tail
         // mismatch).
         let result = match molecule.cell() {
-            Some(cell) => {
-                let images = crate::periodic::lattice_translations_within(
-                    cell,
-                    D4_SCF_PAIR_CUTOFF,
-                    crate::periodic::pair_margin(cell, molecule.atoms()),
-                )?;
-                d4srev_pairwise_scf_energy_potential_images(
-                    &molecule.atomic_numbers(),
-                    &positions,
+            Some(_) => {
+                return self.summed_scf_contribution(
+                    &self.scf_pair_images(molecule)?,
+                    molecule,
                     atomic_charges,
                     coordination_numbers,
-                    frequencies,
-                    reference_tables,
-                    self.parameters,
-                    &images,
-                    D4_SCF_PAIR_CUTOFF,
-                )?
+                );
             }
             None => d4srev_pairwise_scf_energy_potential(
                 &molecule.atomic_numbers(),

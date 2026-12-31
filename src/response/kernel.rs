@@ -7,77 +7,51 @@
 //! not symmetric, so this module adds the missing piece: the exchange kernel
 //! on the antisymmetric part.
 //!
-//! # The antisymmetric exchange channel — a documented modeling choice
+//! # The antisymmetric exchange channel
 //!
 //! Every Coulomb-type channel (γ2/3/4, first-order, AES, D4, VSH, exchange
-//! charge-response) couples exclusively through symmetrized Mulliken
-//! descriptors, which annihilate antisymmetric densities (Niehaus review
-//! Eq. 16 convention) — so only the direct exchange could act on `D_a`. But
-//! the g-xTB exchange is DEFINED as an energy functional `E[P]` on symmetric
-//! densities (`E = −⅛⟨P, stage[P]⟩` with the LINEAR stage map of
-//! [`crate::formula::fock::kfock_stage`]; production Fock
-//! `finalize_ktrue(stage[P]) = −⅛(stage[P] + stage[P]ᵀ)`), and an energy
-//! functional does NOT determine the exchange ERI pairing `(μκ|νλ)` that makes
-//! `A ≠ B` in true TD-HF: off-manifold extensions of `E[P]` that agree (with
-//! all derivatives projected) on symmetric densities differ in their
-//! antisymmetric kernel. The DEFAULT here is therefore the TD-DFTB-consistent
-//! choice `Ê(P) = E(Sym P)`, i.e. **zero antisymmetric exchange** — exactly
-//! how TD-DFTB treats its γ-kernels, and the unique choice with no
-//! sector-mixing and manifest ground-state stationarity.
+//! charge-response) reads the density through symmetrized Mulliken
+//! descriptors, which annihilate an antisymmetric density (Niehaus review
+//! Eq. 16 convention). Only the direct exchange can act on `D_a`.
 //!
-//! For sensitivity studies the canonical trace-pairing extension
-//! `E₁ = −⅛ tr(P·stage[P])` is available (`include_antisym_exchange`):
+//! The g-xTB exchange is defined by the energy `E = −⅛⟨P, stage[P]⟩` of
+//! symmetric densities, with the LINEAR stage map of
+//! [`crate::formula::fock::kfock_stage`]. Its derivatives on that manifold
+//! say nothing about `D_a`, so the value there is a choice.
+//!
+//! **Default: zero.** `Ê(P) = E(Sym P)`, the TD-DFTB treatment of γ-kernels.
+//! `A − B` is the diagonal of orbital energy differences and the
+//! Tamm–Dancoff matrix holds one half of the electron–hole attraction.
+//!
+//! **`include_antisym_exchange`: the index order of the stage.** Each term of
+//! the stage is an exchange contraction `Σ (μκ|λν) D_κλ` whose two-electron
+//! integrals are written in a Mulliken or on-site approximation, so the map
+//! is already defined for a one-sided `D`. An exchange operator obeys
+//! `F[Dᵀ] = F[D]ᵀ`, which fixes
 //!
 //! ```text
-//!   K₁[D] = −⅛ ( stage[D]ᵀ + M[D] ),   M[D] = ∇_P tr(D · stage[P])
+//!   F[D] = −⅛ ( stage[D] + stage[Dᵀ]ᵀ ),
+//!   F[D_s] = −⅛ ( stage[D_s] + stage[D_s]ᵀ )      (the production Fock map)
+//!   F[D_a] = −⅛ ( stage[D_a] − stage[D_a]ᵀ )      ([`AntisymmetricExchange`])
 //! ```
 //!
-//! ([`crate::formula::fock::kfock_stage_density_adjoint`] computes `M`). `K₁`
-//! is pair-symmetric and its SYMMETRIC part on symmetric input reproduces the
-//! production direct-exchange kernel (asserted by tests). The pairing
-//! ambiguity it measures is NOT small where it matters: the TDA diagonal
-//! exchange differs between pairings by `½[(ia|ai) − (ii|aa)]`-type terms, so
-//! dark (monopole-forbidden) roots shift by ~0.07 Eh (≈2 eV) for water. This
-//! is the same physics that makes sTDA carry separate γ_J/γ_K kernels; fixing
-//! it properly means reconstructing each exchange term's ERI pairing from the
-//! SI — recorded as future work, NOT toggled by this flag.
+//! The two sectors do not mix, and `F[D_a]` is the antisymmetric part of the
+//! trace gradient `K₁[D_a]ᵀ` of [`exchange_direct_kernel_general`]
+//! (`docs/theory.md` (15.15)). With `K_s` and `K_a` the
+//! projections of the two halves onto the excitation space,
 //!
-//! ## Audit: the §8.2 TRANSPOSE, and why it is NOT applied here
+//! ```text
+//!   A = Δε + K_s + K_a,   B = K_s − K_a,
+//!   A + B = Δε + 2K_s,    A − B = Δε + 2K_a.
+//! ```
 //!
-//! design §8.2 / theory §15.5 item 16 correct the imaginary-sector exchange
-//! operator from `K₁[A]` to `K₁[A]ᵀ`: `K₁` is the FROBENIUS gradient
-//! `∂E/∂P_μν`, while the OPERATOR that satisfies `δE = Tr(F δP)` is its
-//! transpose. `crate::magnetic::susceptibility` applies that correction, and
-//! the finite-`B` complex-SCF oracle of design §8.2 gate (iii) CONFIRMED the
-//! sign (measured on water: residual 1.455e-1 for `+K₁[A]ᵀ` against 1.968 for
-//! `−K₁[A]ᵀ`). `apply_singlet_kernel(include_antisym_exchange = true)` and
-//! [`apply_triplet_kernel`] use the UNtransposed `K₁[D]`, so the same question
-//! was audited here. **No change was made**, for three reasons, and the
-//! reasons are recorded because "it looked like the same bug" is exactly how
-//! a correct convention gets broken:
+//! `A + B`, and with it every static property, is the same in both choices.
+//! `A` then contains the whole electron–hole attraction and `B` the small
+//! exchange integrals between two transition densities.
 //!
-//! 1. **Different pairing.** The CPSCF needs the Fock RESPONSE as an operator
-//!    (`[Cᴴ δF C]_ai`, with `δF` the trace gradient). What a TDA/RPA matrix
-//!    element is, is the second derivative of the energy with respect to two
-//!    amplitudes, `A_ia,jb = ⟨D_ia, K[D_jb]⟩_F` — a FROBENIUS pairing of two
-//!    transition densities, which is the pairing `K₁` is the gradient for.
-//! 2. **The property at risk is stronger than the sign.** `A` must be
-//!    SYMMETRIC, i.e. `⟨Y, K[X]⟩_F = ⟨X, K[Y]⟩_F`. That is the pair symmetry
-//!    `kernels_are_pair_symmetric` asserts, it holds for `K₁`, and it is NOT
-//!    implied for `K₁ᵀ` (`⟨Y, K₁[X]ᵀ⟩ = ⟨Yᵀ, K₁[X]⟩`). Transposing here would
-//!    trade a possible sign question for a certain loss of the symmetry of
-//!    the excitation matrix.
-//! 3. **The oracle does not reach this case.** It measured the operator the
-//!    finite-`B` Hamiltonian applies to a purely ANTIsymmetric `δP`, under the
-//!    `ᵀ → †` slot convention of `crate::magnetic::scf_complex`. A TD
-//!    transition density is neither symmetric nor antisymmetric, and the
-//!    functional it is paired against is the real one, so the measurement does
-//!    not transfer. design §8.2's instruction is to change this only if the
-//!    oracle proves the sign; it does not.
-//!
-//! No production impact either way: `include_antisym_exchange` defaults to
-//! `false` (the `Ê(P) = E(Sym P)` reading), and the design notes marks the `true` path a
-//! sensitivity study.
+//! `K₁` itself, without the transpose, is the FROBENIUS gradient. On `D_a` it
+//! has the opposite sign, so using it as the kernel removes the attraction
+//! from `A` and puts it into `B`.
 //!
 //! # Spin adaptation (closed shell, THEORY.md §2)
 //!
@@ -87,8 +61,8 @@
 //! ```
 //!
 //! with `K_coul` = the production non-exchange analytic kernel and
-//! `K_exch[D]` = production `direct(D_s)` by default (or `K₁[D]` with the
-//! antisym flag). The factor 2 is the spin summation (`K^αα ± K^αβ`; exchange
+//! `K_exch[D]` = production `direct(D_s)`. The antisymmetric exchange adds
+//! `2·F[D_a]` to either channel. The factor 2 is the spin summation (`K^αα ± K^αβ`; exchange
 //! is spin-diagonal with `K^αα_exch = 2·K_exch`, and for the triplet every
 //! charge-coupled leg cancels between the spin channels).
 
@@ -96,9 +70,8 @@ use crate::calculator::ElectronicState;
 use crate::error::{GxtbError, Result};
 use crate::formula::fock::{kfock_stage, kfock_stage_density_adjoint};
 use crate::hessian::cpscf::{OccVirtResponsePropagator, cpscf_analytic_kernel_apply};
-use crate::hessian::cpscf_kernel_exchange::analytic_exchange_kernel_action;
 use crate::hessian::cpscf_kernel_misc::spin_polarization_kernel;
-use crate::integrals::{GeneratedSccPotential, GeneratedScfOptions};
+use crate::integrals::{GeneratedSccPotential, GeneratedScfOptions, UnifiedExchangeKernelInputs};
 use crate::matrix::Matrix;
 use crate::scf::mulliken_shell_charges;
 
@@ -117,8 +90,9 @@ pub(crate) fn split_symmetric_antisymmetric(d: &Matrix) -> (Matrix, Matrix) {
     (sym, anti)
 }
 
-/// `K₁[D]` — the pair-symmetric direct-exchange kernel on a GENERAL density
-/// (module docs). `None` when the unified exchange is disabled/absent.
+/// `K₁[D] = −⅛(stage[D]ᵀ + ∇_P tr(D·stage[P]))`, the Frobenius gradient of
+/// the trace form `−⅛ tr(P·stage[P])` on a GENERAL density. Its transpose is
+/// the Fock-type operator (module docs). `None` when the unified exchange is disabled/absent.
 pub(crate) fn exchange_direct_kernel_general(
     potential: &GeneratedSccPotential,
     shell_charges: &[f64],
@@ -152,108 +126,69 @@ pub(crate) fn exchange_direct_kernel_general(
     Ok(Some(kernel.scaled(-0.125)))
 }
 
-/// The exchange charge-response + level-shift (vsh) channels on the SYMMETRIC
-/// part, exactly as the production CPSCF exchange sector computes them (the
-/// direct channel is EXCLUDED here — it is carried by [`K₁`] on the full
-/// density instead). Returns zero when exchange is disabled.
-fn exchange_charge_vsh_channels(
-    state: &ElectronicState,
-    potential: &GeneratedSccPotential,
-    d_sym: &Matrix,
-) -> Result<Matrix> {
-    let n = d_sym.nrows();
-    let base_density = state.density.as_ref().ok_or_else(|| {
-        GxtbError::InvalidInput("response exchange kernel requires the converged density".into())
-    })?;
-    let overlap = &potential.overlap;
-    let ao_shell = &potential.ao_shell;
-    let nshell = potential.reference_shell_populations.len();
-    let q_base = mulliken_shell_charges(
-        &potential.reference_shell_populations,
-        base_density,
-        overlap,
-        ao_shell,
-    )?;
-    let mut direct = |p_dens: &Matrix, q: &[f64]| -> Result<Matrix> {
-        Ok(potential
-            .unified_exchange_components(p_dens, q)?
-            .map(|c| c.direct_fock)
-            .unwrap_or_else(|| Matrix::zeros(n, n)))
-    };
-    let mut vsh = |p_dens: &Matrix| -> Result<Matrix> {
-        let q = mulliken_shell_charges(
-            &potential.reference_shell_populations,
-            p_dens,
-            overlap,
-            ao_shell,
-        )?;
-        Ok(potential
-            .unified_exchange_components(p_dens, &q)?
-            .map(|c| c.lambda_response_fock)
-            .unwrap_or_else(|| Matrix::zeros(n, n)))
-    };
-    // Full production exchange action on D_s, then remove the direct channel.
-    let mut action = analytic_exchange_kernel_action(
-        &mut direct,
-        Some(&mut vsh),
-        overlap,
-        ao_shell,
-        nshell,
-        base_density,
-        &q_base,
-        d_sym,
-        true,
-    )?;
-    let direct_sym = direct(d_sym, &q_base)?;
-    action.add_scaled_assign(&direct_sym, -1.0)?;
-    Ok(action)
+/// The spin-adapted exchange of an antisymmetric transition density,
+/// `2·F[D_a] = −¼(stage[D_a] − stage[D_a]ᵀ)` (module docs). The factor 2 is
+/// the same-spin exchange `K^αα_exch = 2·K_exch`: it serves a closed-shell
+/// singlet, a closed-shell triplet and each spin of an open shell, which do
+/// not couple in this sector.
+pub(crate) struct AntisymmetricExchange {
+    inputs: UnifiedExchangeKernelInputs,
 }
 
-/// Singlet transition-density kernel `𝒦^S[D]` (module docs). `D` may be any
-/// AO matrix; symmetric and antisymmetric parts are routed per channel.
-/// `include_antisym_exchange = false` (default) is the TD-DFTB-consistent
-/// `Ê(P) = E(Sym P)` convention (only `D_s` acts); `true` swaps the direct
-/// exchange to the canonical trace-pairing kernel `K₁` on the FULL `D`.
+impl AntisymmetricExchange {
+    /// `None` when the model has no unified exchange.
+    pub(crate) fn new(
+        state: &ElectronicState,
+        potential: &GeneratedSccPotential,
+        options: &GeneratedScfOptions,
+    ) -> Result<Option<Self>> {
+        if !options.include_ofx {
+            return Ok(None);
+        }
+        let charges = converged_shell_charges(state, potential)?;
+        Ok(potential
+            .unified_exchange_kernel_inputs(&charges)
+            .map(|inputs| Self { inputs }))
+    }
+
+    /// The image of the antisymmetric part of `d`; the symmetric part of `d`
+    /// is not read. `potential` is the one the inputs were taken from.
+    pub(crate) fn apply(&self, potential: &GeneratedSccPotential, d: &Matrix) -> Result<Matrix> {
+        let (_, antisymmetric) = split_symmetric_antisymmetric(d);
+        let stage = kfock_stage(
+            &antisymmetric,
+            &potential.overlap,
+            &self.inputs.g_shell,
+            &self.inputs.k_atom,
+            &self.inputs.shell_lambda,
+            &self.inputs.ri,
+            &potential.ao_shell,
+            &self.inputs.ao_atom,
+        )?;
+        Ok(stage.sub(&stage.transpose())?.scaled(-0.25))
+    }
+}
+
+/// Singlet transition-density kernel `𝒦^S[D]` (module docs): the production
+/// closed-shell kernel of the symmetric part of `D`, spin-adapted.
 pub(crate) fn apply_singlet_kernel(
     state: &ElectronicState,
     potential: &mut GeneratedSccPotential,
     options: &GeneratedScfOptions,
     d: &Matrix,
-    include_antisym_exchange: bool,
 ) -> Result<Matrix> {
     let (d_sym, _) = split_symmetric_antisymmetric(d);
-    if !include_antisym_exchange {
-        // Default: every channel (incl. exchange) on D_s — the production
-        // closed-shell kernel, spin-adapted.
-        let kernel = cpscf_analytic_kernel_apply(state, potential, options, &d_sym)?;
-        return Ok(kernel.scaled(2.0));
-    }
-    // Antisym-exchange study path: non-exchange channels on D_s ...
-    let mut options_no_exchange = options.clone();
-    options_no_exchange.include_ofx = false;
-    let mut kernel = cpscf_analytic_kernel_apply(state, potential, &options_no_exchange, &d_sym)?;
-    if options.include_ofx {
-        let potential = &*potential;
-        // ... exchange charge-response + vsh on D_s ...
-        kernel.add_assign(&exchange_charge_vsh_channels(state, potential, &d_sym)?)?;
-        // ... and the direct exchange as K₁ on the FULL density.
-        let q_base = converged_shell_charges(state, potential)?;
-        if let Some(direct) = exchange_direct_kernel_general(potential, &q_base, d)? {
-            kernel.add_assign(&direct)?;
-        }
-    }
-    Ok(kernel.scaled(2.0))
+    Ok(cpscf_analytic_kernel_apply(state, potential, options, &d_sym)?.scaled(2.0))
 }
 
 /// Triplet transition-density kernel `𝒦^T[D]` (module docs): the W-spin
-/// magnetization channel on `D_s` plus the spin-diagonal exchange (production
-/// `direct(D_s)` by default, `K₁[D]` with the antisym flag); every
-/// Coulomb-type channel cancels between the spin channels.
+/// magnetization channel plus the spin-diagonal exchange, both of the
+/// symmetric part of `D`; every Coulomb-type channel cancels between the spin
+/// channels.
 pub(crate) fn apply_triplet_kernel(
     state: &ElectronicState,
     potential: &GeneratedSccPotential,
     d: &Matrix,
-    include_antisym_exchange: bool,
 ) -> Result<Matrix> {
     let (d_sym, _) = split_symmetric_antisymmetric(d);
     let n = d.nrows();
@@ -269,12 +204,22 @@ pub(crate) fn apply_triplet_kernel(
         )?;
         kernel.add_assign(&spin)?;
     }
-    let q_base = converged_shell_charges(state, potential)?;
-    if include_antisym_exchange {
-        if let Some(direct) = exchange_direct_kernel_general(potential, &q_base, d)? {
-            kernel.add_assign(&direct)?;
+    if potential.density_head.is_some() {
+        let base = state.density.as_ref().ok_or_else(|| {
+            GxtbError::InvalidInput("response kernel requires the converged density".into())
+        })?;
+        if let Some((_, spin)) = crate::hessian::cpscf_kernel_misc::density_head_kernel(
+            potential,
+            base,
+            None,
+            None,
+            Some(&d_sym),
+        )? {
+            kernel.add_assign(&spin)?;
         }
-    } else if let Some(components) = potential.unified_exchange_components(&d_sym, &q_base)? {
+    }
+    let q_base = converged_shell_charges(state, potential)?;
+    if let Some(components) = potential.unified_exchange_components(&d_sym, &q_base)? {
         kernel.add_assign(&components.direct_fock)?;
     }
     Ok(kernel.scaled(2.0))
@@ -495,116 +440,163 @@ mod tests {
         );
     }
 
-    /// Pair symmetry `⟨Y, 𝒦[X]⟩ = ⟨X, 𝒦[Y]⟩` for random NON-symmetric X, Y —
-    /// the global self-adjointness gate over ALL channels, on BOTH exchange
-    /// conventions (singlet + triplet).
+    /// Pair symmetry `⟨Y, 𝒦[X]⟩ = ⟨X, 𝒦[Y]⟩` for random NON-symmetric X, Y:
+    /// both spin channels and the antisymmetric exchange.
     #[test]
     fn kernels_are_pair_symmetric() {
         let (mut generated, options) = generated_water();
         let n = generated.overlap.nrows();
         let x = random_matrix(n, 23);
         let y = random_matrix(n, 57);
-        for antisym in [false, true] {
-            let state = &generated.electronic_state;
-            let kx =
-                apply_singlet_kernel(state, &mut generated.scc_potential, &options, &x, antisym)
-                    .expect("singlet X");
-            let ky =
-                apply_singlet_kernel(state, &mut generated.scc_potential, &options, &y, antisym)
-                    .expect("singlet Y");
-            let lhs = frobenius_dot(&y, &kx);
-            let rhs = frobenius_dot(&x, &ky);
-            assert!(
-                (lhs - rhs).abs() < 1.0e-11 * lhs.abs().max(1.0),
-                "singlet pair symmetry (antisym {antisym}): {lhs} vs {rhs}"
-            );
+        let state = &generated.electronic_state;
+        let mut images = Vec::new();
+        for d in [&x, &y] {
+            let singlet = apply_singlet_kernel(state, &mut generated.scc_potential, &options, d)
+                .expect("singlet");
             let potential = &generated.scc_potential;
-            let tx = apply_triplet_kernel(state, potential, &x, antisym).expect("triplet X");
-            let ty = apply_triplet_kernel(state, potential, &y, antisym).expect("triplet Y");
-            let lhs = frobenius_dot(&y, &tx);
-            let rhs = frobenius_dot(&x, &ty);
+            let triplet = apply_triplet_kernel(state, potential, d).expect("triplet");
+            let antisymmetric = AntisymmetricExchange::new(state, potential, &options)
+                .expect("exchange inputs")
+                .expect("exchange enabled")
+                .apply(potential, d)
+                .expect("antisymmetric exchange");
+            assert!(antisymmetric.max_abs() > 1.0e-4);
+            images.push([singlet, triplet, antisymmetric]);
+        }
+        for (index, name) in ["singlet", "triplet", "antisymmetric"].iter().enumerate() {
+            let lhs = frobenius_dot(&y, &images[0][index]);
+            let rhs = frobenius_dot(&x, &images[1][index]);
             assert!(
                 (lhs - rhs).abs() < 1.0e-11 * lhs.abs().max(1.0),
-                "triplet pair symmetry (antisym {antisym}): {lhs} vs {rhs}"
+                "{name} pair symmetry: {lhs} vs {rhs}"
             );
         }
     }
 
+    /// Two-electron integrals of real orbitals do not change when the two
+    /// functions of one electron are exchanged. In the exchange map
+    /// `F[D]_mn = Σ (mk|ln) D_kl` this moves the row of the image into the
+    /// density: `T(mn; kl) = T(kn; ml)`. It ties the antisymmetric sector to
+    /// the symmetric one, which the energy fixes, so it decides the sign of
+    /// `F[D_a]` without another convention.
+    ///
+    /// The Mulliken terms and the on-site terms have this symmetry; the
+    /// bond-order correction, which acts on one placement of the density
+    /// alone, does not, and is left out here.
+    #[test]
+    fn the_exchange_tensor_has_the_permutation_symmetry_of_real_integrals() {
+        let (generated, options) = generated_water();
+        let state = &generated.electronic_state;
+        let potential = &generated.scc_potential;
+        let mut exchange = AntisymmetricExchange::new(state, potential, &options)
+            .expect("inputs")
+            .expect("exchange enabled");
+        let zero = Matrix::zeros(
+            exchange.inputs.k_atom.nrows(),
+            exchange.inputs.k_atom.ncols(),
+        );
+        exchange.inputs.k_atom = zero;
+        let n = potential.overlap.nrows();
+        let inputs = &exchange.inputs;
+        let symmetric = |d: &Matrix| -> Matrix {
+            let stage = kfock_stage(
+                d,
+                &potential.overlap,
+                &inputs.g_shell,
+                &inputs.k_atom,
+                &inputs.shell_lambda,
+                &inputs.ri,
+                &potential.ao_shell,
+                &inputs.ao_atom,
+            )
+            .expect("stage");
+            let mut image = stage.transpose();
+            image.add_assign(&stage).expect("sum");
+            image.scaled(-0.25)
+        };
+        // Defect of `T(mn; kl) − T(kn; ml)` for `F[D_s] + weight·F[D_a]`.
+        let defect = |weight: f64| -> f64 {
+            let images: Vec<Matrix> = (0..n * n)
+                .map(|index| {
+                    let mut d = Matrix::zeros(n, n);
+                    d[(index / n, index % n)] = 1.0;
+                    let (d_sym, _) = split_symmetric_antisymmetric(&d);
+                    let mut image = symmetric(&d_sym);
+                    image
+                        .add_scaled_assign(&exchange.apply(potential, &d).expect("image"), weight)
+                        .expect("sum");
+                    image
+                })
+                .collect();
+            let mut worst = 0.0_f64;
+            for m in 0..n {
+                for nu in 0..n {
+                    for k in 0..n {
+                        for l in 0..n {
+                            let direct = images[k * n + l][(m, nu)];
+                            let exchanged = images[m * n + l][(k, nu)];
+                            worst = worst.max((direct - exchanged).abs());
+                        }
+                    }
+                }
+            }
+            worst
+        };
+        let (kept, absent, reversed) = (defect(1.0), defect(0.0), defect(-1.0));
+        println!(
+            "permutation defect: {kept:.3e} kept, {absent:.3e} absent, {reversed:.3e} reversed"
+        );
+        assert!(kept < 1.0e-12, "{kept:e}");
+        assert!(absent > 1.0e-2 && reversed > 1.0e-2);
+    }
+
     /// The singlet kernel reproduces `2 × cpscf_analytic_kernel_apply` (the
-    /// production closed-shell kernel, exchange included) on symmetric input:
-    /// exactly on the default path, in the symmetric part on the
-    /// antisym-exchange path.
+    /// production closed-shell kernel, exchange included) on symmetric input.
     #[test]
     fn singlet_kernel_matches_production_on_symmetric_input() {
         let (mut generated, options) = generated_water();
         let n = generated.overlap.nrows();
         let (d_sym, _) = split_symmetric_antisymmetric(&random_matrix(n, 41));
-        let production = {
-            let state = &generated.electronic_state;
+        let state = &generated.electronic_state;
+        let production =
             cpscf_analytic_kernel_apply(state, &mut generated.scc_potential, &options, &d_sym)
                 .expect("production kernel")
-                .scaled(2.0)
-        };
-        for antisym in [false, true] {
-            let state = &generated.electronic_state;
-            let mine = apply_singlet_kernel(
-                state,
-                &mut generated.scc_potential,
-                &options,
-                &d_sym,
-                antisym,
-            )
+                .scaled(2.0);
+        let mine = apply_singlet_kernel(state, &mut generated.scc_potential, &options, &d_sym)
             .expect("singlet");
-            let (mine_sym, _) = split_symmetric_antisymmetric(&mine);
-            let delta = max_abs_diff(&mine_sym, &production);
-            assert!(
-                delta < 1.0e-11,
-                "singlet sym channel vs production (antisym {antisym}): {delta:e}"
-            );
-        }
+        let delta = max_abs_diff(&mine, &production);
+        assert!(delta < 1.0e-11, "singlet vs production: {delta:e}");
     }
 
     /// The triplet kernel on a SYMMETRIC perturbation equals the UCPHF
     /// spin-difference response `K^αα − K^αβ` at the closed-shell reference
-    /// (`δP_α = +D_s, δP_β = −D_s`, α-Fock response) — exactly on the default
-    /// path, in the symmetric part on the antisym-exchange path.
+    /// (`δP_α = +D_s, δP_β = −D_s`, α-Fock response).
     #[test]
     fn triplet_kernel_matches_ucphf_on_symmetric_input() {
         let (mut generated, options) = generated_water();
         let n = generated.overlap.nrows();
         let (d_sym, _) = split_symmetric_antisymmetric(&random_matrix(n, 77));
-        let density = generated
-            .electronic_state
-            .density
-            .clone()
-            .expect("converged density");
-        let half = density.scaled(0.5);
-        let minus = d_sym.scaled(-1.0);
-        let alpha = {
-            let state = &generated.electronic_state;
-            ucphf_analytic_kernel_apply(
-                state,
-                &mut generated.scc_potential,
-                &options,
-                &half,
-                &half,
-                &d_sym,
-                &minus,
-            )
-            .expect("ucphf kernel")
-            .0
-        };
         let state = &generated.electronic_state;
-        for antisym in [false, true] {
-            let mine = apply_triplet_kernel(state, &generated.scc_potential, &d_sym, antisym)
-                .expect("triplet");
-            let (mine_sym, _) = split_symmetric_antisymmetric(&mine);
-            let delta = max_abs_diff(&mine_sym, &alpha);
-            assert!(
-                delta < 1.0e-11,
-                "triplet sym channel vs UCPHF (antisym {antisym}): {delta:e}"
-            );
-        }
+        let half = state
+            .density
+            .as_ref()
+            .expect("converged density")
+            .scaled(0.5);
+        let minus = d_sym.scaled(-1.0);
+        let alpha = ucphf_analytic_kernel_apply(
+            state,
+            &mut generated.scc_potential,
+            &options,
+            &half,
+            &half,
+            &d_sym,
+            &minus,
+        )
+        .expect("ucphf kernel")
+        .0;
+        let mine = apply_triplet_kernel(state, &generated.scc_potential, &d_sym).expect("triplet");
+        let delta = max_abs_diff(&mine, &alpha);
+        assert!(delta < 1.0e-11, "triplet vs UCPHF: {delta:e}");
     }
 
     /// Documentation-grade convention gate: the symmetrized-Mulliken transition

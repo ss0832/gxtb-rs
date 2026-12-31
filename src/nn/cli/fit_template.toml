@@ -1,0 +1,62 @@
+# This file is part of gxtb-rs.
+# gxtb-rs-train fit: training on stored electronic responses.
+#
+# One SCF per structure gives its energy and the slope of the energy with
+# respect to every shiftable parameter; both are stored in a file. The network
+# is then trained on the stored linear energies, so an epoch costs network
+# passes only. Re-anchoring rounds recompute the responses at the current
+# model. Unknown keys are an error. Full reference: docs/nn-xtb.md
+
+# parameters = "data/parameters"
+
+[data]
+# Reactions, force frames, or a list of both (see `gxtb-rs-train init`).
+dataset = "data/nn-example/manifest.toml"
+# Separate manifests, split by chemical family. Optional, but without them the
+# log shows no generalization signal.
+# validation_dataset = "corpus/reactions/validation/manifest.toml"
+
+[model]
+# The keys of `gxtb-rs-train init`. The network is the whole cost of an epoch.
+preset = "lite"
+# density_head = true      # a correction that reads the charges and spins of the SCF
+
+[fit]
+# epochs = 100
+# batch_rows = 64
+# learning_rate = 2e-3     # half cosine down to final_rate
+# final_rate = 2e-5
+# weight_decay = 1e-2      # decoupled, per unit rate
+# clip_norm = 10.0
+# shift_penalty = 1e-2     # price of leaving baseline g-xTB: mean of (shift/bound)^2 per atom
+# huber = 3.0              # residuals beyond this many scales count linearly
+# classes = ["increment", "h0_selfenergy", "hubbard"]   # default: every class; ids in docs/nn-xtb.md
+# average_decay = 0.999    # running average of the weights; the average is the result
+#
+# The residual scale of an energy: floor + relative * |reference|, capped.
+# energy_floor_kcal = 0.2
+# energy_relative = 0.02
+# energy_cap_kcal = 4.0
+# A subset of n rows counts as n^subset_power (1: rows alike, 0: subsets alike).
+# subset_power = 0.5
+# subset_weights = { GMTKN55_WATER27 = 4.0 }   # extra factor, by the start of the subset's name
+#
+# Forces: random unit directions per frame, each a pair of displaced copies.
+# force_directions = 2
+# force_step = 0.02        # RMS displacement per atom, bohr
+# force_scale = 2e-3       # Eh/bohr
+# force_weight = 0.5       # weight of all force rows relative to all energy rows
+#
+# rounds = 1               # re-anchoring rounds after the first fit
+# round_epochs = 25        # default: a quarter of epochs
+# round_rate = 5e-4        # default: a quarter of learning_rate
+# report_every = 10
+# check_structures = 64    # stored-against-real comparison at the end
+
+[scf]
+# energy_tolerance = 1e-8
+
+[output]
+checkpoint = "model.gxnn"
+# responses = "corpus.responses"   # share one store between runs
+# report = "rows.csv"               # error of every reaction and force direction, before and after

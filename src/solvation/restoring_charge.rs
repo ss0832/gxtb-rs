@@ -165,6 +165,8 @@ pub struct RestoringCoupling {
     solvent_log_weight: Vec<f64>,
     /// The `-lambda R T ln A_solv` leg (kcal/mol), charge-independent.
     lambda: f64,
+    /// Factor on the free energy and on every one of its derivatives.
+    strength: f64,
     /// Retain the high-order segment partials for the current reference charges.
     higher_charge_responses: Arc<Mutex<higher::HigherChargeCache>>,
 }
@@ -294,8 +296,14 @@ impl RestoringCoupling {
             solvent_area,
             solvent_log_weight,
             lambda,
+            strength: 1.0,
             higher_charge_responses: Default::default(),
         })
+    }
+
+    /// The coupling of `s` times the free energy.
+    pub(super) fn with_strength(self, strength: f64) -> Self {
+        Self { strength, ..self }
     }
 
     /// The geometry-only maps, for gates that want to check them directly.
@@ -367,7 +375,7 @@ impl RestoringCoupling {
         // are converted separately here and in every derivative below.
         let averaging_correction_hartree = correction * averaging_correction_scale();
         let chemical_potential = accumulator * self.beta - self.lambda;
-        averaging_correction_hartree + chemical_potential / HARTREE_TO_KCAL
+        self.strength * (averaging_correction_hartree + chemical_potential / HARTREE_TO_KCAL)
     }
 
     /// `dG_res/dq_A` (Eh/e), the potential that makes the term variational.
@@ -415,7 +423,7 @@ impl RestoringCoupling {
         gradient_hartree
             .into_iter()
             .zip(gradient_kcal)
-            .map(|(hartree, kcal)| hartree + kcal / HARTREE_TO_KCAL)
+            .map(|(hartree, kcal)| self.strength * (hartree + kcal / HARTREE_TO_KCAL))
             .collect()
     }
 
@@ -471,9 +479,10 @@ impl RestoringCoupling {
                     let ob = ortho_row[b];
                     let pb = potential_row[b] * length;
                     let db = averaging_row[b] - density_row[b];
-                    kernel[a][b] += block * (pa * db + pb * da)
-                        + (g_xx * wa * wb + g_xy * (wa * ob + oa * wb) + g_yy * oa * ob)
-                            / HARTREE_TO_KCAL;
+                    kernel[a][b] += self.strength
+                        * (block * (pa * db + pb * da)
+                            + (g_xx * wa * wb + g_xy * (wa * ob + oa * wb) + g_yy * oa * ob)
+                                / HARTREE_TO_KCAL);
                 }
             }
         }

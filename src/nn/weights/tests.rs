@@ -28,6 +28,7 @@ fn populated_model() -> (NnModel, CheckpointMetadata) {
             readout_mode: crate::nn::model::ReadoutMode::FinalIndependent,
             avg_neighbors: 4.0,
             global_heads: true,
+            density_head: false,
         },
         &[1, 6, 7, 8],
         31,
@@ -37,7 +38,7 @@ fn populated_model() -> (NnModel, CheckpointMetadata) {
     for slot in model.parameters.iter_mut() {
         *slot = rng.next_symmetric() * 2.0;
     }
-    // Values that a careless decimal round trip would damage.
+    // Values that a decimal round trip with too few digits would damage.
     model.parameters[0] = f64::MIN_POSITIVE;
     model.parameters[1] = f64::from_bits((-0.1_f64).to_bits() - 1);
     model.parameters[2] = 1.0 / 3.0;
@@ -243,7 +244,7 @@ fn malformed_weights_are_refused() {
     // Truncated mid-array.
     let cut = &text[..text.len() / 2];
     assert!(from_json(cut).is_err(), "a truncated file must be rejected");
-    // Trailing junk after the object.
+    // Trailing text after the object.
     let trailing = format!("{text} oops");
     assert!(
         from_json(&trailing).is_err(),
@@ -340,6 +341,7 @@ fn a_version_three_file_reads_as_a_model_without_global_heads() {
     let mut plain = NnModel::with_species(
         Architecture {
             global_heads: false,
+            density_head: false,
             ..model.architecture.clone()
         },
         model.species(),

@@ -8,5 +8,5 @@ DC-g-xTB (EXPERIMENTAL)
   total energy       = -76.4375136886 Eh   (E, internal, ALL terms)
   -T*S_el            = -0.0000000000 Eh   (central-region weighted)
   free energy        = -76.4375136886 Eh   (A = E - T*S_el; THIS is the DC energy)
-  max |gradient|     = 5.070544e-3 Eh/bohr
-  note: the gradient is the ordinary g-xTB assembly evaluated at the DC density and energy-weighted density. The Yang-Lee DC energy is NOT variational, so the gradient carries a residual that no implementation care removes; treat it as approximate and validate before using it for dynamics.
+  max |gradient|     = 5.070542e-3 Eh/bohr
+  gradient route     = exact (the Yang-Lee DC energy is not variational; the density response enters through the adjoint of the DC map: non-variational residual 6.103e-16, adjoint residual 3.249e-16 in 9 kernel applications)

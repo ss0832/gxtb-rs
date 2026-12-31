@@ -52,8 +52,12 @@ fn the_required_papers_are_cited_in_the_readme() {
     let readme = fs::read_to_string("README.md").expect("README.md");
     for (what, needle) in [
         ("NN-xTB", "s41467-026-73184"),
-        ("DC-g-xTB", "10.26434/chemrxiv.15007156"),
+        ("DC-g-xTB", "10.26434/chemrxiv.15007156/v1"),
         ("ALPB", "Ehlert"),
+        // Author names as registered with the DOI.
+        ("NN-xTB authors", "Y. Xia, A. Thie, J. Soon"),
+        ("DC-g-xTB authors", "L. B. Dittmer, A. J. Müller"),
+        ("DC-xTB authors", "M. Nishida, K. Fujiwara"),
     ] {
         assert!(
             readme.contains(needle),

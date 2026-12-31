@@ -4,7 +4,7 @@
 //! The frequency, phase and harmonic output conventions are defined in docs/floquet-validation.md
 //! and follow Sambe (1973), DOI 10.1103/PhysRevA.7.2203.
 
-use crate::floquet::{FloquetOptions, FloquetSpectrum};
+use crate::floquet::{FloquetOptions, FloquetSpectrum, UnrestrictedFloquetSpectrum};
 use crate::{GxtbError, Result};
 
 #[derive(Default)]
@@ -68,4 +68,26 @@ pub(super) fn print_spectrum(result: &FloquetSpectrum) {
         println!("  harmonic {order} {:.12e} {:.12e} {:.12e} {:.12e} {:.12e} {:.12e}", re[0], re[1], re[2], im[0], im[1], im[2]);
     }
     println!("  residual {:.3e} Eh, outer-sector weight {:.3e}, charge error {:.3e}, minimum continuation overlap {:.6}", result.residual, result.boundary_weight, result.max_charge_error, result.min_continuation_overlap);
+}
+
+/// An unrestricted reference: each spin channel as [`print_spectrum`] prints a
+/// restricted one, then the spin-summed observables.
+pub(super) fn print_unrestricted_spectrum(result: &UnrestrictedFloquetSpectrum) {
+    for (name, channel) in [("alpha", &result.alpha), ("beta", &result.beta)] {
+        match channel {
+            Some(channel) => {
+                println!("{name} spin channel:");
+                print_spectrum(channel);
+            }
+            None => println!("{name} spin channel: no electrons"),
+        }
+    }
+    println!("unrestricted molecular Floquet, spin-summed observables (atomic units)");
+    println!("  converged = {}", result.converged());
+    println!("  period-averaged virtual population = {:.12e} electrons", result.virtual_population);
+    println!("  electronic rectified dipole (au) = {:?}", result.rectified_dipole);
+    println!("  harmonic  Re(x,y,z)  Im(x,y,z) (electronic dipole, au)");
+    for (order, (re, im)) in result.harmonics_real.iter().zip(&result.harmonics_imag).enumerate() {
+        println!("  harmonic {order} {:.12e} {:.12e} {:.12e} {:.12e} {:.12e} {:.12e}", re[0], re[1], re[2], im[0], im[1], im[2]);
+    }
 }

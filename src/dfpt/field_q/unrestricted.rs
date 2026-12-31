@@ -33,6 +33,9 @@ enum SpinReference {
 }
 
 fn require_reference(options: &GeneratedScfOptions, generated: &GeneratedScfState) -> Result<()> {
+    generated
+        .scc_potential
+        .refuse_density_head("the finite-q field response")?;
     if options.solvation.is_some() || generated.scc_potential.solvation_state().is_some() {
         return Err(GxtbError::NotImplemented {
             feature: "finite-q collinear DFPT with a molecular solvent".into(),

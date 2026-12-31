@@ -415,7 +415,7 @@ impl PreparedD4Charge {
 
         const GWCUT: f64 = 1.0e-7;
         // Under PBC the D4 SCF charge potential is an image lattice sum
-        // (`d4srev_pairwise_scf_energy_potential_images`, 60-bohr cutoff), so its
+        // (`d4srev_pairwise_scf_energy_potential_images`, `D4_SCF_PAIR_CUTOFF`), so its
         // charge Jacobian-vector product — the CPHF/TD kernel — must sum the SAME
         // images (the Fock-stationarity / three-place-consistency lesson). For
         // molecules the image set is the single home cell, which reproduces the
@@ -426,7 +426,7 @@ impl PreparedD4Charge {
         // copy of its value: a literal here would let the three drift apart.
         const D4_KERNEL_CUTOFF: f64 = crate::formula::D4_SCF_PAIR_CUTOFF;
         // Molecules use an UNBOUNDED pair sum (bit-identical to the former loop);
-        // only cells apply the 60-bohr image cutoff of the periodic potential.
+        // only cells apply the image cutoff of the periodic potential.
         let (images, cutoff): (Vec<crate::periodic::LatticeImage>, f64) = match molecule.cell() {
             Some(cell) => (
                 crate::periodic::lattice_translations_within(
@@ -1159,6 +1159,138 @@ pub(crate) fn alpb_solvation_kernel_analytic(
     }
     fock.symmetrize();
     Ok(Some(fock))
+}
+
+/// Atomic electron populations of `matrix`; zero for none.
+fn atomic_populations_of(
+    potential: &crate::integrals::GeneratedSccPotential,
+    matrix: Option<&Matrix>,
+) -> Result<Vec<f64>> {
+    let nat = potential.molecule.len();
+    match matrix {
+        Some(matrix) => mulliken_atomic_charges(
+            &mulliken_shell_populations(
+                matrix,
+                &potential.overlap,
+                &potential.ao_shell,
+                potential.shell_atoms.len(),
+            )?,
+            &potential.shell_atoms,
+            nat,
+        ),
+        None => Ok(vec![0.0; nat]),
+    }
+}
+
+/// The change of the atomic charges with a density change. A charge is a
+/// reference occupation minus a population.
+fn atomic_charge_change(
+    potential: &crate::integrals::GeneratedSccPotential,
+    delta: Option<&Matrix>,
+) -> Result<Vec<f64>> {
+    Ok(atomic_populations_of(potential, delta)?
+        .iter()
+        .map(|p| -p)
+        .collect())
+}
+
+/// The atomic charges of `density`.
+fn atomic_charges_of(
+    potential: &crate::integrals::GeneratedSccPotential,
+    density: &Matrix,
+) -> Result<Vec<f64>> {
+    mulliken_atomic_charges(
+        &crate::scf::mulliken_shell_charges(
+            &potential.reference_shell_populations,
+            density,
+            &potential.overlap,
+            &potential.ao_shell,
+        )?,
+        &potential.shell_atoms,
+        potential.molecule.len(),
+    )
+}
+
+/// AO matrices of an atomic charge potential (both spins) and of an atomic
+/// spin potential (`+` α, `−` β).
+fn atomic_potentials_to_ao(
+    potential: &crate::integrals::GeneratedSccPotential,
+    charge: &[f64],
+    spin: &[f64],
+) -> Result<(Matrix, Matrix)> {
+    let (overlap, ao_shell) = (&potential.overlap, &potential.ao_shell);
+    let shells = |atoms: &[f64]| -> Vec<f64> {
+        potential
+            .shell_atoms
+            .iter()
+            .map(|&atom| atoms[atom])
+            .collect()
+    };
+    let mut common = Matrix::zeros(overlap.nrows(), overlap.ncols());
+    if potential.use_population_sign_for_charge_potential_ao_mapping {
+        add_shell_population_potential_to_ao(&mut common, overlap, ao_shell, &shells(charge))?;
+    } else {
+        add_shell_potential_to_ao(&mut common, overlap, ao_shell, &shells(charge))?;
+    }
+    let mut difference = Matrix::zeros(overlap.nrows(), overlap.ncols());
+    add_shell_population_potential_to_ao(&mut difference, overlap, ao_shell, &shells(spin))?;
+    common.symmetrize();
+    difference.symmetrize();
+    Ok((common, difference))
+}
+
+/// Kernel of the NN density correction ([`crate::nn::density`]) at the
+/// populations of a base density: `∂²E/∂(q,m)²` is one small matrix per
+/// geometry, applied by a tangent pass through the head.
+///
+/// Returns the AO response of the charge potential (both spins) and of the
+/// spin potential (`+` α, `−` β).
+pub(crate) fn density_head_kernel(
+    potential: &crate::integrals::GeneratedSccPotential,
+    base_total: &Matrix,
+    base_spin: Option<&Matrix>,
+    delta_total: Option<&Matrix>,
+    delta_spin: Option<&Matrix>,
+) -> Result<Option<(Matrix, Matrix)>> {
+    let Some(density) = &potential.density_head else {
+        return Ok(None);
+    };
+    let (charge, spin) = density.kernel(
+        &atomic_charges_of(potential, base_total)?,
+        &atomic_populations_of(potential, base_spin)?,
+        &atomic_charge_change(potential, delta_total)?,
+        &atomic_populations_of(potential, delta_spin)?,
+    )?;
+    atomic_potentials_to_ao(potential, &charge, &spin).map(Some)
+}
+
+/// The next orders of [`density_head_kernel`]: the second to fourth density
+/// derivative of the head's Fock matrices along two to four independent
+/// directions `(δP^α + δP^β, δP^α − δP^β)`.
+pub(crate) fn density_head_multilinear(
+    potential: &crate::integrals::GeneratedSccPotential,
+    base_total: &Matrix,
+    base_spin: Option<&Matrix>,
+    directions: &[(&Matrix, Option<&Matrix>)],
+) -> Result<Option<(Matrix, Matrix)>> {
+    let Some(density) = &potential.density_head else {
+        return Ok(None);
+    };
+    let directions = directions
+        .iter()
+        .map(|&(total, spin)| {
+            Ok((
+                atomic_charge_change(potential, Some(total))?,
+                atomic_populations_of(potential, spin)?,
+            ))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let (charge, spin) = density.multilinear(
+        &atomic_charges_of(potential, base_total)?,
+        &atomic_populations_of(potential, base_spin)?,
+        &directions,
+    )?;
+    atomic_potentials_to_ao(potential, &charge, &spin).map(Some)
 }
 
 #[cfg(test)]

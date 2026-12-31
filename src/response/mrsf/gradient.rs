@@ -192,13 +192,13 @@ fn times_diagonal(x: &Matrix, f: &[f64]) -> Matrix {
 }
 
 /// The MRSF-TDA state energy and its analytic nuclear gradient (theory
-/// §31.9, the MRSF gradient). Molecules, the integer ROKS triplet, the gas-phase
-/// functional without NN shifts; both kernels and both couplings.
+/// §31.9, the MRSF gradient) on the integer ROKS triplet of a molecule or a
+/// Γ-point cell; both kernels and both couplings. A solvent, a uniform electric
+/// field and NN shifts (held fixed) enter through the reference functional.
 ///
 /// # Errors
-/// The shared MRSF scope refusals (cell, divide and conquer, `kT > 0`, not
-/// a triplet); a solvent or NN shifts (refused by name); a
-/// state without derivative buffers; a ROKS reference, Davidson solve or
+/// The shared MRSF scope refusals (a k mesh, divide and conquer, a magnetic
+/// field, `kT > 0`, not a triplet); a state without derivative buffers; a ROKS reference, Davidson solve or
 /// Z-vector that does not converge; an expansion that does not reproduce
 /// `ω`; anything the kernels return.
 pub fn mrsf_gradient(
@@ -234,21 +234,10 @@ pub(crate) fn mrsf_gradient_with_state(
     options: &crate::integrals::GeneratedScfOptions,
     request: &MrsfGradientRequest,
 ) -> Result<(MrsfGradient, MrsfStationary)> {
+    options.refuse_moving_shifts("the MRSF gradient")?;
     // A singlet input runs on the triplet of the same electron count (§31.1).
     let reference_molecule = mrsf_scope(molecule, options)?;
     let molecule = &reference_molecule;
-    if options.solvation.is_some() {
-        return Err(GxtbError::NotImplemented {
-            feature: "the MRSF gradient in a solvent".to_string(),
-            stage: "the MRSF gradient (theory §31.9: the gas-phase functional)".to_string(),
-        });
-    }
-    if options.nn_shifts.is_some() {
-        return Err(GxtbError::NotImplemented {
-            feature: "the MRSF gradient with NN parameter shifts".to_string(),
-            stage: "the MRSF gradient (theory §31.9: the unshifted functional)".to_string(),
-        });
-    }
     if !options.include_derivative_buffers {
         return Err(GxtbError::InvalidInput(
             "the MRSF gradient needs include_derivative_buffers = true".to_string(),

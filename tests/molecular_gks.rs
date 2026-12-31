@@ -255,14 +255,31 @@ fn closed_shell_and_collinear_radical_geometry() {
     }
 }
 
+/// The π hole of a linear radical gives zero curvatures that no global spin
+/// rotation explains. A displacement along the bond does not couple to them,
+/// so the Hessian exists, with only the spin rotations counted as such.
 #[test]
-fn orbital_degeneracy_is_distinguished_from_global_spin_rotations() {
+fn a_spatial_degeneracy_is_counted_apart_from_spin_rotations() {
     let oh = molecule(&[8, 1], &[[0.0, 0.0, 0.0], [0.25, -0.1, 1.75]], 0, 2);
-    let error = molecular_gks_hessian(&calculator(), &oh, options(), None).unwrap_err();
-    assert!(
-        error.to_string().contains("outside global spin rotations"),
-        "{error}"
-    );
+    let hessian = molecular_gks_hessian(&calculator(), &oh, options(), None).unwrap();
+    assert_eq!(hessian.spin_rotation_nullity, 2);
+    let bond = [0.25, -0.1, 1.75];
+    let gradient = |step: f64| {
+        let position = bond.map(|x| x * (1.0 + step));
+        let moved = molecule(&[8, 1], &[[0.0, 0.0, 0.0], position], 0, 2);
+        molecular_gks(&calculator(), &moved, options(), None, true)
+            .unwrap()
+            .gradient
+            .unwrap()
+    };
+    let (plus, minus) = (gradient(1.0e-3), gradient(-1.0e-3));
+    for row in 0..6 {
+        let analytic: f64 = (0..3)
+            .map(|axis| hessian.matrix[(row, 3 + axis)] * bond[axis])
+            .sum();
+        let numeric = (plus[row / 3][row % 3] - minus[row / 3][row % 3]) / 2.0e-3;
+        assert!((analytic - numeric).abs() < 2.0e-5, "{analytic} {numeric}");
+    }
 }
 
 #[test]

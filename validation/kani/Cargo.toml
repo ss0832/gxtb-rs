@@ -1,0 +1,16 @@
+[package]
+name = "gxtb-rs-kani"
+version = "0.0.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+description = "Bounded proofs of the integer maps of gxtb-rs, for cargo kani"
+
+[lib]
+path = "src/lib.rs"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
+
+# Not part of the workspace of the program.
+[workspace]

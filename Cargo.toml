@@ -1,12 +1,12 @@
 [package]
 name = "gxtb-rs"
-version = "0.5.2"
+version = "0.6.0"
 edition = "2024"
 autoexamples = false
 authors = ["ss0832 <highlighty876@gmail.com>"]
 license = "GPL-3.0-or-later"
 description = "Independent Rust implementation of the g-xTB tight-binding method (unofficial)"
-repository = "https://github.com/ss0832/Rust-g-xTB"
+repository = "https://github.com/ss0832/gxtb-rs"
 readme = "README.md"
 keywords = ["chemistry", "quantum-chemistry", "tight-binding", "semiempirical", "xtb"]
 categories = ["science", "simulation"]
@@ -15,7 +15,26 @@ categories = ["science", "simulation"]
 # and basis validation) stabilized in 1.87, so 1.85/1.86 do not compile this.
 rust-version = "1.87"
 # Distribution policy: omit dot-prefixed directories at every depth.
-exclude = ["**/.*/**", "**/__pycache__/**", "**/*.pyc"]
+# crates.io limits a package to 10 MB. The crate therefore leaves out what a build
+# does not read: tests, oracle data, development tools, the changelog, the guides
+# and the copies of the upstream parameter sources. Those stay in the repository
+# and in the Python source distribution (see `include` in pyproject.toml), and
+# every license text and notice stays in the crate. `src/features.rs` compares
+# the feature registry with `docs/interfaces.md`, so that guide stays too.
+exclude = [
+    "**/.*/**",
+    "**/__pycache__/**",
+    "**/*.pyc",
+    "/CHANGELOG.md",
+    "/docs/*",
+    "!/docs/interfaces.md",
+    "/python/test_*.py",
+    "/python/tests/**",
+    "/tests/**",
+    "/third_party/vendor/**",
+    "/tools/**",
+    "/validation/**",
+]
 
 [lib]
 name = "gxtb_rs"
@@ -75,8 +94,8 @@ faer = "0.24"
 # vector instructions without `unsafe` (src/nn/simd.rs).
 pulp = "0.22"
 rayon = "1.10"
-pyo3 = { version = "0.23", features = ["extension-module", "abi3-py39"], optional = true }
-numpy = { version = "0.23", optional = true }
+pyo3 = { version = "0.30", features = ["extension-module", "abi3-py39"], optional = true }
+numpy = { version = "0.30", optional = true }
 serde = { version = "1", features = ["derive"] }
 toml = "0.8"
 

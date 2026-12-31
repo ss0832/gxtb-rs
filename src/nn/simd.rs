@@ -28,6 +28,84 @@ pub(crate) fn arch() -> Arch {
     *ARCH.get_or_init(Arch::new)
 }
 
+/// `eˣ` in plain arithmetic, without a branch or a library call.
+///
+/// The network evaluates one exponential per hidden unit and edge. Through
+/// the C library that was the largest cost of a small network: a call per
+/// value, and on AVX-512 machines a stall each time it follows a `faer`
+/// product. This one is inlined into the vectorized loops below and gives the
+/// same bits in them as alone, on every machine (no fused operation).
+///
+/// `x = k ln 2 + r`, `|r| ≤ ln2/2`: a Taylor polynomial of degree 13 in `r`
+/// (truncation 4e-18), times `2^k`. Within 2 ulp of the correctly rounded
+/// value for `|x| ≤ 708`; clamped outside. NaN stays NaN.
+#[inline(always)]
+pub(crate) fn exp(x: f64) -> f64 {
+    const LIMIT: f64 = 708.0;
+    const LN2_HI: f64 = 6.931_471_803_691_238_164_90e-1;
+    const LN2_LO: f64 = 1.908_214_929_270_587_700_02e-10;
+    // 1.5·2⁵²: adding it rounds to an integer and leaves that integer in the
+    // low bits of the sum.
+    const SHIFT: f64 = 6_755_399_441_055_744.0;
+    let x = if x < -LIMIT { -LIMIT } else { x };
+    let x = if x > LIMIT { LIMIT } else { x };
+    let shifted = x * std::f64::consts::LOG2_E + SHIFT;
+    let k = shifted - SHIFT;
+    let r = (x - k * LN2_HI) - k * LN2_LO;
+    let mut p = 1.0 / 6_227_020_800.0;
+    for c in [
+        1.0 / 479_001_600.0,
+        1.0 / 39_916_800.0,
+        1.0 / 3_628_800.0,
+        1.0 / 362_880.0,
+        1.0 / 40_320.0,
+        1.0 / 5_040.0,
+        1.0 / 720.0,
+        1.0 / 120.0,
+        1.0 / 24.0,
+        1.0 / 6.0,
+        0.5,
+        1.0,
+        1.0,
+    ] {
+        p = p * r + c;
+    }
+    p * f64::from_bits(shifted.to_bits().wrapping_add(1023) << 52)
+}
+
+/// `x ← silu(x)` elementwise ([`super::layers::silu`], the same bits).
+pub(crate) fn silu_assign(x: &mut [f64]) {
+    struct Silu<'a>(&'a mut [f64]);
+    impl WithSimd for Silu<'_> {
+        type Output = ();
+
+        #[inline(always)]
+        fn with_simd<S: Simd>(self, _: S) {
+            for value in self.0 {
+                *value = super::layers::silu(*value);
+            }
+        }
+    }
+    arch().dispatch(Silu(x));
+}
+
+/// `out_i ← out_i · silu'(pre_i)`.
+pub(crate) fn mul_silu_derivative(out: &mut [f64], pre: &[f64]) {
+    struct Scale<'a>(&'a mut [f64], &'a [f64]);
+    impl WithSimd for Scale<'_> {
+        type Output = ();
+
+        #[inline(always)]
+        fn with_simd<S: Simd>(self, _: S) {
+            for (value, &pre) in self.0.iter_mut().zip(self.1) {
+                *value *= super::layers::silu_derivative(pre);
+            }
+        }
+    }
+    debug_assert_eq!(out.len(), pre.len());
+    arch().dispatch(Scale(out, pre));
+}
+
 /// `out_i += c · a_i · b_i`.
 pub(crate) fn scaled_triple_axpy(c: f64, a: &[f64], b: &[f64], out: &mut [f64]) {
     debug_assert!(a.len() == out.len() && b.len() == out.len());
@@ -427,6 +505,37 @@ impl WithSimd for FusedEdge<'_> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_inlined_exponential_is_the_library_one_to_two_ulp() {
+        for i in -70_000..=70_000 {
+            let x = f64::from(i) * 0.010_1 + 1.0e-4;
+            let (ours, reference) = (super::exp(x), x.exp());
+            assert!(
+                (ours - reference).abs() <= 2.0 * f64::EPSILON * reference,
+                "exp({x}): {ours:e} against {reference:e}"
+            );
+        }
+        assert_eq!(super::exp(0.0), 1.0);
+        assert!(super::exp(f64::NAN).is_nan());
+        assert!(super::exp(-1.0e9) < 1.0e-300 && super::exp(1.0e9).is_finite());
+    }
+
+    #[test]
+    fn the_vectorized_activations_are_the_scalar_ones_bit_for_bit() {
+        let x: Vec<f64> = (0..203).map(|i| f64::from(i) * 0.17 - 16.0).collect();
+        let mut value = x.clone();
+        super::silu_assign(&mut value);
+        let mut slope = vec![1.5; x.len()];
+        super::mul_silu_derivative(&mut slope, &x);
+        for ((&x, v), d) in x.iter().zip(value).zip(slope) {
+            assert_eq!(v.to_bits(), crate::nn::layers::silu(x).to_bits());
+            assert_eq!(
+                d.to_bits(),
+                (1.5 * crate::nn::layers::silu_derivative(x)).to_bits()
+            );
+        }
+    }
+
     use super::*;
 
     #[test]

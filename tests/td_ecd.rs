@@ -18,7 +18,7 @@
 //! | (e) | the length/velocity ratio, `[experimental]` — the SIGN is gated, the magnitude is not |
 //! | (f) | TDA vs RPA, printed |
 //! | — | the recomputed velocity moment `w` reproduces the crate's `f_vel` |
-//! | — | triplets are an exact SPIN-selection zero; PBC is a typed PBC orbital magnetization refusal |
+//! | — | triplets are an exact SPIN-selection zero; a crystal is refused, for it has no origin |
 
 use std::process::Command;
 
@@ -588,10 +588,10 @@ fn open_shell_uhf_tda_produces_rotatory_strengths() {
     );
 }
 
-/// Periodic input is a TYPED, stage-named refusal — never a zero built on the
-/// crate's zeroed periodic length-gauge dipole.
+/// The moment layer needs an origin, which a crystal does not have. The
+/// refusal names the London route that serves one.
 #[test]
-fn periodic_input_is_a_typed_orbital_magnetization_refusal() {
+fn the_moment_layer_refuses_a_crystal() {
     let lattice = gxtb_rs::Lattice::new([[14.0, 0.0, 0.0], [0.0, 14.0, 0.0], [0.0, 0.0, 14.0]])
         .expect("lattice");
     let molecule = hydrogen_peroxide(90.0).with_cell(lattice);
@@ -604,14 +604,10 @@ fn periodic_input_is_a_typed_orbital_magnetization_refusal() {
     )
     .expect_err("periodic ECD must refuse");
     match error {
-        GxtbError::NotImplemented { feature, stage } => {
-            println!("periodic refusal: stage {stage:?}, feature {feature:?}");
-            assert!(
-                stage.starts_with("PBC orbital magnetization"),
-                "stage {stage:?}"
-            );
+        GxtbError::InvalidInput(message) => {
+            assert!(message.contains("td_ecd_giao"), "{message}");
         }
-        other => panic!("expected a typed NotImplemented, got {other:?}"),
+        other => panic!("expected InvalidInput, got {other:?}"),
     }
 }
 

@@ -1050,7 +1050,7 @@ CSV_PROVENANCE = (
     "# independent Rust implementation reproduces the method. Storing computed numbers",
     "# for verification is not redistribution of that program: no source, no parameter",
     "# file and no binary from it is vendored into this repository, and the numbers are",
-    "# useless as a substitute for it. See validation/oracle/README.md.",
+    "# not a substitute for it. See validation/oracle/README.md.",
     "#",
     "# Every row must record where its number came from: reference_program,",
     "# reference_version, reference_command and reference_date are mandatory whenever",

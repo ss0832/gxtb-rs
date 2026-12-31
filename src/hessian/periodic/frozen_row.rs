@@ -749,6 +749,42 @@ mod tests {
                         assert!(sum.abs() < 2e-10, "ASR {sum}");
                     }
                 }
+                // The production route, by the chain rule through the moments.
+                let context = crate::hessian::overlap::RawOverlapHessianContext::build(
+                    calculator.parameters(),
+                    &molecule,
+                    &options,
+                    1.0e-3,
+                )
+                .unwrap();
+                let electronic = &state.electronic_state;
+                let chain = || {
+                    super::super::aes_second::aes_periodic_hessian(
+                        calculator.parameters(),
+                        &molecule,
+                        &options,
+                        &context,
+                        density,
+                        electronic.aes_atomic_multipoles.as_ref().unwrap(),
+                        electronic.aes_atomic_multipole_derivatives.as_ref().unwrap(),
+                    )
+                    .unwrap()
+                    .expect("the chain-rule route")
+                };
+                let on = |threads: usize| {
+                    rayon::ThreadPoolBuilder::new()
+                        .num_threads(threads)
+                        .build()
+                        .unwrap()
+                        .install(chain)
+                };
+                let (one, four) = (on(1), on(4));
+                assert_eq!(difference(&one, &four), 0.0, "depends on the thread count");
+                let against_jet = difference(&one, &analytic);
+                let against_rows = difference(&one, &richardson);
+                eprintln!("chain rule: jet {against_jet:.3e} Richardson {against_rows:.3e}");
+                assert!(against_jet < 1e-10, "chain rule against the jet: {against_jet}");
+                assert!(against_rows < 2e-8, "chain rule against the rows: {against_rows}");
                 let isolated = Molecule::with_charge_and_multiplicity(
                     molecule.atoms().to_vec(),
                     0,

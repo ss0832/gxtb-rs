@@ -42,6 +42,18 @@ fn calculator() -> GxtbCalculator {
     GxtbCalculator::new(store)
 }
 
+/// At zero distance the kernel is `α w`, so its weight derivative is `α`.
+#[test]
+fn the_mfx_gamma_weight_derivative_is_alpha_at_zero_distance() {
+    let (alpha, omega, k0, k1) = (0.31, 0.42, 1.7, 0.23);
+    for w in [0.15, 0.35, 0.81] {
+        let value = mfx_offsite_gamma(0.0, w, 3.1, alpha, omega, k0, k1);
+        let slope = mfx_offsite_gamma_deriv_w(0.0, w, 3.1, alpha, omega, k0, k1);
+        assert!((value - alpha * w).abs() < 1.0e-15, "value {value} at w = {w}");
+        assert!((slope - alpha).abs() < 1.0e-15, "slope {slope} at w = {w}");
+    }
+}
+
 /// `∂γ_MFX/∂w` against a central difference of the production value kernel,
 /// arbitrated by step halving.
 ///

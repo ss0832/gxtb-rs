@@ -31,6 +31,10 @@ For a discrepancy between self-consistent energies, compare term energies and sh
 - Check how a setting reaches nested calculations. Compare omitted defaults, an explicit calculator setting and a per-call override. Independently vary SCF and response convergence limits. Across Rust, CLI, native Python and ASE, verify integer controls, unit conversions, result fields and the distinction between invalid input and an unsupported method. Test a child-solver failure that leaves other stages converged.
 - Freeze independent reference data with units, input geometry, options, generator version and provenance. Review regeneration against independent numerical evidence. Record a source or artifact digest when reusing a prior run. Run a representative physical case again for each changed implementation path and retain all listed release tests.
 
+## Formal proofs
+
+[`validation/formal`](../validation/formal/README.md) proves exact properties of selected functions with the Z3 theorem prover: table indices, determinant signs, the k-point reduction, hand-written derivatives, switching functions and the Taylor-jet algebra. The proofs read the functions from `src/`. They treat floating-point formulas as formulas over the real numbers unless a claim says otherwise, so they do not replace the finite-difference and reference tests above. Run `python3 validation/formal/verify.py`. The Rust test `formal_sources` fails when a proved function has changed since the last complete run.
+
 ## Rust and external reference programs
 
 Run `python -B tools/scripts/source_headers.py --check --list` for the ownership inventory and exclusion reasons. The checker compares interpreter lines to the executable inventory. Run `python -B tools/scripts/generate_eeqbc_data.py --check` for the generated Rust tables, and `python -B tools/scripts/parameters.py --check` for the canonical parameter bundle and its pinned upstream inputs. Run `python -m pytest tests/test_source_headers.py` to exercise the checker itself.

@@ -24,6 +24,7 @@
 //!   layer (design §1 (retiring the periodic finite-difference rows)). The periodic AES `F_R` row (the periodic AES F_R) closed on
 //!  .
 
+pub(crate) mod acp_second;
 pub mod analytic;
 pub(crate) mod cpscf;
 pub(crate) mod cpscf_kernel_aes;
@@ -93,6 +94,7 @@ pub use rigid_body::{
     project_rigid_body, rigid_body_subspace, translation_sum_rule_residual,
 };
 pub use terms::add_scalar_chain_rule_hessian;
+pub(crate) use terms::SiteChain;
 
 use crate::error::{GxtbError, Result};
 use crate::matrix::Matrix;
@@ -348,10 +350,33 @@ pub(crate) fn analytic_hessian_report_with_solver_caching(
     solver: &ResponseSolverConfig,
     cache_out: Option<&mut Option<crate::response::geometry_density::GeometryResponseCache>>,
 ) -> Result<HessianReport> {
+    if scf_options.nn_path().is_some() {
+        // The Hessian of the NN-xTB energy, the network's share included.
+        return crate::nn::path_hessian::following_hessian(
+            calculator, molecule, scf_options, solver,
+        );
+    }
     let mut scf = scf_options.clone();
     scf.include_derivative_buffers = true;
     apply_periodic_hessian_reference_mixer(molecule, &mut scf);
-    let mut generated = calculator.generate_scf_state(molecule, scf.clone())?;
+    let generated = calculator.generate_scf_state(molecule, scf.clone())?;
+    // A nearly degenerate state can report SCF convergence far from its
+    // stationary point along a soft rotation; converge it there first
+    // (`response::soft_reference`, a no-op for every ordinary state).
+    // A nearly linear radical: the SCF entry has put the π shell on its
+    // ground symmetric orientation (`response::pi_orientation`; nothing for
+    // every other state), and reports how that went.
+    let orientation = generated.pi_orientation.clone();
+    let oriented = crate::response::soft_reference::is_oriented(orientation.as_ref());
+    // An oriented reference is stationary along the turn by symmetry: the
+    // Newton refinement would only chase the SCF's noise along it.
+    let (mut generated, soft) = if oriented {
+        (generated, crate::response::soft_reference::SETTLED)
+    } else {
+        crate::response::soft_reference::converge_soft_rotations(
+            calculator, molecule, &scf, generated, solver,
+        )?
+    };
     let open_shell = generated.electronic_state.alpha_density.is_some();
     // the periodic Γ Hessian work: the Γ-point analytic Hessian is wired and gated for BOTH spin
     // cases. Closed shell: `hessian::periodic::coverage_probe::
@@ -366,8 +391,7 @@ pub(crate) fn analytic_hessian_report_with_solver_caching(
     // Ingredient provenance still propagates if a diagnostic fallback is used.
     //
     // Still refused upstream, for either spin, by the SCF that has to run
-    // first: an open-shell k-point grid (`kpoint_grid`, closed shell only) and
-    // implicit solvation under a cell.
+    // first: implicit solvation under a cell.
     let mut relaxed = if open_shell {
         relaxed_total::relaxed_density_hessian_fd_fr_unrestricted(
             calculator,
@@ -377,7 +401,8 @@ pub(crate) fn analytic_hessian_report_with_solver_caching(
             ANALYTIC_HESSIAN_FROZEN_STEP,
             ANALYTIC_HESSIAN_FROZEN_STEP,
             solver,
-        )?
+        )
+        .map_err(|error| soft.explain(error))?
     } else if let Some(slot) = cache_out {
         // design §12 (response caching and streaming (ii)): a fresh cache bound to THIS converged state and
         // these solver controls. The Hessian fills it; the caller (the
@@ -386,7 +411,8 @@ pub(crate) fn analytic_hessian_report_with_solver_caching(
         // empty — hence the `is_empty()` test below rather than an assumption.
         let mut fresh = crate::response::geometry_density::GeometryResponseCache::new(
             molecule, &generated, solver,
-        )?;
+        )
+        .map_err(|error| soft.explain(error))?;
         let relaxed = relaxed_total::relaxed_density_hessian_fd_fr_caching(
             calculator,
             molecule,
@@ -396,7 +422,8 @@ pub(crate) fn analytic_hessian_report_with_solver_caching(
             ANALYTIC_HESSIAN_FROZEN_STEP,
             solver,
             &mut fresh,
-        )?;
+        )
+        .map_err(|error| soft.explain(error))?;
         *slot = if fresh.cached_coordinates().is_empty() {
             None
         } else {
@@ -412,7 +439,8 @@ pub(crate) fn analytic_hessian_report_with_solver_caching(
             ANALYTIC_HESSIAN_FROZEN_STEP,
             ANALYTIC_HESSIAN_FROZEN_STEP,
             solver,
-        )?
+        )
+        .map_err(|error| soft.explain(error))?
     };
     if crate::solvation::cpcmx_post::requested(&scf) {
         let correction = crate::solvation::cpcmx_post::correction(
@@ -432,6 +460,35 @@ pub(crate) fn analytic_hessian_report_with_solver_caching(
             }
             relaxed.warnings.extend(report.warnings);
         }
+    }
+    let soft_warning = soft.warning();
+    let flags = crate::response::orientation_rules::reference_flags(
+        orientation.as_ref().map(|o| (o.degenerate, o.final_asymmetry)),
+        crate::response::pi_orientation::SYMMETRIC_ORIENTATION,
+        soft.suspect.is_some(),
+        soft_warning.is_some(),
+    );
+    if let Some(warning) = crate::response::degenerate_shell::warn_derivatives(&generated, "analytic Hessian") {
+        relaxed.warnings.push(warning);
+    }
+    if flags.undetermined_orientation {
+        let o = orientation.as_ref().expect("flagged only with a report");
+        let warning = crate::response::soft_reference::undetermined_orientation_warning(o);
+        crate::diagnostics::warning_sink::emit(&warning);
+        relaxed.warnings.push(warning);
+    }
+    if flags.soft_rotation
+        && let Some(warning) = soft_warning
+    {
+        crate::diagnostics::warning_sink::emit(&warning);
+        relaxed.warnings.push(warning);
+    }
+    let converged = crate::response::orientation_rules::converged_after(relaxed.converged, flags);
+    if converged != relaxed.converged {
+        relaxed.converged = converged;
+        // The label the CLI prints and saves goes by the provenance.
+        relaxed.provenance =
+            Provenance::from_convergence(false, relaxed.max_cg_residual, relaxed.iterations);
     }
     let reference_converged = generated.scc_converged && generated.scf.converged;
     if !reference_converged {

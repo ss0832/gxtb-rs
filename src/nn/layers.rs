@@ -30,14 +30,23 @@
 /// and Hessian are taken, and a ReLU kink would put a discontinuity in the
 /// force at whatever geometry happened to drive a pre-activation through zero —
 /// a wrong force at an unpredictable, structure-dependent place.
+#[inline(always)]
 pub fn silu(x: f64) -> f64 {
-    x / (1.0 + (-x).exp())
+    x / (1.0 + super::simd::exp(-x))
 }
 
 /// `d/dx [x·σ(x)] = σ(x)·(1 + x·(1 − σ(x)))`.
+#[inline(always)]
 pub fn silu_derivative(x: f64) -> f64 {
-    let sigma = 1.0 / (1.0 + (-x).exp());
+    let sigma = 1.0 / (1.0 + super::simd::exp(-x));
     sigma * (1.0 + x * (1.0 - sigma))
+}
+
+/// `d²/dx² [x·σ(x)] = σ(1 − σ)(2 + x(1 − 2σ))`.
+#[inline(always)]
+pub fn silu_second_derivative(x: f64) -> f64 {
+    let sigma = 1.0 / (1.0 + super::simd::exp(-x));
+    sigma * (1.0 - sigma) * (2.0 + x * (1.0 - 2.0 * sigma))
 }
 
 /// Rows per task of the batched (row-stacked) products below (design §12
@@ -670,9 +679,7 @@ impl Mlp {
             let mut next = vec![0.0; layer.out_features];
             layer.forward(parameters, &current, &mut next);
             if index + 1 < self.layers.len() {
-                for value in next.iter_mut() {
-                    *value = silu(*value);
-                }
+                super::simd::silu_assign(&mut next);
             }
             current = next;
         }
@@ -722,9 +729,7 @@ impl Mlp {
                 cache.inputs.push(std::mem::take(&mut current));
                 cache.pre.push(next.clone());
             }
-            for value in &mut next {
-                *value = silu(*value);
-            }
+            super::simd::silu_assign(&mut next);
             current = next;
         }
         (current, cache)
@@ -749,10 +754,7 @@ impl Mlp {
                 let width = layer.out_features;
                 let pre = &cache.pre[index];
                 for (block, &row) in upstream.chunks_exact_mut(width).zip(rows) {
-                    for (slot, &value) in block.iter_mut().zip(&pre[row * width..(row + 1) * width])
-                    {
-                        *slot *= silu_derivative(value);
-                    }
+                    super::simd::mul_silu_derivative(block, &pre[row * width..(row + 1) * width]);
                 }
             }
             let mut grad_input = vec![0.0; rows.len() * layer.in_features];
@@ -776,9 +778,7 @@ impl Mlp {
         for index in (0..self.layers.len()).rev() {
             let layer = &self.layers[index];
             if index + 1 < self.layers.len() {
-                for (slot, &pre) in upstream.iter_mut().zip(&cache.pre[index]) {
-                    *slot *= silu_derivative(pre);
-                }
+                super::simd::mul_silu_derivative(&mut upstream, &cache.pre[index]);
             }
             let input = &cache.inputs[index];
             let mut grad_input = vec![0.0; input.len()];
@@ -827,9 +827,7 @@ impl Mlp {
             if index + 1 < self.layers.len() {
                 let mut pre = vec![0.0; layer.out_features];
                 layer.forward(parameters, layer_input, &mut pre);
-                for (slot, &value) in upstream.iter_mut().zip(pre.iter()) {
-                    *slot *= silu_derivative(value);
-                }
+                super::simd::mul_silu_derivative(&mut upstream, &pre);
             }
             let mut grad_input = vec![0.0; layer.in_features];
             layer.backward_impl::<WEIGHTS>(
@@ -859,6 +857,7 @@ pub(crate) struct MlpRowsCache {
 /// initialization needs reproducibility far more than it needs statistical
 /// quality, and a seeded checkpoint that cannot be reproduced from its seed is
 /// a checkpoint nobody can debug.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SplitMix64 {
     state: u64,
 }
@@ -867,6 +866,11 @@ impl SplitMix64 {
     /// A stream seeded so that the same seed always replays the same draws.
     pub fn new(seed: u64) -> Self {
         Self { state: seed }
+    }
+
+    /// The seed of a stream that goes on where this one stands.
+    pub fn state(&self) -> u64 {
+        self.state
     }
 
     /// The next raw 64-bit draw.

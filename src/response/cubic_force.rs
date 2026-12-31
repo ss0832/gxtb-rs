@@ -671,7 +671,7 @@ fn frozen_tuple(parts: &TripleFrozen) -> ThirdOrderFrozenRef<'_> {
 /// zero, and what the `2n+1` assembly cross-checks against the legs' own
 /// [`PerturbationId`]s: handing a strain tuple the nuclear kinds would make
 /// that cross-check vacuous.
-fn frozen_tuple_with_kinds(
+pub(crate) fn frozen_tuple_with_kinds(
     parts: &TripleFrozen,
     kinds: [PerturbationKind; 3],
 ) -> ThirdOrderFrozenRef<'_> {
@@ -1226,6 +1226,10 @@ fn analytic_cubic_force_constants_impl<T: CubicStorage>(
     scf_options: &GeneratedScfOptions,
     options: &AnalyticCubicOptions,
 ) -> Result<AnalyticCubicForceConstants<T>> {
+    crate::response::solvent_smoothness::warn_higher_derivatives(
+        scf_options,
+        crate::response::solvent_smoothness::NuclearOrder::Third,
+    );
     if scf_options
         .solvation
         .as_ref()
@@ -1274,10 +1278,11 @@ fn analytic_cubic_force_constants_impl<T: CubicStorage>(
             overlap_cache: OverlapCacheStats::default(),
         });
     }
-    crate::solvation::quadratic_jet::require_total_response(scf_options.solvation.as_ref())?;
-    let mut scf = scf_options.clone();
+    let mut scf = crate::nn::path::fitted(scf_options, molecule)?;
     scf.include_derivative_buffers = true;
+    super::mesh_reference::refuse_higher_derivatives(molecule, &scf, "an analytic third derivative")?;
     let mut generated = calculator.generate_scf_state(molecule, scf.clone())?;
+    crate::response::degenerate_shell::warn_derivatives(&generated, "analytic cubic force constants");
     if generated.electronic_state.alpha_density.is_some() {
         // The open-shell frozen-kernel engine (molecules) and the periodic open-shell response (Γ cells): the per-spin legs on the coupled UCPHF, the open-shell frozen
         // functional over per-spin density directions, the unrestricted 2n+1
@@ -1440,6 +1445,10 @@ pub fn analytic_cubic_force_constants_along(
     patterns: &[Vec<[f64; 3]>],
     triples: &[[usize; 3]],
 ) -> Result<PatternCubicForceConstants> {
+    crate::response::solvent_smoothness::warn_higher_derivatives(
+        scf_options,
+        crate::response::solvent_smoothness::NuclearOrder::Third,
+    );
     if scf_options
         .solvation
         .as_ref()
@@ -1479,7 +1488,6 @@ pub fn analytic_cubic_force_constants_along(
             provenance: Provenance::Analytic,
         });
     }
-    crate::solvation::quadratic_jet::require_total_response(scf_options.solvation.as_ref())?;
     let nat = molecule.len();
     if patterns.is_empty() {
         return Err(GxtbError::InvalidInput(
@@ -1514,9 +1522,11 @@ pub fn analytic_cubic_force_constants_along(
             )));
         }
     }
-    let mut scf = scf_options.clone();
+    let mut scf = crate::nn::path::fitted(scf_options, molecule)?;
     scf.include_derivative_buffers = true;
+    super::mesh_reference::refuse_higher_derivatives(molecule, &scf, "an analytic third derivative")?;
     let mut generated = calculator.generate_scf_state(molecule, scf.clone())?;
+    crate::response::degenerate_shell::warn_derivatives(&generated, "analytic cubic force constants");
     if generated.electronic_state.alpha_density.is_some() {
         return analytic_cubic_force_constants_along_unrestricted(
             calculator, molecule, &scf, generated, options, patterns, triples,
@@ -1944,19 +1954,125 @@ impl MixedThirdDerivatives {
     }
 }
 
-/// An open-shell reference has no strain response anywhere in the crate.
+/// The open-shell strain slots carried (v0.6.0): up to TWO per tuple at third
+/// and at fourth order. A tuple with more strain slots on an unrestricted
+/// reference is refused by name rather than computed unchecked. Which of the
+/// carried strains have been compared with differences is a narrower statement:
+/// [`uncompared_open_shell_strains`].
+pub(crate) fn open_shell_strain_count_refusal(
+    class: crate::integrals::ReferenceClass,
+    strain_counts: impl Iterator<Item = usize>,
+    carried: usize,
+    order: &str,
+) -> Option<GxtbError> {
+    if !matches!(class, crate::integrals::ReferenceClass::Unrestricted { .. }) {
+        return None;
+    }
+    let most = strain_counts.max().unwrap_or(0);
+    (most > carried).then(|| GxtbError::NotImplemented {
+        feature: format!(
+            "{most} STRAIN slot(s) in one {order}-derivative tuple on the {} reference (the \
+             open-shell engine carries at most {carried} strain slot(s) per tuple at this \
+             order; tuples with more have not been compared with differences yet)",
+            class.label()
+        ),
+        stage: "periodic open-shell response (design §9.1: the open-shell strain response \
+                beyond the gated slot counts)"
+            .to_string(),
+    })
+}
+
+/// The warning of an open-shell request that holds strain slots no comparison
+/// with finite differences covers, or `None`. Covered, on the NH2-radical cell
+/// (`tests/analytic_open_shell_strain.rs`, `tests/open_shell_strain_orders.rs`):
+/// third order with one strain `ε_xx` and with every pair of strains, fourth
+/// order with one strain `ε_xx` and with the pair `(ε_xx, ε_yy)`.
+pub(crate) fn uncompared_open_shell_strains<'a, const M: usize>(
+    class: crate::integrals::ReferenceClass,
+    tuples: impl Iterator<Item = &'a [Slot; M]>,
+) -> Option<String> {
+    if !matches!(class, crate::integrals::ReferenceClass::Unrestricted { .. }) {
+        return None;
+    }
+    let mut uncompared = std::collections::BTreeSet::new();
+    for tuple in tuples {
+        let mut strains: Vec<usize> = tuple
+            .iter()
+            .filter_map(|slot| match slot {
+                Slot::Strain(voigt) => Some(*voigt),
+                _ => None,
+            })
+            .collect();
+        strains.sort_unstable();
+        let compared = match strains.as_slice() {
+            [] | [0] => true,
+            [_, _] if M == 3 => true,
+            [0, 1] => true,
+            _ => false,
+        };
+        if !compared {
+            uncompared.insert(
+                strains.iter().map(|voigt| format!("e{voigt}")).collect::<Vec<_>>().join(","),
+            );
+        }
+    }
+    if uncompared.is_empty() {
+        return None;
+    }
+    let (order, covered) = if M == 3 {
+        ("third", "e0, and every pair of strains")
+    } else {
+        ("fourth", "e0, and the pair e0,e1")
+    };
+    Some(format!(
+        "WARNING [strain]: RESULT MAY BE WRONG: the analytic {order} derivatives of an open-shell \
+         cell with the strain slots {} have not been compared with finite differences (compared: \
+         {covered})",
+        uncompared.into_iter().collect::<Vec<_>>().join("; ")
+    ))
+}
+
 fn open_shell_strain_refusal(class: crate::integrals::ReferenceClass) -> GxtbError {
     GxtbError::NotImplemented {
         feature: format!(
-            "a STRAIN slot of the analytic third derivatives on the {} reference (the \
-             unrestricted strain response needs the per-spin F^(eps) with the magnetization \
-             channel; the production --elastic analytic route refuses the same configuration \
-             and names the same stage)",
+            "a STRAIN slot of the analytic third derivatives on the {} reference (strain \
+             slots are carried on the restricted and the unrestricted reference; this class \
+             has no strain response)",
             class.label()
         ),
         stage: "periodic open-shell response (design §9.1: the open-shell strain response)"
             .to_string(),
     }
+}
+
+/// The mixed nuclear and field third derivatives from polarized Taylor lines
+/// through both variables. It serves the references whose mixed terms the
+/// `2n+1` assembly above does not hold: CPCM-X in both modes and open shells.
+fn mixed_third_derivatives_by_lines(
+    calculator: &GxtbCalculator,
+    molecule: &Molecule,
+    scf_options: &GeneratedScfOptions,
+    options: &AnalyticCubicOptions,
+    patterns: &[Vec<[f64; 3]>],
+    triples: &[[Slot; 3]],
+) -> Result<MixedThirdDerivatives> {
+    let (values, leg_solves, max_residual) = crate::solvation::cpcmx_post::mixed_slot_derivatives(
+        calculator,
+        molecule,
+        scf_options,
+        patterns,
+        triples,
+        &options.solver,
+    )?;
+    Ok(MixedThirdDerivatives {
+        triples: triples.to_vec(),
+        values,
+        leg_solves,
+        converged: true,
+        max_residual,
+        provenance: Provenance::Analytic,
+        warnings: Vec::new(),
+    })
 }
 
 /// `Φ = ∂³E/∂t_a∂t_b∂t_c` for every requested triple of MIXED slots:
@@ -2118,7 +2234,6 @@ pub fn analytic_third_derivatives_along(
             warnings: constants.warnings,
         });
     }
-    crate::solvation::quadratic_jet::require_total_response(scf_options.solvation.as_ref())?;
     if uses_fields && molecule.cell().is_some() {
         return Err(GxtbError::NotImplemented {
             feature: "an electric-field slot of the analytic third derivatives on a periodic \
@@ -2129,19 +2244,15 @@ pub fn analytic_third_derivatives_along(
         });
     }
     if uses_fields
+        && !uses_strain
         && scf_options
             .solvation
             .as_ref()
             .is_some_and(|request| request.cpcmx.is_some())
     {
-        return Err(GxtbError::NotImplemented {
-            feature: "a field slot of the analytic third derivatives with implicit CPCM-X \
-                      solvation (the CPCM-X high-order route is the nuclear Taylor \
-                      polarization of `solvation::cpcmx_post`, which carries no field \
-                      sector)"
-                .to_string(),
-            stage: "CPCM-X mixed field/geometry response (design §11b)".to_string(),
-        });
+        return mixed_third_derivatives_by_lines(
+            calculator, molecule, scf_options, options, patterns, triples,
+        );
     }
     if uses_strain {
         if molecule.cell().is_none() {
@@ -2151,16 +2262,28 @@ pub fn analytic_third_derivatives_along(
                     .to_string(),
             ));
         }
-        // An ALLOW-LIST of reference classes (the strain legs are
-        // restricted-only), not a multiplicity test: a `force_unrestricted`
-        // singlet is unrestricted.
+        // An ALLOW-LIST of reference classes, not a multiplicity test: the
+        // strain legs exist for the restricted and (v0.6.0, plan A2) the
+        // unrestricted reference.
         let class = scf_options.reference_class_for(molecule);
-        if !matches!(class, crate::integrals::ReferenceClass::Restricted) {
+        if !matches!(
+            class,
+            crate::integrals::ReferenceClass::Restricted
+                | crate::integrals::ReferenceClass::Unrestricted { .. }
+        ) {
             return Err(open_shell_strain_refusal(class));
+        }
+        if let Some(refusal) = open_shell_strain_count_refusal(
+            class,
+            triples.iter().map(|t| t.iter().filter(|s| matches!(s, Slot::Strain(_))).count()),
+            2,
+            "third",
+        ) {
+            return Err(refusal);
         }
         // The SAME screen the production --elastic analytic route uses, read
         // before any SCF so the refusal costs nothing.
-        if let Some(reason) = crate::elastic::analytic_route_blocker(molecule, scf_options) {
+        if let Some(reason) = crate::elastic::strain_configuration_blocker(scf_options) {
             return Err(GxtbError::NotImplemented {
                 feature: format!(
                     "a STRAIN slot of the analytic third derivatives for this configuration: \
@@ -2171,21 +2294,40 @@ pub fn analytic_third_derivatives_along(
             });
         }
     }
-    let mut scf = scf_options.clone();
+    let mut scf = crate::nn::path::fitted(scf_options, molecule)?;
     scf.include_derivative_buffers = true;
+    super::mesh_reference::refuse_higher_derivatives(molecule, &scf, "an analytic third derivative")?;
     let mut generated = calculator.generate_scf_state(molecule, scf.clone())?;
+    crate::response::degenerate_shell::warn_derivatives(&generated, "analytic third derivatives");
     let class = generated.reference_class();
+    if matches!(class, crate::integrals::ReferenceClass::Unrestricted { .. })
+        && !uses_fields
+    {
+        // v0.6.0 (plan A2): pattern and strain slots on the unrestricted
+        // reference — the per-spin legs and the unrestricted 2n+1 assembly.
+        let mut result =
+            super::cubic_force_uhf_mixed::analytic_third_derivatives_along_unrestricted(
+                calculator, molecule, &scf, generated, options, patterns, triples,
+            )?;
+        result.warnings.extend(uncompared_open_shell_strains(class, triples.iter()));
+        return Ok(result);
+    }
     if !matches!(class, crate::integrals::ReferenceClass::Restricted) {
-        // The odd-electron automatic UHF: the request said nothing, the
-        // converged state does.
+        // The converged state's class decides (the request may have said
+        // nothing about the reference).
         if uses_strain {
             return Err(open_shell_strain_refusal(class));
         }
+        if class.is_unrestricted() {
+            return mixed_third_derivatives_by_lines(
+                calculator, molecule, scf_options, options, patterns, triples,
+            );
+        }
         return Err(GxtbError::NotImplemented {
             feature: format!(
-                "the {} reference on the MIXED analytic third derivatives (the pure-nuclear \
-                 open shell is carried by analytic_cubic_force_constants_along, which routes \
-                 to the per-spin 2n+1 assembly)",
+                "the {} reference on the MIXED analytic third derivatives with a field slot \
+                 (the unrestricted reference carries pattern and strain slots here, and the \
+                 pure-nuclear open shell analytic_cubic_force_constants_along)",
                 class.label()
             ),
             stage: "the open-shell frozen-kernel engine (design §5)".to_string(),

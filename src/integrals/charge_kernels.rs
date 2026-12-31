@@ -3,6 +3,7 @@
 //! Charge/exchange kernel builders: gamma2/3/4, first-order mu, tau3, MFX gamma, BOCORR, OFX lambda, spin.
 
 use super::derivative_sink::{DerivativeFamily, DerivativeSink, MaterializeSink};
+use super::charge_pair_sums::{ChargeKernel, ChargeShells, PairExtras, periodic_charge_matrix};
 use super::*;
 
 pub(crate) fn build_charge_gamma2(
@@ -760,141 +761,50 @@ pub(crate) fn build_charge_gamma2_periodic_into(
         crate::periodic::pair_margin(cell, molecule.atoms()),
     )?;
 
-    let mut gamma = Matrix::zeros(nshell, nshell);
     if eta_derivatives.is_some() {
         sink.reserve(DerivativeFamily::ChargeGamma2, nshell, nshell, 3 * nat)?;
     }
-    for i in 0..nshell {
-        if !shell_active[i] {
-            continue;
+    /// The Ewald part, which depends on the atoms alone, and the kernel at
+    /// distance zero, which the image sum leaves out.
+    struct Gamma2Extras {
+        coulomb: Vec<Vec<f64>>,
+        ewald: Option<crate::periodic::EwaldSummation>,
+        gexp: f64,
+    }
+    impl PairExtras for Gamma2Extras {
+        fn atoms(&self, a: usize, b: usize, displacement: [f64; 3]) -> (f64, [f64; 3]) {
+            let field = match &self.ewald {
+                Some(ewald) if a != b => ewald.field_kernel(displacement, false),
+                _ => [0.0; 3],
+            };
+            (self.coulomb[a][b], field)
         }
-        for j in i..nshell {
-            if !shell_active[j] {
-                continue;
-            }
-            let atom_i = shell_atoms[i];
-            let atom_j = shell_atoms[j];
-            let mut value = coulomb[atom_i][atom_j];
-            // Accumulated ∂γ_per/∂η legs for the CN chain.
-            let mut d_eta_i = 0.0;
-            let mut d_eta_j = 0.0;
-            if atom_i == atom_j {
-                // Molecular onsite kernel (diagonal η, same-atom harmonic
-                // mean) — the T=0 term the image sum skips.
-                value += gxtb_effective_coulomb_gamma(0.0, hardness[i], hardness[j], gexp);
-                if eta_derivatives.is_some() {
-                    d_eta_i += gxtb_effective_coulomb_gamma_deriv_eta_i(
-                        0.0,
-                        hardness[i],
-                        hardness[j],
-                        gexp,
-                    );
-                    d_eta_j += gxtb_effective_coulomb_gamma_deriv_eta_i(
-                        0.0,
-                        hardness[j],
-                        hardness[i],
-                        gexp,
-                    );
-                }
-            }
-            let base = [
-                positions[atom_i][0] - positions[atom_j][0],
-                positions[atom_i][1] - positions[atom_j][1],
-                positions[atom_i][2] - positions[atom_j][2],
-            ];
-            for image in &images {
-                if atom_i == atom_j && image.is_home() {
-                    continue;
-                }
-                let t = image.translation;
-                let shifted = [base[0] + t[0], base[1] + t[1], base[2] + t[2]];
-                let r =
-                    (shifted[0] * shifted[0] + shifted[1] * shifted[1] + shifted[2] * shifted[2])
-                        .sqrt();
-                if r <= 1.0e-12 || r > GXTB_PERIODIC_GAMMA_SR_CUTOFF {
-                    continue;
-                }
-                value += gxtb_effective_coulomb_gamma(r, hardness[i], hardness[j], gexp) - 1.0 / r;
-                if eta_derivatives.is_some() {
-                    d_eta_i +=
-                        gxtb_effective_coulomb_gamma_deriv_eta_i(r, hardness[i], hardness[j], gexp);
-                    d_eta_j +=
-                        gxtb_effective_coulomb_gamma_deriv_eta_i(r, hardness[j], hardness[i], gexp);
-                    if atom_i != atom_j {
-                        // d[γ − 1/r]/dr scattered onto the two atoms.
-                        let radial =
-                            gxtb_effective_coulomb_gamma_deriv_r(r, hardness[i], hardness[j], gexp)
-                                + 1.0 / (r * r);
-                        for axis in 0..3 {
-                            let unit = shifted[axis] / r;
-                            let ci = 3 * atom_i + axis;
-                            let cj = 3 * atom_j + axis;
-                            sink.add_element(
-                                DerivativeFamily::ChargeGamma2,
-                                ci,
-                                i,
-                                j,
-                                radial * unit,
-                            );
-                            sink.add_element(
-                                DerivativeFamily::ChargeGamma2,
-                                cj,
-                                i,
-                                j,
-                                -(radial * unit),
-                            );
-                            if i != j {
-                                sink.add_element(
-                                    DerivativeFamily::ChargeGamma2,
-                                    ci,
-                                    j,
-                                    i,
-                                    radial * unit,
-                                );
-                                sink.add_element(
-                                    DerivativeFamily::ChargeGamma2,
-                                    cj,
-                                    j,
-                                    i,
-                                    -(radial * unit),
-                                );
-                            }
-                        }
-                    }
-                }
-            }
-            gamma[(i, j)] = value;
-            gamma[(j, i)] = value;
-            if let Some(eta) = eta_derivatives {
-                if atom_i != atom_j {
-                    // Long-range Ewald part (η-independent): the field
-                    // kernel is the exact position derivative of Γ_per.
-                    let field = ewald.field_kernel(base, false);
-                    for axis in 0..3 {
-                        let ci = 3 * atom_i + axis;
-                        let cj = 3 * atom_j + axis;
-                        sink.add_element(DerivativeFamily::ChargeGamma2, ci, i, j, field[axis]);
-                        sink.add_element(DerivativeFamily::ChargeGamma2, ci, j, i, field[axis]);
-                        sink.add_element(DerivativeFamily::ChargeGamma2, cj, i, j, -(field[axis]));
-                        sink.add_element(DerivativeFamily::ChargeGamma2, cj, j, i, -(field[axis]));
-                    }
-                }
-                add_sparse_shell_pair_derivatives(
-                    sink,
-                    DerivativeFamily::ChargeGamma2,
-                    i,
-                    j,
-                    i != j,
-                    &eta[i],
-                    d_eta_i,
-                    &eta[j],
-                    d_eta_j,
-                    1.0,
-                );
-            }
+        fn onsite(&self, h: f64) -> (f64, f64) {
+            (
+                gxtb_effective_coulomb_gamma(0.0, h, h, self.gexp),
+                2.0 * gxtb_effective_coulomb_gamma_deriv_eta_i(0.0, h, h, self.gexp),
+            )
         }
     }
-    Ok(gamma)
+    Ok(periodic_charge_matrix(
+        ChargeKernel::Gamma2 { gexp },
+        DerivativeFamily::ChargeGamma2,
+        &positions,
+        &ChargeShells {
+            atoms: shell_atoms,
+            active: shell_active,
+            hardness,
+        },
+        &images,
+        GXTB_PERIODIC_GAMMA_SR_CUTOFF,
+        &Gamma2Extras {
+            coulomb,
+            ewald: eta_derivatives.is_some().then_some(ewald),
+            gexp,
+        },
+        eta_derivatives,
+        sink,
+    ))
 }
 
 /// Cartesian **second** derivatives `∂²γ₂[i,j]/∂R_a∂R_b` of the second-order
@@ -2241,7 +2151,7 @@ fn precompute_shell_eta_derivatives(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn add_sparse_shell_pair_derivatives(
+pub(super) fn add_sparse_shell_pair_derivatives(
     sink: &mut dyn DerivativeSink,
     family: DerivativeFamily,
     row: usize,
@@ -2629,113 +2539,31 @@ pub(crate) fn build_charge_tau3_into(
             GXTB_PERIODIC_GAMMA_SR_CUTOFF,
             crate::periodic::pair_margin(cell, molecule.atoms()),
         )?;
-        for i in 0..nshell {
-            if !charge_shell_active(&shells[i]) {
-                continue;
+        /// The onsite rule, which the image sum leaves out.
+        struct Tau3Extras;
+        impl PairExtras for Tau3Extras {
+            fn atoms(&self, _: usize, _: usize, _: [f64; 3]) -> (f64, [f64; 3]) {
+                (0.0, [0.0; 3])
             }
-            for j in i..nshell {
-                if !charge_shell_active(&shells[j]) {
-                    continue;
-                }
-                let sum = eta[i] + eta[j];
-                if sum <= 1.0e-12 {
-                    continue;
-                }
-                let h = 2.0 * eta[i] * eta[j] / sum;
-                let same_atom = shells[i].atom_index == shells[j].atom_index;
-                let mut value = 0.0;
-                let mut dt_dh_total = 0.0;
-                if same_atom {
-                    value += -TAU3_ONSITE_COEFF * h * h;
-                    dt_dh_total += -2.0 * TAU3_ONSITE_COEFF * h;
-                }
-                let base = [
-                    shells[i].center[0] - shells[j].center[0],
-                    shells[i].center[1] - shells[j].center[1],
-                    shells[i].center[2] - shells[j].center[2],
-                ];
-                for image in &images {
-                    if same_atom && image.is_home() {
-                        continue;
-                    }
-                    let t = image.translation;
-                    let dx = base[0] + t[0];
-                    let dy = base[1] + t[1];
-                    let dz = base[2] + t[2];
-                    let r = (dx * dx + dy * dy + dz * dz).sqrt();
-                    if !(1.0e-12..=GXTB_PERIODIC_GAMMA_SR_CUTOFF).contains(&r) {
-                        continue;
-                    }
-                    let u = r / h;
-                    let x = TAU3_OFFSITE_DECAY * u;
-                    let exp_term = (-x).exp();
-                    value += TAU3_OFFSITE_PREF * u * exp_term * (1.0 - 0.5 * x);
-                    if periodic_eta_derivatives.is_some() {
-                        // dτ/du = PREF·e^{−x}(1 − 2x + ½x²); du/dh = −u/h,
-                        // du/dr = 1/h.
-                        let dt_du = TAU3_OFFSITE_PREF * exp_term * (1.0 - 2.0 * x + 0.5 * x * x);
-                        dt_dh_total += dt_du * (-u / h);
-                        if !same_atom {
-                            let dt_dr = dt_du / h;
-                            for (axis, delta) in [dx, dy, dz].into_iter().enumerate() {
-                                let unit = delta / r;
-                                let ci = 3 * shells[i].atom_index + axis;
-                                let cj = 3 * shells[j].atom_index + axis;
-                                sink.add_element(
-                                    DerivativeFamily::ChargeTau3,
-                                    ci,
-                                    i,
-                                    j,
-                                    dt_dr * unit,
-                                );
-                                sink.add_element(
-                                    DerivativeFamily::ChargeTau3,
-                                    cj,
-                                    i,
-                                    j,
-                                    -(dt_dr * unit),
-                                );
-                                if i != j {
-                                    sink.add_element(
-                                        DerivativeFamily::ChargeTau3,
-                                        ci,
-                                        j,
-                                        i,
-                                        dt_dr * unit,
-                                    );
-                                    sink.add_element(
-                                        DerivativeFamily::ChargeTau3,
-                                        cj,
-                                        j,
-                                        i,
-                                        -(dt_dr * unit),
-                                    );
-                                }
-                            }
-                        }
-                    }
-                }
-                tau[(i, j)] = value;
-                tau[(j, i)] = value;
-                if let Some(eta_sparse) = periodic_eta_derivatives.as_deref() {
-                    let dh_dei = 2.0 * eta[j] * eta[j] / (sum * sum);
-                    let dh_dej = 2.0 * eta[i] * eta[i] / (sum * sum);
-                    add_sparse_shell_pair_derivatives(
-                        sink,
-                        DerivativeFamily::ChargeTau3,
-                        i,
-                        j,
-                        i != j,
-                        &eta_sparse[i],
-                        dt_dh_total * dh_dei,
-                        &eta_sparse[j],
-                        dt_dh_total * dh_dej,
-                        1.0,
-                    );
-                }
+            fn onsite(&self, h: f64) -> (f64, f64) {
+                (-TAU3_ONSITE_COEFF * h * h, -2.0 * TAU3_ONSITE_COEFF * h)
             }
         }
-        return Ok(tau);
+        return Ok(periodic_charge_matrix(
+            ChargeKernel::Tau3,
+            DerivativeFamily::ChargeTau3,
+            &molecule.atoms().iter().map(|atom| atom.position).collect::<Vec<_>>(),
+            &ChargeShells {
+                atoms: &shells.iter().map(|shell| shell.atom_index).collect::<Vec<_>>(),
+                active: &shells.iter().map(charge_shell_active).collect::<Vec<_>>(),
+                hardness: &eta,
+            },
+            &images,
+            GXTB_PERIODIC_GAMMA_SR_CUTOFF,
+            &Tau3Extras,
+            periodic_eta_derivatives.as_deref(),
+            sink,
+        ));
     }
     let eta_derivatives = if include_derivatives {
         precompute_shell_eta_derivatives(
@@ -3047,7 +2875,7 @@ pub(crate) fn softmin_pair_kernel(
 ///
 /// The first line is exactly what a radial treatment drops. In the molecular
 /// limit (one image, `w = 1`) every weight term vanishes IDENTICALLY — `m =
-/// β û`, so `β_T û_T − m = 0`, and `γ_T − γ̄ = 0` kills the rest — leaving
+/// β û`, so `β_T û_T − m = 0`, and `γ_T − γ̄ = 0` removes the rest — leaving
 /// `γ''ûû + γ'(I − ûû)/d`, bit-for-bit the pre-softmin form.
 ///
 /// Sign convention: `x = R_i − R_j`, so the `(i,i)` and `(j,j)` blocks are
@@ -3265,7 +3093,8 @@ pub(crate) fn build_mfx_gamma_into(
     let k0 = exchange.mfx_scalar_2;
     let k1 = exchange.literal_4;
 
-    for i in 0..nshell {
+    let first_cell = nat / sink.cells();
+    for i in (0..nshell).filter(|&i| shells[i].atom_index < first_cell) {
         // Diagonal shell self-interaction: alpha * exchange_mfx_scalar_1 * U_i.
         shell_gamma[(i, i)] = alpha * c_diag * hardness[i];
         for j in (i + 1)..nshell {
@@ -3528,7 +3357,7 @@ pub(crate) fn build_bocorr_kernel_into(
         exchange.literal_5,
     )?;
 
-    for i in 0..nat {
+    for i in 0..nat / sink.cells() {
         let zi = molecule.atoms()[i].atomic_number;
         let radius_i = required_positive_parameter("pa_fock_crad", view.fock_crad(zi)?)?;
         let scale_i =

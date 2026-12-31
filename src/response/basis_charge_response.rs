@@ -238,14 +238,15 @@ pub(crate) fn coupled_basis_charge_response(
 
 /// Resolve the outer basis-charge fixed point for a static electric
 /// perturbation. The finite-field model reports the derivative of its
-/// dipole, including the change of both its density and its AO basis.
+/// dipole, including the change of both its density and its AO basis. Returns
+/// the atomic charge response to each field axis at the outer fixed point.
 pub(crate) fn add_static_field_feedback(
     generated: &GeneratedScfState,
     options: &GeneratedScfOptions,
     solver: &ResponseSolverConfig,
     alpha: &mut super::polarizability::Polarizability,
     field: &mut super::polarizability::FieldResponse,
-) -> Result<()> {
+) -> Result<Vec<Vec<f64>>> {
     let molecule = &generated.scc_potential.molecule;
     let calculator = GxtbCalculator::new(generated.scc_potential.parameters.clone());
     let nat = molecule.len();
@@ -323,6 +324,7 @@ pub(crate) fn add_static_field_feedback(
             "iterated-basis field response is missing a spin density or amplitude block".into(),
         )
     };
+    let mut charges = Vec::with_capacity(3);
     for axis in 0..3 {
         let rhs = mulliken_column(generated, &field.dp_dfield[axis], None)?;
         let feedback = crate::formula::eeqbc::lu_solve(&lu, &pivots, &rhs);
@@ -378,8 +380,9 @@ pub(crate) fn add_static_field_feedback(
                 )?;
             }
         }
+        charges.push(feedback);
     }
-    Ok(())
+    Ok(charges)
 }
 
 fn add_column_difference(

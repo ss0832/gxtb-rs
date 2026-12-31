@@ -21,7 +21,7 @@
 //! product rule has no such ceiling, so a grid-convergence report can actually
 //! converge.
 //!
-//! `r_m` is `0.6614` bohr for hydrogen (Becke 1988) and `1` bohr for every
+//! `r_m` is `0.6614` bohr for hydrogen ([Becke 1988](https://doi.org/10.1063/1.454033)) and `1` bohr for every
 //! other element. It changes how FAST a grid converges, never its limit — and
 //! every quantity this module feeds reports its own convergence across
 //! [`GridLevel`]s rather than trusting one.

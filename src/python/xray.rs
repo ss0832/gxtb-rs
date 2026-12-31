@@ -4,7 +4,7 @@
 
 use super::{
     ResponseSolverOverrides, capture_solver_warnings, hessian_solve_status, merge_warnings,
-    molecular_setup, periodic_setup, response_solver_config, set_report_and_solve,
+    property_setup, periodic_setup, response_solver_config, set_report_and_solve,
     set_solve_report, to_py_err,
 };
 use numpy::{PyArray1, PyReadonlyArray1, PyReadonlyArray2};
@@ -19,7 +19,7 @@ use pyo3::types::PyDict;
     energy_range=None, width=1.0, step=0.1, replication=[1,1,1], cell=None,
     charge=0, uhf=0, params=None, scf_max_cycles=None, scf_energy_tol=None,
     scf_density_tol=None, scf_residual_tol=None, mixer=None, etemp=None,
-    solvent=None, solvent_params=None))]
+    solvent=None, solvent_params=None, cpcmx=None, cpcmx_mode=None, keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn nexafs<'py>(
     py: Python<'py>,
@@ -44,6 +44,11 @@ pub(super) fn nexafs<'py>(
     etemp: Option<f64>,
     solvent: Option<String>,
     solvent_params: Option<String>,
+    cpcmx: Option<String>,
+    cpcmx_mode: Option<String>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     let site = absorber
         .map(|n| {
@@ -71,7 +76,7 @@ pub(super) fn nexafs<'py>(
             mixer,
             etemp,
         )?,
-        None => molecular_setup(
+        None => property_setup(
             &numbers,
             &positions,
             charge,
@@ -86,6 +91,12 @@ pub(super) fn nexafs<'py>(
             etemp,
             solvent,
             solvent_params,
+            cpcmx,
+            cpcmx_mode,
+            Some("nexafs"),
+            keep_degenerate_state,
+            saddle_check.clone(),
+            descend_saddle,
         )?,
     };
     let options = crate::nexafs::NexafsOptions {
@@ -160,21 +171,23 @@ pub(super) fn xanes() -> PyResult<()> {
 /// RELATIVE displacement projected on each bond, summed over the
 /// Eckart-projected genuine modes. It is never defaulted to zero.
 ///
-/// `cell` makes the path enumeration the lattice image sum; a periodic cell
-/// must supply `sigma_squared`, because the correct `σ²` in a crystal is a
-/// Brillouin-zone integral and a Γ-only sum is not it (periodic EXAFS Debye-Waller factors).
+/// `cell` makes the path enumeration the lattice image sum. The `σ²` of a
+/// crystal is a sum over its phonons on the commensurate q grid
+/// `qgrid = (n1, n2, n3)`, from one analytic supercell Hessian; a periodic
+/// cell takes `qgrid` or `sigma_squared`. Converge `σ²` in the grid.
 ///
 /// Returns a dict: `paths` (list of {distance_angstrom, element, degeneracy,
 /// image, sigma_squared_angstrom2}), `debye_waller_source`, `k`, `chi`,
 /// `window`, `r`, `chi_r_magnitude`, `chi_r_real`, `chi_r_imaginary`,
 /// `k_outside_table`, `scattering_provenance`, `spectrum_text`, `messages`,
 /// `warnings`, `converged`, `max_residual`, and `hessian`. The Hessian
-/// status is `None` when the caller supplies `sigma_squared`.
+/// status is `None` when the caller supplies `sigma_squared` and for the
+/// phonons of a cell, whose verdict is in `converged`.
 ///
 /// # Errors
 /// A zero `absorber` (indices are 1-based); neither or both of the two
 /// scattering arguments; a table without provenance; `cell` together with a
-/// solvent, or with no `sigma_squared`; everything
+/// solvent, or with neither `sigma_squared` nor `qgrid`; everything
 /// [`crate::xafs::exafs_spectrum`] refuses.
 #[pyfunction]
 #[pyo3(signature = (numbers, positions, absorber, s02, mean_free_path, scattering = None,
@@ -186,7 +199,7 @@ pub(super) fn xanes() -> PyResult<()> {
     scf_residual_tol = None, mixer = None, etemp = None, solvent = None,
     solvent_params = None, response_max_iterations = None, response_tolerance = None, response_accept_residual = None,
     response_divergence_factor = None, response_min_denominator = None,
-    response_preconditioner_floor = None))]
+    response_preconditioner_floor = None, qgrid = None, cpcmx = None, cpcmx_mode = None, keep_degenerate_state = false, saddle_check = None, descend_saddle = false))]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn exafs<'py>(
     py: Python<'py>,
@@ -227,6 +240,12 @@ pub(super) fn exafs<'py>(
     response_divergence_factor: Option<f64>,
     response_min_denominator: Option<f64>,
     response_preconditioner_floor: Option<f64>,
+    qgrid: Option<[usize; 3]>,
+    cpcmx: Option<String>,
+    cpcmx_mode: Option<String>,
+    keep_degenerate_state: bool,
+    saddle_check: Option<String>,
+    descend_saddle: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     // Every argument check first, before a parameter file is opened or an
     // SCF is run: this family's arguments are interdependent, and a refusal
@@ -259,12 +278,10 @@ pub(super) fn exafs<'py>(
              surface), so a periodic cell cannot carry one",
         ));
     }
-    if cell.is_some() && sigma_squared.is_none() {
-        // The identical refusal the library raises, raised here so a
-        // periodic request never pays for an SCF first.
-        return Err(to_py_err(crate::xafs::periodic_debye_waller_refusal()));
-    }
-    let needs_hessian = sigma_squared.is_none();
+    // Raised here so an incomplete request never pays for an SCF first.
+    crate::xafs::check_phonon_grid(cell.is_some(), sigma_squared.is_some(), qgrid)
+        .map_err(to_py_err)?;
+    let needs_vibrations = sigma_squared.is_none();
     let options_xafs = crate::xafs::ExafsOptions {
         absorber: absorber - 1,
         s02,
@@ -297,7 +314,7 @@ pub(super) fn exafs<'py>(
             mixer,
             etemp,
         )?,
-        None => molecular_setup(
+        None => property_setup(
             &numbers,
             &positions,
             charge,
@@ -312,6 +329,12 @@ pub(super) fn exafs<'py>(
             etemp,
             solvent,
             solvent_params,
+            cpcmx,
+            cpcmx_mode,
+            Some("exafs"),
+            keep_degenerate_state,
+            saddle_check.clone(),
+            descend_saddle,
         )?,
     };
     options.include_derivative_buffers = true;
@@ -324,7 +347,13 @@ pub(super) fn exafs<'py>(
         preconditioner_floor: response_preconditioner_floor,
     })?;
     let (spectrum, sink) = capture_solver_warnings(|| {
-        let hessian = if needs_hessian {
+        let phonons = match qgrid {
+            Some(grid) => Some(
+                crate::phonon::band::phonon_grid_report(&calculator, &molecule, &options, grid)?.0,
+            ),
+            None => None,
+        };
+        let hessian = if needs_vibrations && phonons.is_none() {
             Some(crate::hessian::analytic_hessian_report_with_solver(
                 &calculator,
                 &molecule,
@@ -334,16 +363,21 @@ pub(super) fn exafs<'py>(
         } else {
             None
         };
-        let spectrum = crate::xafs::exafs_spectrum(
+        let vibrations = match (&phonons, &hessian) {
+            (Some(report), _) => Some(crate::xafs::Vibrations::Phonons(report)),
+            (None, Some(report)) => Some(crate::xafs::Vibrations::Hessian(&report.cartesian)),
+            (None, None) => None,
+        };
+        let spectrum = crate::xafs::exafs_spectrum_from(
             &molecule,
-            hessian.as_ref().map(|report| &report.cartesian),
+            vibrations,
             &tables,
             &options_xafs,
         )?;
         let text = spectrum.export_text(&options_xafs)?;
-        crate::Result::Ok((spectrum, text, hessian))
+        crate::Result::Ok((spectrum, text, hessian, phonons))
     });
-    let (spectrum, text, hessian) = spectrum.map_err(to_py_err)?;
+    let (spectrum, text, hessian, phonons) = spectrum.map_err(to_py_err)?;
     let out = PyDict::new(py);
     let paths = pyo3::types::PyList::empty(py);
     for path in &spectrum.paths {
@@ -388,7 +422,14 @@ pub(super) fn exafs<'py>(
         )
     } else {
         out.set_item("hessian", py.None())?;
-        (true, None, spectrum.warnings)
+        match phonons {
+            Some(report) => (
+                report.converged,
+                None,
+                merge_warnings(&spectrum.warnings, report.warnings),
+            ),
+            None => (true, None, spectrum.warnings),
+        }
     };
     let warnings = merge_warnings(&warnings, sink);
     set_report_and_solve(py, &out, &spectrum.messages, &warnings, converged, residual)?;

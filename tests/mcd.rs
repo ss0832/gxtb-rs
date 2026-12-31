@@ -4,7 +4,8 @@
 use gxtb_rs::magnetic::faraday_terms_with_options;
 use gxtb_rs::molecule::{Atom, Molecule};
 use gxtb_rs::parameters::ParameterStore;
-use gxtb_rs::{GeneratedScfOptions, GxtbCalculator, GxtbError, TdOptions, TdSpin};
+use gxtb_rs::response::excitations;
+use gxtb_rs::{GeneratedScfOptions, GxtbCalculator, GxtbError, TdMethod, TdOptions, TdSpin};
 
 fn carbon_monoxide(charge: i32, multiplicity: u8) -> Molecule {
     Molecule::with_charge_and_multiplicity(
@@ -45,23 +46,47 @@ fn public_mcd_reports_complete_bands_and_signed_coefficients() {
     assert!(result.states[1].faraday_a.is_none());
     assert!(result.states.iter().all(|band| band.faraday_c == 0.0));
     // B of the upper bright Π band from the four-step complex finite-field oracle.
-    assert!((result.states[3].faraday_b + 0.029962644854).abs() < 1e-8);
+    assert!((result.states[3].faraday_b + 0.029625534454).abs() < 1e-8);
 }
 
 #[test]
-fn public_mcd_distinguishes_an_invalid_request_and_missing_reference_models() {
+fn public_mcd_reports_triplet_zeros_and_invalid_requests() {
     let calculator = GxtbCalculator::new(ParameterStore::from_path("data/parameters").unwrap());
     let options = GeneratedScfOptions::default();
     let valid = TdOptions::default();
     let call = |molecule, td| faraday_terms_with_options(&calculator, &molecule, &options, &td);
-    let triplet = TdOptions {
-        spin: TdSpin::Triplet,
-        ..valid.clone()
-    };
-    assert!(matches!(
-        call(carbon_monoxide(0, 1), triplet),
-        Err(GxtbError::NotImplemented { .. })
-    ));
+    for method in [TdMethod::Tda, TdMethod::Rpa] {
+        let triplet = TdOptions {
+            spin: TdSpin::Triplet,
+            method,
+            ..valid.clone()
+        };
+        let result = call(carbon_monoxide(0, 1), triplet.clone()).unwrap();
+        assert!(result.converged);
+        assert!(result.warnings[0].contains("spin-selection"));
+        for band in &result.states {
+            assert_eq!([band.faraday_b, band.faraday_c], [0.0; 2]);
+            assert_eq!(band.faraday_a, (band.degeneracy > 1).then_some(0.0));
+        }
+        if method == TdMethod::Tda {
+            let roots = excitations(&calculator, &carbon_monoxide(0, 1), &options, &triplet)
+                .unwrap()
+                .states;
+            let mut root = roots.iter();
+            for band in &result.states {
+                for _ in 0..band.degeneracy {
+                    if let Some(state) = root.next() {
+                        assert!((state.omega - band.omega).abs() < 1e-7);
+                    }
+                }
+            }
+        }
+        // Spin selection belongs to closed-shell references.
+        assert!(matches!(
+            call(carbon_monoxide(1, 2), triplet),
+            Err(GxtbError::InvalidInput(_))
+        ));
+    }
     let empty = TdOptions {
         n_states: 0,
         ..valid

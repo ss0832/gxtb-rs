@@ -28,7 +28,7 @@
 //!   P^{(bc)}_UU = C(U^b f U^{cᴴ} + U^c f U^{bᴴ})Cᴴ,   W = C_o f ε_o C_oᴴ.
 //! ```
 //!
-//! Only the OCCUPIED columns of every rotation enter (`f` kills the virtual
+//! Only the OCCUPIED columns of every rotation enter (`f` removes the virtual
 //! columns; the oo-restricted `U^{bᴴ}U^c` uses `U_oo` and `U_vo`), so the vv
 //! gauge is irrelevant — the tests re-run the assembly with random `vv`/`ov`
 //! blocks and assert invariance (theory §4, design §5.1).
@@ -983,14 +983,24 @@ pub(crate) fn nuclear_first_order_legs_unrestricted(
     // parallel, collected in coordinate order.
     let spin_fock_derivatives: Vec<(Matrix, Matrix)> = {
         let generated: &GeneratedScfState = generated;
-        (0..ndof)
-            .into_par_iter()
-            .map(|coordinate| {
-                analytic_spin_fock_geometry_derivatives(
-                    calculator, molecule, options, generated, &p_alpha, &p_beta, coordinate,
-                )
-            })
-            .collect::<Result<_>>()?
+        if options.nn_path().is_some() {
+            // One engine for every column.
+            let mut total = p_alpha.clone();
+            total.add_assign(&p_beta)?;
+            let coordinates: Vec<usize> = (0..ndof).collect();
+            crate::nn::path::spin_fock_columns(
+                calculator, molecule, options, generated, &total, &coordinates,
+            )?
+        } else {
+            (0..ndof)
+                .into_par_iter()
+                .map(|coordinate| {
+                    analytic_spin_fock_geometry_derivatives(
+                        calculator, molecule, options, generated, &p_alpha, &p_beta, coordinate,
+                    )
+                })
+                .collect::<Result<_>>()?
+        }
     };
     let state = &generated.electronic_state;
     // design §12 (response caching and streaming (iv)): BORROWED from the state (it was cloned).

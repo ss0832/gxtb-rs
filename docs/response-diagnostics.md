@@ -133,7 +133,9 @@ residual and the total number of operator applications. The projected
 Bloch response uses a three-dimensional
 insulating bulk reference with integer occupations at zero magnetic field.
 The repeated dipole array excludes the macroscopic reciprocal term.
-Converge the momentum grid and both cutoffs for each material. The values
+Converge the momentum grid and the real cutoff for each material. The
+reciprocal cutoff divides the nuclear field between modes and nearby images
+and does not limit the accuracy. The values
 above provide a small reference calculation for comparisons between surfaces.
 
 On this LiH cell, the CLI, the native Python extension and ASE agree on
@@ -178,7 +180,7 @@ in atomic units or `GxTB.get_projected_direct_nmr_shieldings(atoms, ...)`
 with ASE geometry and cutoff units.
 [Thonhauser et al. (2009)](https://doi.org/10.1063/1.3216028)
 
-## Self-consistent commensurate magnetic Γ point
+## Self-consistent commensurate magnetic field
 
 ```toml
 kind = "magnetic-gamma-scf"
@@ -191,10 +193,19 @@ positions_bohr = [[0.12, -0.04, 0.01], [1.55, 0.21, 0.25]]
 cell_bohr = [[6.0, 0.0, 0.0], [0.35, 6.3, 0.0], [0.0, 0.0, 7.1]]
 ```
 
-The two zero-based indices specify an ordered primitive-cell plane.
+An integer `flux_numerator` is the flux through the ordered
+primitive-cell `plane` of two zero-based indices, `[0, 1]` by default.
+Three integers are the fluxes through the faces opposite to the three
+lattice vectors. They reach every commensurate field direction, and the
+report then gives the lattice basis in which one plane carries the whole
+flux as `lattice_transform`. `mesh = [n1, n2, n3]` samples the momenta
+along the vectors of the magnetic cell.
+
 The signed fraction is reduced to `p/q` before the first axis is repeated
-`q` times. The field points along the signed plane normal. In bulk every
-magnetic supercell face must enclose integer flux.
+`q` times. The field of a plane request points along the signed
+plane normal, and every other face of the magnetic supercell must enclose
+integer flux. Use the three-face form for a cell whose third vector is
+not normal to the plane.
 
 The magnetic boundary uses the Landau gauge anchored at the input-cell
 origin and zero Bloch phase on the magnetic supercell. A rigid shift of
@@ -203,23 +214,24 @@ Comparing a single magnetic Γ point after such a shift requires the same
 transport of the boundary condition.
 
 The calculation first converges a real reference on the magnetic
-supercell at Γ. It then converges the complex density at zero electronic
-temperature in the pair-midpoint Gaussian orbital model. A closed shell
+supercell. It then converges the complex density in the pair-midpoint
+Gaussian orbital model, at the electronic temperature of the reference. A closed shell
 uses a paired density. With `multiplicity > 1`, the collinear solver keeps
 the α and β electron counts fixed, evaluates same-spin exchange
 separately, and evaluates shell-charge and spin-polarization potentials
 in the common complex metric. The population difference of the magnetic
 cell is `q` times the primitive value. The basis and nuclei are fixed.
 Set `include_acp = true` to add the
-atomic correction potential from the phased projector overlaps. Spin
-Zeeman coupling, AES, zeroth-order anisotropy and dispersion are outside
+atomic correction potential from the phased projector overlaps, and
+`include_multipoles = true` to add the multipole electrostatics and the
+zeroth-order anisotropy. Spin Zeeman coupling and dispersion are outside
 this orbital model.
 
 The report contains the magnetic field in Gaussian atomic units, the plane
 area in bohr², the electronic energy in Hartree per magnetic and primitive
 cell, and the matching zero-field electronic energy per magnetic cell.
 `density` and `overlap` each contain `[real, imaginary]` AO pairs. The
-particle count is `Re Tr(P S)` for the full magnetic cell. An unrestricted
+particle count is `Re Tr(P S)` for all magnetic cells of the mesh. An unrestricted
 result also includes `spin` with the separate `alpha_density`,
 `beta_density` and their electron counts.
 The report gives the SCF iteration counts, commutator

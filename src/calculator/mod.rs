@@ -328,6 +328,9 @@ pub struct EnergyBreakdown {
     /// the CDS surface term and the constant shift. Zero unless a solvent was
     /// requested.
     pub solvation: f64,
+    /// The correction of an NN-xTB model that reads the atomic charges and
+    /// spin moments ([`crate::nn::density`]); zero without such a model.
+    pub nn_density: f64,
     /// The Mermin entropy term `kT · Σ [f ln f + (1−f) ln(1−f)]` in HARTREE —
     /// already energy-dimensioned and NON-POSITIVE, i.e. it holds `−T·S_el`
     /// rather than `S_el`. Zero at the default `kt = 0` (integer filling).
@@ -363,6 +366,7 @@ impl EnergyBreakdown {
             + self.magnetic_orbital
             + self.spin_zeeman
             + self.solvation
+            + self.nn_density
     }
 
     /// The Mermin FREE energy `A = E − T·S_el` (Hartree).
@@ -383,7 +387,7 @@ impl EnergyBreakdown {
     /// the single source for the per-term decompositions exposed by the CLI,
     /// Python, and ASE interfaces.
     pub fn components(&self) -> Vec<(&'static str, f64)> {
-        vec![
+        let mut terms = vec![
             ("increment", self.increment),
             ("repulsion", self.repulsion),
             ("eht_h0", self.eht_h0),
@@ -403,7 +407,12 @@ impl EnergyBreakdown {
             ("magnetic_orbital", self.magnetic_orbital),
             ("spin_zeeman", self.spin_zeeman),
             ("solvation", self.solvation),
-        ]
+        ];
+        // Listed only by a model that has it.
+        if self.nn_density != 0.0 {
+            terms.push(("nn_density", self.nn_density));
+        }
+        terms
     }
 }
 
@@ -416,6 +425,8 @@ pub struct CalculationResult {
     pub coordination_numbers: Vec<f64>,
     /// MOLECULAR dipole moment (a.u.), Mulliken monopoles + cumulative atomic
     /// dipoles; zero when the converged state carries no charge information.
+    /// With post-SCF CPCM-X it is `−dE/dF` of the total energy, which adds the
+    /// restoring free energy's response to the moment of the conductor density.
     ///
     /// `None` for ANY cell, and that is a statement about the operator, not a
     /// missing feature: `Σ q_A r_A` is built from the position operator, which
@@ -430,7 +441,7 @@ pub struct CalculationResult {
     /// position (`crate::response` zeroes the length-gauge transition moments
     /// under PBC and reports the velocity gauge; `--multipole-gradient` and
     /// `crate::magnetic::ecd` refuse a cell by name), and this field was the
-    /// one place that still filled it with home-cell garbage.
+    /// one place that still filled it with home-cell values.
     ///
     /// The periodic objects that DO exist are `crate::dfpt::berry`
     /// (macroscopic polarization, modulo its quantum) and
@@ -605,7 +616,7 @@ mod assembly;
 mod gradient_response;
 mod periodic_fd;
 pub mod periodic_optimizer;
-mod periodic_stress;
+pub(crate) mod periodic_stress;
 pub mod properties;
 mod streamed_gradient;
 pub(crate) use streamed_gradient::{
@@ -618,8 +629,15 @@ pub use streamed_gradient::{
 
 pub(crate) use gradient_response::*;
 pub use periodic_fd::{periodic_numerical_forces, periodic_numerical_stress};
-pub(crate) use periodic_fd::{probe_error, require_converged_probe, unconverged_probe};
-pub(crate) use periodic_stress::periodic_deformation_stress;
+pub(crate) use periodic_fd::{
+    energy_only_options, probe_error, require_converged_probe, stress_of_energy,
+    unconverged_probe,
+};
+#[cfg(test)]
+pub(crate) use periodic_fd::periodic_total_energy;
+pub(crate) use periodic_stress::{
+    exchange_strain_tables, periodic_analytic_stress_from_state, periodic_deformation_stress,
+};
 pub use periodic_stress::{periodic_analytic_stress, periodic_stress};
 
 #[cfg(test)]

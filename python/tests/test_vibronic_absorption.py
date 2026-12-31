@@ -7,6 +7,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from _ase_native import in_atomic_units
 from ase import Atoms
 from gxtb_rs import gxtb_native, gxtb_rs
 from gxtb_rs.gxtb_ase import Bohr, GxTB
@@ -180,8 +181,10 @@ def test_ase_excited_state_optimization_uses_the_configured_electric_field() -> 
     with pytest.warns(UserWarning, match=warning):
         ase = GxTB(etemp=0.0, efield=field).get_optimized_excited_state(atoms, **settings)
     assert native["converged"] and ase["converged"] and zero["converged"]
-    assert native["total_energy"] == ase["total_energy"]
-    np.testing.assert_array_equal(native["gradient"], ase["gradient"])
+    zero = in_atomic_units(zero, native)
+    ase = in_atomic_units(ase, native)
+    assert ase["total_energy"] == pytest.approx(native["total_energy"], rel=1e-14)
+    np.testing.assert_allclose(ase["gradient"], native["gradient"], rtol=1e-13, atol=0)
     assert abs(native["total_energy"] - zero["total_energy"]) > 1e-6
     assert np.max(np.abs(native["gradient"] - zero["gradient"])) > 1e-6
 

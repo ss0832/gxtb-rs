@@ -118,6 +118,24 @@ impl NnHessianReport {
     }
 }
 
+/// The Hessian of the deployed NN-xTB energy: [`consistent_analytic_hessian`]
+/// for a closed-shell molecule and a model without a density head, the same
+/// expression from `super::path_hessian` for a density head (local terms) and
+/// for an open shell or a cell (second-order seeds).
+///
+/// # Errors
+/// As the route taken; thermally smeared occupations.
+pub fn consistent_hessian(
+    calculator: &GxtbCalculator,
+    model: &NnModel,
+    molecule: &Molecule,
+    scf_options: &GeneratedScfOptions,
+    solver_config: &ResponseSolverConfig,
+) -> Result<crate::hessian::HessianReport> {
+    let options = super::following::following_options(model, molecule, scf_options)?;
+    super::path_hessian::following_hessian(calculator, molecule, &options, solver_config)
+}
+
 /// The classes whose slots ride on a Route-A path variable: every class the
 /// seed places, plus `hubbard_derivs` (placed on the third-order `γ3`).
 pub(super) fn path_classes() -> Vec<&'static str> {
@@ -398,6 +416,7 @@ impl NetworkPath {
             parameters,
             rates,
             curvature,
+            features: None,
         }
     }
 
@@ -560,6 +579,11 @@ pub fn consistent_analytic_hessian(
             stage: "NN Hessian (design §11)".to_string(),
         })
     };
+    if model.has_density_head() {
+        return refuse(
+            "of a model that reads charges and spins (consistent_hessian takes another route)",
+        );
+    }
     if molecule.cell().is_some() {
         return refuse("under a cell (the network's periodic second derivatives are not wired)");
     }
@@ -809,6 +833,7 @@ mod tests {
             // The global heads ride on every path direction (their pooled
             // input moves with every atom), so the gates below cover them.
             global_heads: true,
+            density_head: false,
         }
     }
 
@@ -1303,6 +1328,7 @@ mod tests {
             readout_mode: ReadoutMode::FinalIndependent,
             avg_neighbors: 2.0,
             global_heads: true,
+            density_head: false,
         }
     }
 

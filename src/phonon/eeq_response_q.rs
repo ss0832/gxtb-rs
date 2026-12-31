@@ -286,7 +286,7 @@ impl QFoldedEeqbc {
         })?;
         // `solve_dense` pivots by magnitude comparisons that every NaN fails,
         // so a non-finite assembly or RHS comes back as Some(NaN…) rather than
-        // None — refuse it (the CPHF divergence-guard rule: garbage charges
+        // None — refuse it (the CPHF divergence-guard rule: unconverged charges
         // never escape silently).
         if solution.iter().any(|value| !value.is_finite()) {
             return Err(GxtbError::InvalidInput(format!(

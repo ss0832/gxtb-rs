@@ -8,7 +8,7 @@
 //! <https://doi.org/10.1080/00268976.2015.1025114>.
 
 use super::{
-    ExtendedTdOptions,
+    ExtendedTdOptions, Storage,
     functional::{Functional, selection},
     gaussians, invalid,
     nuclear::{NuclearReference, frames, prepare},
@@ -361,7 +361,7 @@ pub fn extended_ground_hessian(
     solver: &ResponseSolverConfig,
 ) -> Result<ExtendedGroundHessian> {
     let coordinates = validated_coordinates(molecule, coordinates)?;
-    let mut reference = prepare(calculator, molecule, scf, options, true)?;
+    let mut reference = prepare(calculator, molecule, scf, options, Storage::Hessian)?;
     let parent = analytic_hessian_report_with_solver(
         calculator,
         molecule,

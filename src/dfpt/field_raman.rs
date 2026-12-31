@@ -969,6 +969,7 @@ pub(super) fn restricted_periodic_raman_tensor_inner(
     shift: Option<&RepresentativeShift>,
     covariant: bool,
 ) -> Result<PeriodicRamanTensor> {
+    options.refuse_moving_shifts("the Raman tensor of a cell")?;
     let _profile = crate::profiler::profile_scope("dfpt.periodic_raman");
     let columns = {
         let _stage = crate::profiler::profile_scope("dfpt.periodic_raman.columns");

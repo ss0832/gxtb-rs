@@ -49,6 +49,7 @@ measurements are separate from the everyday workflow.
 - Training: [data and sources](nn-xtb.md#nn-xtb-data-sources-and-selection), [evaluation and evidence](nn-xtb.md#nn-xtb-evaluation-and-numerical-evidence), [implementation reference](nn-xtb.md#nn-xtb-implementation-reference)
 - Theory: [generalized response and validation](theory.md#generalized-response-foundation-and-validation), [full derivations](theory.md)
 - Theory beside the code: [molecular response](../src/response/THEORY.md), [periodic response](../src/periodic/THEORY.md)
+- Formal proofs of indices, signs and derivatives: [validation/formal](../validation/formal/README.md)
 - Oracle data (independent g-xTB references and their scripts): [validation/oracle](../validation/oracle/README.md)
 
 The API matrix is checked against `src/features.rs`. The generated reference is

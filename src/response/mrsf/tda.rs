@@ -994,6 +994,10 @@ pub fn mrsf_reference_molecule(
             molecule.total_charge(),
             3,
         )
+        .map(|triplet| match molecule.cell() {
+            Some(cell) => triplet.with_cell(cell.clone()),
+            None => triplet,
+        })
         .map_err(|error| {
             GxtbError::InvalidInput(format!(
                 "MRSF maps a singlet onto the M_s = 1 ROKS triplet of the same electron count, \
@@ -1016,10 +1020,14 @@ pub fn mrsf_reference_molecule(
     }
 }
 
-/// The scope every MRSF stage shares: a molecule (no cell, no divide and
-/// conquer), the integer ROKS triplet (`kT = 0`). Returns the molecule the
-/// reference is built on ([`mrsf_reference_molecule`]: a singlet input
-/// becomes the triplet of the same electron count).
+/// The scope every MRSF stage shares: a molecule or a Γ-point cell (one cell of
+/// the torus, so the excitation is that of the cell as given), the integer
+/// ROKS triplet (`kT = 0`), no divide and conquer, no finite magnetic field. A
+/// uniform electric field, a solvent (at equilibrium with the REFERENCE
+/// density) and NN shifts are in the reference functional and reach the states
+/// through its Focks. Returns the molecule the reference is built on
+/// ([`mrsf_reference_molecule`]: a singlet input becomes the triplet of the
+/// same electron count).
 ///
 /// # Errors
 /// The refusals above and those of [`mrsf_reference_molecule`].
@@ -1027,23 +1035,20 @@ pub(crate) fn mrsf_scope(
     molecule: &crate::molecule::Molecule,
     options: &crate::integrals::GeneratedScfOptions,
 ) -> Result<crate::molecule::Molecule> {
-    let molecular = |what: &str| -> Result<crate::molecule::Molecule> {
+    let refuse = |what: &str| -> Result<crate::molecule::Molecule> {
         Err(GxtbError::NotImplemented {
             feature: format!("MRSF {what}"),
-            stage: "MRSF (theory §31: molecules only)".to_string(),
+            stage: "MRSF (theory §31: molecules and Γ-point cells)".to_string(),
         })
     };
-    if molecule.cell().is_some() {
-        return molecular("on a periodic cell");
+    if options.kpoint_grid.is_some_and(|grid| grid != [1; 3]) {
+        return refuse("on a k mesh (a supercell at Γ holds the same states)");
     }
     if options.scf.dc.is_some() {
-        return molecular("under divide and conquer");
+        return refuse("under divide and conquer");
     }
-    if options.electric_field.is_some() || options.magnetic_field.is_some() {
-        return Err(GxtbError::NotImplemented {
-            feature: "MRSF in an applied electric or magnetic field".to_string(),
-            stage: "MRSF (theory §31: the field-free reference)".to_string(),
-        });
+    if options.magnetic_field.is_some() {
+        return refuse("in a finite magnetic field (its orbitals are complex)");
     }
     if options.scf.resolved_electronic_kt() > 0.0 {
         return Err(GxtbError::NotImplemented {
@@ -1061,7 +1066,7 @@ pub(crate) fn mrsf_scope(
 /// and `ω` with and without the antisymmetric exchange.
 ///
 /// # Errors
-/// A cell or divide and conquer (MRSF is molecular, §31), a multiplicity
+/// A k mesh, divide and conquer or a finite magnetic field, a multiplicity
 /// other than 3 (`n_O = 2`; quintets are refused by name), smearing (the
 /// reference needs the integer `C | O | V` partition); a ROKS reference
 /// that does not converge; anything the kernel or the solver returns.
@@ -1126,11 +1131,18 @@ pub fn mrsf_states(
         request.coupling,
         false,
     )?;
-    let dipole_mo: Vec<Matrix> =
-        crate::response::dipole::ao_dipole_matrices(&generated.scc_potential)?
-            .iter()
-            .map(|d| -> Result<Matrix> { ct.mul(d)?.mul(&reference.coefficients) })
-            .collect::<Result<Vec<Matrix>>>()?;
+    // The position operator is not defined on a torus: a cell reports no
+    // transition dipoles.
+    let dipole_mo: Option<Vec<Matrix>> = if molecule.cell().is_some() {
+        None
+    } else {
+        Some(
+            crate::response::dipole::ao_dipole_matrices(&generated.scc_potential)?
+                .iter()
+                .map(|d| -> Result<Matrix> { ct.mul(d)?.mul(&reference.coefficients) })
+                .collect::<Result<Vec<Matrix>>>()?,
+        )
+    };
     let mut states = Vec::new();
     let mut converged = true;
     for channel in [MrsfChannel::Singlet, MrsfChannel::Triplet] {
@@ -1145,6 +1157,7 @@ pub fn mrsf_states(
         {
             let (transition_dipole, oscillator_strength) = if channel == MrsfChannel::Singlet
                 && root > 0
+                && let Some(dipole_mo) = &dipole_mo
             {
                 let density = full.transition_density(channel, &solved.eigenvectors[0], vector)?;
                 let mut mu = [0.0; 3];

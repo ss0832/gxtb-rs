@@ -506,12 +506,7 @@ impl GeneratedSccPotential {
                 if let Some(cell) = self.molecule.cell() {
                     // PBC Phase 6: Nymand–Linse multipole Ewald + short-range
                     // damped images (periodic/THEORY.md §8).
-                    crate::formula::aes_atomic_multipole_energy_potential_periodic(
-                        &positions,
-                        &multipoles,
-                        cell,
-                        false,
-                    )?
+                    self.periodic_aes_potential(cell, &multipoles, false)?
                 } else {
                     aes_atomic_multipole_energy_potential(&positions, &multipoles)
                 }
@@ -545,12 +540,7 @@ impl GeneratedSccPotential {
             } else {
                 let _scope = profiler::profile_scope("generated_scf.potential.aes.fock_potential");
                 if let Some(cell) = self.molecule.cell() {
-                    crate::formula::aes_atomic_multipole_energy_potential_periodic(
-                        &positions,
-                        &multipoles,
-                        cell,
-                        true,
-                    )?
+                    self.periodic_aes_potential(cell, &multipoles, true)?
                 } else {
                     aes_atomic_multipole_energy_potential_fock(&positions, &multipoles)
                 }
@@ -657,6 +647,25 @@ impl GeneratedSccPotential {
             record_energy!("solvation", solvation_energy);
         }
 
+        // The charge-reading correction of an NN model, at zero spin; an
+        // unrestricted Fock adds the spin part (`density_head_spin_fock`).
+        if let Some(density) = &self.density_head {
+            let correction = density.evaluate(&atomic_charges, &vec![0.0; atomic_charges.len()])?;
+            let correction_shells: Vec<f64> = self
+                .shell_atoms
+                .iter()
+                .map(|&atom| correction.charge_potential[atom])
+                .collect();
+            record_shell_tf!(
+                "charge.nn_density",
+                &correction_shells,
+                self.use_population_sign_for_charge_potential_ao_mapping
+            );
+            add_vec_assign(&mut shell_potential, &correction_shells)?;
+            energy += correction.energy;
+            record_energy!("nn_density", correction.energy);
+        }
+
         if let (Some(elements), Some(rep_matrix), Some(_pair)) = (
             &self.repulsion_elements,
             &self.repulsion_matrix,
@@ -716,13 +725,32 @@ impl GeneratedSccPotential {
                     .as_ref()
                     .expect("D4 SCF CN cache filled above");
                 // The dispersion model's Fock feedback (energy + per-atom
-                // charge potential); the PBC 60-bohr image sum lives inside
-                // `DispersionModel::scf_contribution`.
-                let d4_scf = bundle.scf_contribution(
-                    &self.molecule,
-                    &atomic_charges,
-                    d4_coordination_values,
-                )?;
+                // charge potential); the pair sums are formed once per
+                // geometry, over the images under PBC.
+                let d4_scf = if self.molecule.cell().is_some()
+                    || super::image_folds::molecules_on_kernels()
+                {
+                    let images = match self.d4_pair_images.get() {
+                        Some(images) => images,
+                        None => {
+                            let built = bundle.scf_pair_images(&self.molecule)?;
+                            self.d4_pair_images
+                                .get_or_init(|| std::sync::Arc::new(built))
+                        }
+                    };
+                    bundle.summed_scf_contribution(
+                        images,
+                        &self.molecule,
+                        &atomic_charges,
+                        d4_coordination_values,
+                    )?
+                } else {
+                    bundle.scf_contribution(
+                        &self.molecule,
+                        &atomic_charges,
+                        d4_coordination_values,
+                    )?
+                };
                 energy += d4_scf.energy;
                 record_energy!("charge.d4", d4_scf.energy);
                 if crate::diagnostics::flag("DIAG_DUMP_D4_POT") {

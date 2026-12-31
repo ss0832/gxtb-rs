@@ -146,7 +146,7 @@ impl FrozenFloquetModel {
                 ));
             }
             filled[i] = true;
-            re[(i, i)] = 2.;
+            re[(i, i)] = self.occupancy;
         }
         let identity = Matrix::identity(n);
         let mut result = DynamicsResult {
@@ -176,7 +176,7 @@ impl FrozenFloquetModel {
             ];
             result.max_charge_error = result
                 .max_charge_error
-                .max((populations.iter().sum::<f64>() - 2. * occ as f64).abs());
+                .max((populations.iter().sum::<f64>() - self.occupancy * occ as f64).abs());
             result.times.push(time);
             result.dipoles.push(dipole);
             result
@@ -230,7 +230,7 @@ impl FrozenFloquetModel {
                 for i in 0..n {
                     for j in 0..n {
                         if i == j {
-                            let equilibrium = if i < occ { 2. } else { 0. };
+                            let equilibrium = if i < occ { self.occupancy } else { 0. };
                             re[(i, i)] = equilibrium + half_reset * (re[(i, i)] - equilibrium);
                         } else {
                             re[(i, j)] *= half_coherence;

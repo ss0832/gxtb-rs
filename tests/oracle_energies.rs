@@ -139,11 +139,6 @@ const DIFFERENT_SCF_SOLUTION: &[(&str, &str)] = &[
         "open-shell 5f2 triplet with near-degenerate f configurations; the two programs \
          reach different UHF solutions",
     ),
-    (
-        "A098_CfCl3",
-        "open-shell 5f9 sextet with near-degenerate f configurations; the two programs \
-         reach different UHF solutions",
-    ),
 ];
 
 /// Agreement demanded of `gxtb_rs` against an oracle total energy, in Hartree.
